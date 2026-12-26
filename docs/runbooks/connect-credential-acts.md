@@ -285,6 +285,12 @@ custody read of the kept credential now. Under the member rule acceptance is cus
 caller pin, authority configuration, accreditation read and signed mandate remain the operator's ports. Both reads
 answer null once the credential is signed or the evidence has aged out.
 
+Each approval, and each of the authority's two judgements, takes one verified head and makes every chain read at that
+block. It compares the block once more after its last read, before anything is spent or signed (Ring 0 spec 466 L5).
+The approver, authority and signer Workers each log one `estate_issue_stages` line per issuance request: the Worker,
+whether it answered, and milliseconds by stage name. Stages that run together overlap, so they can add up to more
+than the total; `first_delegation` and `second_delegation` include their exit comparison and the mandate's single use.
+
 That a session exists for the named credential is checked where the session is: by the runtime's route before it asks.
 The harness and the approver check the chain half themselves.
 

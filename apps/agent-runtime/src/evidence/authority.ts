@@ -15,6 +15,7 @@ import { prepareApprovedIssue, type IssueClaims } from './prepare.js';
 import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
 import { estateCredentialTypeById, type EstateEvidencePorts } from '../estate-credential-types.js';
 import type { EstateBadgeOrder, IssueOrder } from './client.js';
+import { untimed, type StageClock } from './stage-clock.js';
 
 const address = z.templateLiteral(['0x', z.string().regex(/^[a-fA-F0-9]{40}$/)])
   .refine(value => !/^0x0{40}$/i.test(value)).transform(v => v.toLowerCase() as Address);
@@ -91,6 +92,15 @@ export interface EstateEvidenceRequest {
   /** Unix seconds. The token ends by here at the latest. */
   until: number;
 }
+/** The chain as ONE estate judgement sees it (operator-chain.ts `chainJudgement`): one verified head for the custody
+ *  read and the delegation checks. Its answers count only when `settled()` is true, asked after the last read. */
+export interface EstateJudgement {
+  checks(): Promise<MethodAuthorizationChecks>;
+  custodies?: EstateEvidencePorts['custodies'];
+  /** What this judgement is about to read, sent together. It decides nothing and spends nothing. */
+  ahead(reads: { order: EstateBadgeOrder; approval: unknown; mandate: z.output<typeof wire>; standing: z.output<typeof wire> }): void;
+  settled(): Promise<boolean>;
+}
 export interface ReleasePorts {
   config(): AuthorityConfig;
   now(): number;
@@ -106,6 +116,11 @@ export interface ReleasePorts {
   /** This authority's OWN evidence reads for the estate's types (estate-credential-types.ts): its chain reader for
    *  the custody rule, and its mailbox receipt verifier and single-use ledger. A type whose reader is absent is refused. */
   estateEvidence?: Pick<EstateEvidencePorts, 'mailbox' | 'custodies'>;
+  /** A new view of the chain for one estate judgement. Called once at the start of each, never kept. Absent, a
+   *  judgement reads through `checks` and `estateEvidence.custodies`, each with its own block. */
+  estateJudgement?(): EstateJudgement;
+  /** Milliseconds per stage, for the operator's log. */
+  stages?: StageClock;
   /** Where the evidence key and the issuing key are reached only from another process (spec 465 §6.2.3 "Where it
    *  runs": the policy is a Worker, the signatures stay off Cloudflare): the estate station's answer for one estate
    *  credential, which is the ISSUING SIGNATURE itself (base64url, 64 bytes). The station is shown what was judged
@@ -287,6 +302,8 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
     // this credential's digest, and nothing else. The estate's types never take the root-mandate path: the issuer
     // agent's only custodian is a key its runtime signs with, so a mandate signed per credential by that key would be
     // the runtime approving itself.
+    let judgements = 0;
+    const stages = ports.stages ?? untimed;
     let presentedChain: { mandate: unknown; standing: unknown; approval: unknown } | undefined;
     async function checkEstate() {
       need(request.kind === 'estate-membership');
@@ -294,28 +311,46 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       const row = estateCredentialTypeById(request.credentialType);
       // No pins, no issuance. The pins come from this authority's configuration only.
       need(row && pin.badge && pin.standing);
+      const pass = judgements++ ? 'second' as const : 'first' as const;
+      // This judgement's one verified head is taken beside the approver's answer. The judgement after the signature
+      // is another one, with its own head.
+      const chain = ports.estateJudgement?.();
       const receipt = z.strictObject({ wire: z.unknown(), standing: z.unknown(), approval: z.unknown() })
-        .parse(await ports.grant(proposalDigest, proposal));
+        .parse(await stages.time(`${pass}_grant`, () => ports.grant(proposalDigest, proposal)));
       // The badge is rebuilt from the estate's own current records and checked against this authority's pins.
       const live = checkEstateBadge(request, chainId, pin.badge, receipt.approval, current());
+      const mandate = wire.parse(receipt.wire), standing = wire.parse(receipt.standing);
+      // The custody read and the delegation chain's reads travel together, at that head. The checks below then run in
+      // their order and find their answers there: a refusal by one still stops everything after it.
+      chain?.ahead({ order: request, approval: receipt.approval, mandate, standing });
       // The row's evidence, checked AGAIN here: this authority's own chain read of custody, or its own verification
       // of the mailbox receipt, spent in its own ledger.
-      await checkEstateBadgeEvidence(request, chainId, pin.badge, receipt.approval, ports.estateEvidence, current());
+      const badgePins = pin.badge;
+      await stages.time(`${pass}_evidence`, () => checkEstateBadgeEvidence(request, chainId, badgePins, receipt.approval,
+        chain ? { ...ports.estateEvidence, custodies: chain.custodies } : ports.estateEvidence, current()));
       // The checked connection and BOTH slot reservations must stay fixed,
       // even when a change would leave the vc+jwt bytes identical.
       need(!badge || badge.approvalDigest === live.approvalDigest);
       badge = live;
-      const mandate = wire.parse(receipt.wire), standing = wire.parse(receipt.standing);
       const step: IssuanceStepV1 = {
         credentialDigest: live.credentialDigest, credentialTypeDigest: pin.badge.definitionDigest, policyDigest: pin.badge.policyDigest,
         issuerKeyId: request.keyId, audience, ruleId: row.ruleId,
       };
       // Pins first, then both shapes, the whole chain on chain now, and last the mandate's single use (delegation
       // `createIssuanceRelease`). Built per check: nothing is remembered from one judgement to the next.
-      const decision = await createIssuanceRelease({
-        mandate, standing, issuer: subject, actor, pins: pin.standing, enforcers,
-        checks: await ports.checks('issuer'), now: current, uses: ports.uses, holder,
-      }).judge(step);
+      // The single use is the last thing the judge does, after every chain read. The exit comparison goes right before
+      // it: a head that stopped being canonical refuses, and the mandate is not spent.
+      let settled = !chain;
+      const uses: MandateUseLedger = chain ? { ...ports.uses, claim: async (use) => {
+        need(settled = await stages.time(`${pass}_exit`, () => chain.settled()));
+        return ports.uses.claim(use);
+      } } : ports.uses;
+      const standingPin = pin.standing;
+      const decision = await stages.time(`${pass}_delegation`, async () => createIssuanceRelease({
+        mandate, standing, issuer: subject, actor, pins: standingPin, enforcers,
+        checks: await (chain ? chain.checks() : ports.checks('issuer')), now: current, uses, holder,
+      }).judge(step));
+      need(settled);
       need(decision.decision === 'allow' && !decision.obligations.length &&
         (!approved || approved === decision.evidence.mandateRef));
       approved = decision.evidence.mandateRef;
@@ -334,10 +369,11 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
     const until = await check();
     const result = await prepareApprovedIssue(request, current(), async (principal, claims) => {
       need(current() < until);
-      need(await ports.consume('order:' + approved, ...(kind === 'membership' ? [] : [kind + ':' + operation])));
+      need(await stages.time('spend', () => ports.consume('order:' + approved, ...(kind === 'membership' ? [] : [kind + ':' + operation]))));
       if (request.kind !== 'estate-membership' || !ports.estateSignature) return mint(principal, claims, until);
       // The keys are reached from another process. It is shown what was judged here and judges it again.
-      const answer = await ports.estateSignature({ actor, order: request, ...presentedChain!, claims, until: Math.min(until, current() + 60, caller!.expiresAt) });
+      const ask = { actor, order: request, ...presentedChain!, claims, until: Math.min(until, current() + 60, caller!.expiresAt) };
+      const answer = await stages.time('signature', () => ports.estateSignature!(ask));
       need(typeof answer === 'string' && /^[\w-]{86}$/.test(answer) && current() < until);
       signature = answer;
       return '';

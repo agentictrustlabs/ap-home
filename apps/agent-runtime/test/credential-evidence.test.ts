@@ -421,7 +421,7 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
   const custodies = vi.fn(async (_member: Address, _custody: unknown) => true);
   const approve = createEstateBadgeApprover({
     origin, caller: { tokenHash: hashes(token), validFrom: time - 20, expiresAt: time + 60 },
-    config: ports.config, now: ports.now, readConnection, readApprovedBadge, accredited, mandate,
+    config: ports.config, now: ports.now, judgement: () => ({ readConnection, readApprovedBadge }), accredited, mandate,
   });
   const estatePorts = { ...ports, checks: async () => chain.checks(), grant: (id: Hex, intent: unknown) => issuerGrant(origin, token, id, intent as never),
     estateEvidence: { custodies, ...(mailbox ? { mailbox } : {}) } };

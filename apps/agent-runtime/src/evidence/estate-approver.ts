@@ -8,9 +8,23 @@ import { privateCredentialJson } from '../private-credential-service.js';
 import { authorityConfig, issueIntent, type AuthorityConfig } from './authority.js';
 import { estateCredentialTypeById } from '../estate-credential-types.js';
 import type { EstateBadgeOrder } from './client.js';
+import { stageClock, type StageClock } from './stage-clock.js';
 import {
   checkEstateBadge, estateBadgeOrder, type ApprovedEstateBadge, type EstateConnection,
 } from './estate-badge.js';
+
+/** What ONE approval reads, over one view of the chain. Made at the start of the approval and dropped after it. */
+export interface EstateApproverJudgement {
+  /** Recheck current roster acceptance and custody for the original connection.
+   * Its observedAt and expiresAt are fixed Unix seconds, never refreshed by a read. */
+  readConnection(order: EstateBadgeOrder): Promise<EstateConnection | null>;
+  /** Resolve the issuer's status reservation by operation, current facet and
+   * type profile, then buildEstateMembership from those authoritative records. */
+  readApprovedBadge(order: EstateBadgeOrder): Promise<ApprovedEstateBadge | null>;
+  /** After both reads: is the one verified head they were made at still canonical? Absent when the reads name no
+   *  shared head. Nothing is approved until it is true. */
+  settled?(): Promise<boolean>;
+}
 
 export interface EstateApproverPorts {
   /** Only this additional, independent caller can ask for a mandate. */
@@ -18,12 +32,8 @@ export interface EstateApproverPorts {
   origin: string;
   config(): AuthorityConfig;
   now(): number;
-  /** Recheck current roster acceptance and custody for the original connection.
-   * Its observedAt and expiresAt are fixed Unix seconds, never refreshed by a read. */
-  readConnection(order: EstateBadgeOrder): Promise<EstateConnection | null>;
-  /** Resolve the issuer's status reservation by operation, current facet and
-   * type profile, then buildEstateMembership from those authoritative records. */
-  readApprovedBadge(order: EstateBadgeOrder): Promise<ApprovedEstateBadge | null>;
+  /** Called once per approval. */
+  judgement(stages: StageClock): EstateApproverJudgement;
   accredited(input: { issuer: string; typeId: string; definitionDigest: Hex; now: number }): Promise<boolean>;
   /**
    * THE MANDATE FOR THIS CREDENTIAL (Ring 0 spec 465 §6.2.3): the child of the estate's standing wire, from the
@@ -52,7 +62,8 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
       !Number.isSafeInteger(caller.expiresAt) || caller.validFrom >= caller.expiresAt) throw Error('invalid_approver_config');
   return async function approve(request: Request): Promise<Response> {
     // Which check refused, for the operator's log: a fixed word. The answer stays the one 403.
-    let stage = 'caller';
+    let stage = 'caller', ok = false;
+    const stages = stageClock('approver');
     try {
       const token = /^Bearer ([\w-]{43,256})$/.exec(request.headers.get('authorization') ?? '')?.[1];
       if (request.url !== origin + '/v1/credential-issue-grants' || request.method !== 'POST' ||
@@ -84,18 +95,27 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
       stage = 'window';
       current();
       stage = 'read';
+      // Three questions that do not depend on each other, asked together: the kept record with its evidence, the badge
+      // under the live facet, and the accreditation. The accreditation's answer is only read in its own place below,
+      // after the badge has passed, so what refuses and in which order is unchanged.
+      const accreditation = stages.time('accreditation', () => ports.accredited({
+        issuer: 'eip155:' + config.chainId + ':' + order.subject, typeId: order.credentialType,
+        definitionDigest: pins.definitionDigest, now: start,
+      }));
+      accreditation.catch(() => undefined);
+      const judgement = ports.judgement(stages);
       const [connection, badge] = await Promise.all([
-        ports.readConnection(order).catch((e) => { stage = 'read_connection'; throw e; }),
-        ports.readApprovedBadge(order).catch((e) => { stage = 'read_badge'; throw e; })]);
+        stages.time('connection', () => judgement.readConnection(order)).catch((e) => { stage = 'read_connection'; throw e; }),
+        stages.time('badge', () => judgement.readApprovedBadge(order)).catch((e) => { stage = 'read_badge'; throw e; })]);
       // Named apart, for the log only: `checkEstateBadge` refuses each of these by its shape check.
       stage = !connection ? 'no_connection' : !badge ? 'no_badge' : (connection as { accepted?: unknown }).accepted !== true ? 'evidence_not_accepted' : 'badge';
       const approval = structuredClone({ connection, badge });
       const { credentialDigest, expiresAt } = checkEstateBadge(order, config.chainId, pins, approval, current());
+      // The exit comparison of the one head both reads were made at.
+      stage = 'head';
+      if (judgement.settled && await judgement.settled() !== true) throw Error('head_not_canonical');
       stage = 'accreditation';
-      const authorized = await ports.accredited({
-        issuer: 'eip155:' + config.chainId + ':' + order.subject, typeId: order.credentialType,
-        definitionDigest: pins.definitionDigest, now: current(),
-      });
+      const authorized = await accreditation;
       if (authorized !== true || current() >= expiresAt) throw Error();
       const row = estateCredentialTypeById(order.credentialType);
       if (!row) throw Error();
@@ -106,8 +126,9 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
         issuerKeyId: order.keyId, audience: config.audience, ruleId: row.ruleId,
       };
       stage = 'mandate';
-      const chain = await ports.mandate({ actor, order, step, now: current() });
+      const chain = await stages.time('mandate', () => ports.mandate({ actor, order, step, now: current() }));
       if (!chain?.wire || !chain.standing || current() >= expiresAt) throw Error();
+      ok = true;
       return Response.json({ id, wire: chain.wire, standing: chain.standing, approval }, { headers });
     } catch (e) {
       console.warn(JSON.stringify({ kind: 'estate_approver_refused', stage,
@@ -116,6 +137,8 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
         ...(Array.isArray((e as { issues?: unknown })?.issues) ? { shape: ((e as { issues: Array<{ path?: unknown[]; code?: unknown }> }).issues)
           .slice(0, 8).map((i) => (Array.isArray(i.path) ? i.path.filter((k) => typeof k === 'string' || typeof k === 'number').join('.') : '') + ':' + String(i.code).slice(0, 32)) } : {}) }));
       return Response.json({ error: 'issuer_grant_denied' }, { status: 403, headers });
+    } finally {
+      stages.end(ok);
     }
   };
 }

@@ -38,6 +38,7 @@ import {
   ledgerAllows, revisionBrokerPins, type AccreditorListsConfig, type EstatePublicationKeys, type EstatePublicationPorts, type RevisionBrokerPins,
 } from './estate-publication-broker.js';
 import type { releaseClient } from './release-signer.js';
+import { stageClock, untimed, type StageClock } from './stage-clock.js';
 
 export { ESTATE_SIGNER_ORIGIN, ESTATE_SIGNER_PATHS };
 
@@ -224,15 +225,18 @@ export function createEstateSigner(config: EstateSignerConfig, ports: EstateSign
   const accreditor = config.accreditors ? createAccreditorLists(config.accreditors, { now: ports.now, ledger: ports.ledger,
     sign: ({ tenant, keyId, message }) => ports.sign({ tenantId: tenant, caller: 'accreditor', keyId, purpose: 'ES256_STATUS_SHA256', message }) }) : undefined;
 
-  const routes: Record<string, { callers: readonly { tokenHash: string; validFrom: number; expiresAt: number }[]; limit: number; refusal: string; answer?: (body: unknown, until: number) => Promise<unknown> }> = {
-    [ESTATE_SIGNER_PATHS.issue]: { callers: [config.callers.issue], limit: 96 * 1024, refusal: 'approval_unavailable', answer: (body, until) => issue(body, until * 1000) },
-    [ESTATE_SIGNER_PATHS.publish]: { callers: [config.callers.publication], limit: 1024 * 1024, refusal: 'publication_refused', answer: publish },
-    [ESTATE_SIGNER_PATHS.accreditorList]: { callers: config.callers.accreditors, limit: 512 * 1024, refusal: 'publication_refused', ...(accreditor ? { answer: accreditor } : {}) },
+  const routes: Record<string, { callers: readonly { tokenHash: string; validFrom: number; expiresAt: number }[]; limit: number; refusal: string; answer?: (body: unknown, until: number, stages: StageClock) => Promise<unknown> }> = {
+    [ESTATE_SIGNER_PATHS.issue]: { callers: [config.callers.issue], limit: 96 * 1024, refusal: 'approval_unavailable', answer: (body, until, stages) => issue(body, until * 1000, stages) },
+    [ESTATE_SIGNER_PATHS.publish]: { callers: [config.callers.publication], limit: 1024 * 1024, refusal: 'publication_refused', answer: (body) => publish(body) },
+    [ESTATE_SIGNER_PATHS.accreditorList]: { callers: config.callers.accreditors, limit: 512 * 1024, refusal: 'publication_refused', ...(accreditor ? { answer: (body: unknown) => accreditor(body) } : {}) },
   };
   const headers = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
   return async function fetch(request: Request): Promise<Response> {
     const path = request.url.startsWith(ESTATE_SIGNER_ORIGIN + '/') ? request.url.slice(ESTATE_SIGNER_ORIGIN.length) : '';
     const route = routes[path];
+    // An issue is timed by stage. The other two routes are a publication's, not a credential's.
+    const stages = path === ESTATE_SIGNER_PATHS.issue ? stageClock('signer') : untimed;
+    let ok = false;
     try {
       const token = /^Bearer ([\w-]{43,256})$/.exec(request.headers.get('x-ap-authorization') ?? '')?.[1];
       if (request.method !== 'POST' || !route?.answer || !token || !/^application\/json(?:;|$)/i.test(request.headers.get('content-type') ?? '') ||
@@ -242,13 +246,17 @@ export function createEstateSigner(config: EstateSignerConfig, ports: EstateSign
       if (matched.length !== 1 || matched[0]!.validFrom > at || matched[0]!.expiresAt <= at) throw Error('refused');
       const text = await request.text();
       if (text.length > route.limit) throw Error('refused');
-      return Response.json(await route.answer(JSON.parse(text), matched[0]!.expiresAt), { headers });
+      const answer = await route.answer(JSON.parse(text), matched[0]!.expiresAt, stages);
+      ok = true;
+      return Response.json(answer, { headers });
     } catch (e) {
       const said = e instanceof Error ? e.message : '';
       const unavailable = said === 'publication_unavailable';
       // The log gets the route and a fixed word. No request, credential, wire, token or upstream text.
       console.warn(JSON.stringify({ kind: 'estate_signer_refused', route: route ? path : 'unknown', ...(/^[a-z][a-z0-9_]{0,63}$/.test(said) ? { error: said } : {}) }));
       return Response.json({ error: unavailable ? 'publication_unavailable' : route?.refusal ?? 'refused' }, { status: unavailable ? 503 : 403, headers });
+    } finally {
+      stages.end(ok);
     }
   };
 }
