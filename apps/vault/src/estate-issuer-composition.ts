@@ -146,6 +146,8 @@ export interface EstateIssuerPorts {
 
 /** What the list publisher is given: the projection of the issuer's histories into slots, and the release check. */
 export interface ListPublicationPorts {
+  /** The journal's final head: one finality reading, no replay of the inventory. Null while there is none. */
+  head(): Promise<{ issuer: string; sequence: number; inventoryDigest: string } | null>;
   source: ReturnType<typeof createVaultStatusSource>;
   authorizeRelease(head: { issuer: string; sequence: number; count: number; inventoryDigest: string; freshUntilMs: number }): Promise<boolean>;
 }
@@ -170,8 +172,6 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   }
   // The verdicts of this run of the clock, by receipt digest (spec 466 L3). Emptied when a run starts.
   let verified = new Map<Hex32, Verdict>();
-  // True while the clock runs a confirmation again: the public lists were published by the tick it follows.
-  let again = false;
   const say = (word: string) => { if (!words.includes(word)) words.push(word); };
   // Who is acting. An issuance is `null`: it may read the journal and nothing else.
   let acting: null | 'clock' | 'operator' = null;
@@ -323,10 +323,18 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
       now() < Math.min(active.freshUntilMs, requested.freshUntilMs);
   };
 
+  const listHead = async () => {
+    if (acting !== 'clock') return null;
+    const active = await journal.readFinalizedHead(caip).catch(() => null);
+    return active && active.authenticated === true && active.finalized === true && active.pending === false
+      ? { issuer: active.head.issuer, sequence: active.head.sequence, inventoryDigest: active.head.inventoryDigest } : null;
+  };
+  // On every run of the clock, a tick or the run between two ticks: the publisher signs only when the head moved or
+  // the kept set is due, and a run between ticks is what finishes an act that awaited the chain (spec 466 L12).
   const lists = async () => {
-    if (!ports.publishLists || acting !== 'clock' || again) return;
+    if (!ports.publishLists || acting !== 'clock') return;
     // A set that could not be signed does not stop the tick: the set kept before stays served until it expires.
-    try { await timed('lists', () => ports.publishLists!({ source, authorizeRelease })); }
+    try { await timed('lists', () => ports.publishLists!({ head: listHead, source, authorizeRelease })); }
     catch (e) { say(e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? e.message : 'lists_not_published'); }
   };
   const observeHead = observer
@@ -381,18 +389,18 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     /** One scheduled tick, as the clock. `said` receives the fixed words of this tick and `report` its durations
      *  and counts by fixed name. */
     async tick(said: string[] = [], report: Record<string, number> = {}): Promise<ScheduledPublicationReply> {
-      words = said; spans = report; verified = new Map(); again = false;
+      words = said; spans = report; verified = new Map();
       return as('clock', () => host.publication.tick());
     },
     /**
-     * The confirmation alone, run again by the clock for a tick that ended `published` (spec 466 L1). The same
-     * checks as the tick's own: the observer is asked, the witness is verified, the receipt is retained, the journal
-     * confirms and the confirmed head is read. It publishes nothing, starts no act and publishes no list: an act in
-     * flight answers `pending` and waits for its tick.
+     * The run between two ticks, for a tick that did not end `observed` (spec 466 L1, L12). It starts no act. An act
+     * the tick fixed and sent is carried to finality here when the chain has it, and then, as for a tick that ended
+     * `published`, the same checks as the tick's own: the lists for the final head, the observer, the witness, the
+     * retained receipt, the journal's confirmation and the confirmed head.
      */
     async confirmAgain(said: string[] = [], report: Record<string, number> = {}): Promise<ScheduledPublicationReply> {
-      words = said; spans = report; verified = new Map(); again = true;
-      try { return await as('clock', () => host.publication.confirm()); } finally { again = false; }
+      words = said; spans = report; verified = new Map();
+      return as('clock', () => host.publication.confirm());
     },
     enrol,
     /**

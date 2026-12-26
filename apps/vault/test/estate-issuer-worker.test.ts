@@ -50,6 +50,9 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   // What leaves the Worker, by destination. The silent-issuance gate compares these before and after an issuance.
   const out = { observer: [] as { path: string; body: string }[], sent: [] as string[], accreditation: 0, opens: [] as string[] };
   const reading = { at: 0, readback: null as null | Record<string, unknown>, skewMs: 0, silent: false };
+  // `settles`: the sender resolves once its operation is mined and the verified head has reached it (the real
+  // sender's usual answer). False: it gives up waiting, so the host learns the outcome only from a later read.
+  const sender = { settles: true };
   const observer = (path: string, body: string) => {
     out.observer.push({ path, body });
     const q = JSON.parse(body) as { issuer: string; sequence: number; commitment: string };
@@ -93,6 +96,8 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
       if (input.sender !== issuer || input.to !== pins.resolver || call.functionName !== 'setBytes32Property' || BigInt(input.nonce) !== town.s.nonce) throw Error('refused');
       out.sent.push(call.args[2] as string);
       town.set(call.args[2] as `0x${string}`, Math.floor(Date.now() / 1000));
+      // A sender that does not see its operation settle answers nothing the host can use: the outcome is unknown.
+      if (!sender.settles) throw Error('issuer_sender_unavailable');
     } },
     ...change,
   };
@@ -134,8 +139,10 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
     const recorded = await post('/v1/estate-membership/record', { operation: reply.connection.operation, credential }, tokens.caller);
     return { status: recorded.status, ...(await recorded.json() as { state: string; credential?: string }), operation: reply.connection.operation };
   }
+  // The world's sender resolves once its operation is mined and the verified head has reached it, so the submitter's
+  // read after the send finds the commitment final: one call enrols (spec 466 L12). A second call changes nothing.
   const enrol = async () => {
-    expect(await (await post('/v1/estate-issuer/enrol', {}, tokens.operator)).json()).toEqual({ state: 'pending' });
+    expect(await (await post('/v1/estate-issuer/enrol', {}, tokens.operator)).json()).toEqual({ state: 'enrolled', sequence: 1 });
     pass(5_000);
     expect(await (await post('/v1/estate-issuer/enrol', {}, tokens.operator)).json()).toEqual({ state: 'enrolled', sequence: 1 });
   };
@@ -152,7 +159,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   }
   const outside = () => ({ commitment: town.commitment(), sent: out.sent.length, observer: out.observer.length, commons: commons.s.calls.length,
     schedule: JSON.stringify(store.sqlite.prepare("SELECT rev FROM vault_objects WHERE resource LIKE '%credential.publication:journal:%'").all()) });
-  return { store, town, commons, pins, out, reading, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
+  return { store, town, commons, pins, out, reading, sender, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
 }
 
 describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint', () => {
@@ -203,6 +210,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
 
   it('enrols at sequence 1 by the operator’s act: one commitment, sent once, final only at a verified head', async () => {
     const w = await world();
+    w.sender.settles = false;
     expect(await w.host().read(tokens.operator)).toMatchObject({ issuer: { enrolled: false, founded: false, sequence: null } });
     expect(await w.host().enrol(tokens.operator)).toEqual({ state: 'pending' });       // recorded, then sent
     expect(w.out.sent).toHaveLength(1);
@@ -226,6 +234,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     await closed.tick();
     expect(closed.out.sent).toEqual([]);
     const w = await world({ ISSUER_ENROLMENT: 'open' });
+    w.sender.settles = false;
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'pending' }, lastError: 'enrolment_pending' });
     expect(w.out.sent).toHaveLength(1);
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 1 }, lastError: null });
@@ -265,9 +274,50 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     await w.tick();
     expect(w.town.commitment()).toBe(before.commitment);
     w.pass(3_600_000);
+    w.sender.settles = false;
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'pending' } });           // sent; final at the next verified head
     expect(w.out.sent).toHaveLength(before.sent + 1);
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 2 }, lastPublication: { sequence: 2 }, lastError: null });
+  });
+
+  it('the hourly act is final in its own tick when the sender saw it settle (spec 466 L12)', async () => {
+    // The sender resolves with the operation mined and the verified head at its block: the tick that began the
+    //    act reads the chain once more, finalizes, publishes and is observed. One run, one transaction.
+    const one = await world();
+    await one.enrol();
+    await one.tick();
+    expect(await one.issue()).toMatchObject({ state: 'delivered' });
+    one.pass(3_600_000);
+    const sent = one.out.sent.length;
+    expect(await one.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 2 }, lastPublication: { sequence: 2 }, lastError: null });
+    expect(one.out.sent).toHaveLength(sent + 1);
+  });
+
+  it('an hourly act the sender did not see settle is carried by the run between ticks, not left for the next tick (spec 466 L12)', async () => {
+    // The sender gave up waiting. The tick ends `pending`, and the clock arms the run between ticks, which finds the
+    // commitment final, finalizes the SAME act and is observed. Nothing is sent a second time, and the tick after it
+    // keeps its scheduled time.
+    const two = await world();
+    await two.enrol();
+    await two.tick();
+    const waiting = await two.issue();
+    expect(waiting).toMatchObject({ state: 'delivered' });
+    two.pass(3_600_000);
+    two.sender.settles = false;
+    const before = two.out.sent.length;
+    expect(await two.tick()).toMatchObject({ lastTick: { state: 'pending' }, lastRetry: null });
+    const tickAt = two.alarmAt()!;
+    expect(tickAt - Date.now()).toBe(12_000);                       // the run between ticks, not the next tick
+    // While the act awaits the chain there is no final head to reserve a slot under: nothing new is opened.
+    two.town.s.custodians.add(hex('8'));
+    expect(await two.issue(hex('4'), hex('b', 64) as Hex32)).toMatchObject({ state: 'refused' });
+    two.pass(12_000);
+    await two.clock().alarm();
+    expect(await two.clock().read()).toMatchObject({ lastTick: { state: 'pending' }, lastRetry: { attempt: 1, state: 'observed' },
+      lastObservation: { sequence: 2 }, lastError: null, outcomes: { byRetry: 1 } });
+    expect(two.out.sent).toHaveLength(before + 1);
+    expect(two.alarmAt()! % 120_000).toBe(0);
+    expect(await two.issue(hex('4'), hex('b', 64) as Hex32)).toMatchObject({ state: 'delivered' });
   });
 
   it('negative twin: an issuance cannot move the journal, and without the clock’s verdict nothing is delivered', async () => {
@@ -290,6 +340,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     // it; a deployed clock runs from enrolment, before anybody is issued anything). While that act is between its
     // first write and finality nothing is delivered; once the head is final and observed, the same issuance is
     // delivered under the verdict the clock kept.
+    w.sender.settles = false;
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'pending' } });
     expect(await w.host().advance(waiting.operation!, tokens.caller)).toMatchObject({ state: 'pending' });
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 2 } });
@@ -464,7 +515,13 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     await w.tick();
     expect(await w.issue()).toMatchObject({ state: 'delivered' });
     w.pass(3_600_000);
+    const inventoryReads = () => w.out.opens.filter((o) => o === 'read vault:credential.status:').length;
+    const replaysBefore = inventoryReads();
     await w.tick();
+    // One publication replays the inventory a fixed number of times, whatever it holds (spec 466 L12). The act
+    // itself, the set (once, kept for the length of the publication) and the read after signing: not once per
+    // question the list builder asks.
+    expect(inventoryReads() - replaysBefore).toBeLessThanOrEqual(8);
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 2 }, lastError: null });
     expect(built).toHaveLength(2);
     // Without the host's token the sender refuses, and the host's enrolment stays pending with nothing sent.
@@ -635,7 +692,13 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     // The period turns: the chain moves to head 2 and the set for head 2 replaces the kept one, in the same tick that
     // asks the observer.
     w.pass(3_600_000);
+    const inventoryReads = () => w.out.opens.filter((o) => o === 'read vault:credential.status:').length;
+    const replaysBefore = inventoryReads();
     await w.tick();
+    // One publication replays the inventory a fixed number of times, whatever it holds (spec 466 L12). The act
+    // itself, the set (once, kept for the length of the publication) and the read after signing: not once per
+    // question the list builder asks.
+    expect(inventoryReads() - replaysBefore).toBeLessThanOrEqual(8);
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 2 }, lastError: null });
     expect(calls).toMatchObject({ lists: 6, revisions: 2, asked: 2, refusedByKeyService: [] });
     expect(await strangerVerifies(2)).toBe(true);

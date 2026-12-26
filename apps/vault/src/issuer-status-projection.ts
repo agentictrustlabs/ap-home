@@ -2,7 +2,7 @@
 // histories. The publisher receives an authenticated head and list slots.
 import { validIssuerInventory } from '@ap-home/shared/estate-issuer';
 import { credentialStatusHead, MIN_STATUS_LIST_ENTRIES, type CredentialStatusValue, type Hex32 } from '@agenticprimitives/verifiable-credentials';
-import { issuerStatusResources, issuerStatusStore, STATUS_RECORD_PREFIX } from './credential-status-store.js';
+import { eachInOrder, issuerStatusResources, issuerStatusStore, STATUS_RECORD_PREFIX } from './credential-status-store.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
 const statusPrefix = VAULT_RECORD_PREFIX + STATUS_RECORD_PREFIX;
@@ -142,8 +142,8 @@ export function createVaultStatusSource(options: VaultStatusSourceOptions) {
     if (rows.length !== head.count || new Set(rows.map(r => r.resource)).size !== rows.length)
       throw Error('incomplete_status_inventory');
 
-    const histories: Inventory = [];
-    for (const row of rows) {
+    // Each record keeps its own two access checks before it is opened; records are read a few at a time.
+    const histories: Inventory = await eachInOrder(rows, async (row) => {
       if (!row.resource.startsWith(statusPrefix)) throw Error('invalid_status_record');
       const digest = row.resource.slice(statusPrefix.length) as Hex32;
       const { resource, issued } = issuerStatusResources(digest);
@@ -151,8 +151,8 @@ export function createVaultStatusSource(options: VaultStatusSourceOptions) {
       await requireAccess('read', resource);
       const { history } = await store.load(digest);
       if (!history) throw Error('missing_status_record');
-      histories.push(history);
-    }
+      return history;
+    });
     const slots = project(histories, lists, restoreSlots(head, histories));
     await requireAccess('release');
     const latest = await observe();

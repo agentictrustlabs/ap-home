@@ -4,7 +4,8 @@
 // independent observer. An issuance calls none of it (estate-membership-issuance.ts), so the chain and the public
 // documents show a clock and never the moment a credential was created.
 //
-//   confirm()                    step 3 of `tick()` alone, for a tick whose observation was not confirmed.
+//   confirm()                    between two ticks: carries an act the tick left awaiting the chain to finality,
+//                                then step 3 of `tick()`. It never starts an act and never fixes an act's content.
 //   tick()                       1. finish an act that was interrupted;
 //                                2. when a new period has begun, publish the next head (`acts.publish`), submit its
 //                                   commitment, finalize it;
@@ -43,8 +44,9 @@ export interface ScheduledPublicationV1 {
   confirmed?: { receiptDigest: Hex32; at: number };
 }
 export type ScheduledPublicationReply =
-  /** Nothing could move now (an unfinalized commitment, stale finality, a lost race). The next tick resumes. */
-  | { state: 'pending' }
+  /** Nothing could move now (an unfinalized commitment, stale finality, a lost race). The next run resumes.
+   *  `inFlight` is set when the act's content is fixed and its commitment is not final yet: only the chain is awaited. */
+  | { state: 'pending'; inFlight?: true }
   /** The head is final on chain; no fresh independent observation is confirmed for it, so nothing is delivered. */
   | { state: 'published'; sequence: number }
   /** The head is final and its observation is confirmed now. */
@@ -75,6 +77,7 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
       !Number.isSafeInteger(periodMs) || periodMs < 1000) throw Error('invalid_scheduled_publication');
   const key = VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'schedule';
   const pending: ScheduledPublicationReply = { state: 'pending' };
+  const inFlight: ScheduledPublicationReply = { state: 'pending', inFlight: true };
 
   async function load() {
     const row = await vault.readStored(owner, key);
@@ -91,6 +94,8 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
     return { d: next, rev: rev + 1 };
   }
   type Kept = NonNullable<Awaited<ReturnType<typeof load>>>;
+  // True while the call in progress holds an act with fixed content that is not final yet. One call at a time.
+  let flying = false;
 
   /** Move one act to finality, or as far as it goes now. Every step is the same act on a retry. */
   async function carry(kept: Kept, slot: number): Promise<Kept> {
@@ -105,9 +110,13 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
         ...(r.refused.length ? { refused: r.refused } : {}) });
     }
     const publication = kept.d.publication!;
+    // From here until the act is final only the chain is awaited, whatever stops this call.
+    flying = true;
     if (await options.submit(structuredClone(publication)) !== 'final') return kept;
     await acts.finalize(publication.operation, publication.head);
-    return save(kept.rev, { ...kept.d, finalized: true });
+    const done = await save(kept.rev, { ...kept.d, finalized: true });
+    flying = false;
+    return done;
   }
 
   /** Ask the observer about the current head and confirm what it kept. Scheduled; never called for an issuance. */
@@ -135,6 +144,7 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
    * sequence and not a flag, so repeating an urgent call cannot publish twice.
    */
   async function run(through?: number): Promise<ScheduledPublicationReply> {
+    flying = false;
     try {
       const slot = Math.floor(now() / periodMs);
       if (!Number.isSafeInteger(slot)) return pending;
@@ -142,7 +152,7 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
       const resumed = !!kept && !kept.d.finalized && !kept.d.empty;
       if (kept && resumed) {
         kept = await carry(kept, slot);
-        if (kept.d.publication && !kept.d.finalized) return pending;
+        if (kept.d.publication && !kept.d.finalized) return inFlight;
       }
       // One scheduled act per tick: an act finished late is not followed by another in the same call. The urgent
       // path is the exception, because the act it finished was fixed before the urgent command was kept.
@@ -153,23 +163,35 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
         if (!head) return pending;
         kept = await carry(await save(kept?.rev ?? -1, { type: 'IssuerScheduledPublicationV1', issuer, slot, sequence: head.head.sequence,
           ...(urgent ? { urgent: true as const } : {}) }), slot);
-        if (kept.d.publication && !kept.d.finalized) return pending;
+        if (kept.d.publication && !kept.d.finalized) return inFlight;
       }
       return await witness(kept);
     } catch {
-      // A busy journal, stale finality or a lost race: nothing moved that the next tick will not resume.
-      return pending;
+      // A busy journal, stale finality or a lost race: nothing moved that the next run will not resume.
+      return flying ? inFlight : pending;
     }
   }
 
-  /** The observation alone, for the act that is already final. Starts nothing and carries nothing forward. */
+  /**
+   * The rest of the last tick's work, between two ticks (spec 466 L1, L12). It starts no act and fixes no content:
+   *   - an act whose content the tick fixed and whose commitment is not final yet is carried to finality (`submit`
+   *     looks the commitment up first, so nothing is sent that was already sent), then observed;
+   *   - an act that is already final is observed.
+   * An act with no fixed content is the next tick's work: its content belongs to a scheduled time.
+   */
   async function confirm(): Promise<ScheduledPublicationReply> {
+    flying = false;
     try {
-      const kept = await load();
-      if (!kept || (!kept.d.finalized && !kept.d.empty)) return pending;
+      let kept = await load();
+      if (!kept) return pending;
+      if (!kept.d.finalized && !kept.d.empty) {
+        if (!kept.d.publication) return pending;
+        kept = await carry(kept, kept.d.slot);
+        if (!kept.d.finalized) return inFlight;
+      }
       return await witness(kept);
     } catch {
-      return pending;
+      return flying ? inFlight : pending;
     }
   }
 
@@ -177,8 +199,8 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
     /** Call at fixed times, more often than the retained observation lives (five minutes). Safe to call at any time. */
     tick: () => run(),
     /**
-     * Ask the observer again and confirm, without publishing (spec 466 L1). For a tick that ended `published`: its
-     * head is final and only the confirmation is missing. `pending` while an act is in flight; that is the tick's work.
+     * Finish what the last tick left (spec 466 L1, L12): carry an act that only awaits the chain, then ask the
+     * observer and confirm. It starts no act. `pending` with `inFlight` while the commitment is still not final.
      */
     confirm,
     /**

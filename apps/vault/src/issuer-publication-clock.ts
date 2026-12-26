@@ -15,8 +15,14 @@
 // (default 12 s), at most `retries` times (default 2), and never so late that it would run into the next tick. A
 // retry is the same confirmation under the same checks: it asks the observer, verifies, retains and confirms. It
 // publishes nothing, so the chain and the public documents still show only the schedule. A tick that ends `pending`
-// is retried the same way, because a head that could not be read looks the same from here; when an act is in flight
-// the retry answers `pending` after one read and the act stays the next tick's work. A tick that threw is not retried.
+// is retried the same way, because a head that could not be read looks the same from here. A tick that threw is not
+// retried.
+//
+// AN ACT THAT AWAITS THE CHAIN (spec 466 L12). Once a period the tick fixes the next head and sends its commitment.
+// While that act is not final nothing is delivered, so the clock does not leave it for the next tick: the retry
+// carries it (`confirm` looks the commitment up, finalizes, publishes the lists and asks the observer), and is run
+// up to `ACT_RETRIES` times while the answer is still "in flight". The act's content and its time were fixed by the
+// tick; a retry sends nothing new and starts nothing, so the chain still shows only the schedule.
 //
 // One run at a time. The alarm is armed again on every run, whatever the run did, and on first use (`ensure`). Tick
 // times are multiples of `everyMs` on the wall clock, so they do not drift with how long a tick or a retry took.
@@ -88,6 +94,9 @@ export const DEFAULT_RETRY_AFTER_MS = 12_000;
 export const DEFAULT_RETRIES = 2;
 /** A retry starts no later than this long before the next tick, so the tick is not held up. */
 export const RETRY_MARGIN_MS = 25_000;
+/** How many times the clock asks about an act that only awaits the chain, between two ticks (spec 466 L12). */
+export const ACT_RETRIES = 8;
+const flying = (reply: ScheduledPublicationReply) => reply.state === 'pending' && reply.inFlight === true;
 const MAX_WORDS = 32;
 const WORD = /^[a-z][a-z0-9_]{0,63}$/;
 const KEY = 'clock';
@@ -138,9 +147,11 @@ export function createPublicationClock(options: PublicationClockOptions) {
     if (word === null || (!(word in refusals) && Object.keys(refusals).length >= MAX_WORDS)) return refusals;
     return { ...refusals, [word]: (refusals[word] ?? 0) + 1 };
   }
-  /** When the confirmation may run again after a run that ended unconfirmed now, or null when it may not. */
-  function retryAt(attempt: number, nextTickAtMs: number): number | null {
-    if (!options.confirm || attempt > retries) return null;
+  /** When the confirmation may run again after a run that ended unconfirmed now, or null when it may not. An act
+   *  that only awaits the chain is asked about up to `ACT_RETRIES` times: the question is a few reads, and the
+   *  answer changes when the next block is final, which no fixed small number of tries is sure to reach. */
+  function retryAt(attempt: number, nextTickAtMs: number, inFlight = false): number | null {
+    if (!options.confirm || attempt > (inFlight ? Math.max(retries, ACT_RETRIES) : retries)) return null;
     const at = now() + retryAfterMs;
     return at <= nextTickAtMs - RETRY_MARGIN_MS ? at : null;
   }
@@ -152,7 +163,7 @@ export function createPublicationClock(options: PublicationClockOptions) {
     const before = await kept();
     const atMs = now(), nextTickAtMs = next();
     const sequence = reply && reply.state !== 'pending' ? reply.sequence : undefined;
-    const again = reply && reply.state !== 'observed' ? retryAt(1, nextTickAtMs) : null;
+    const again = reply && reply.state !== 'observed' ? retryAt(1, nextTickAtMs, flying(reply)) : null;
     const outcomes = { ...before.outcomes };
     // A tick left open by a clock that stopped (a deploy, a wiped alarm) is unconfirmed.
     if (before.open) outcomes.unconfirmed++;
@@ -180,7 +191,7 @@ export function createPublicationClock(options: PublicationClockOptions) {
     const before = await kept();
     const atMs = now();
     // Still unconfirmed: once more, if there is a try and the time left. A throw ends the retries.
-    const again = reply && reply.state !== 'observed' ? retryAt(due.attempt + 1, due.nextTickAtMs) : null;
+    const again = reply && reply.state !== 'observed' ? retryAt(due.attempt + 1, due.nextTickAtMs, flying(reply)) : null;
     const outcomes = { ...before.outcomes };
     if (reply?.state === 'observed') outcomes.byRetry++;
     else if (again === null) outcomes.unconfirmed++;

@@ -425,7 +425,7 @@ describe.runIf(sqliteAvailable)('silent issuance (Ring 0 spec 465 §6.2.0)', () 
     // The commitment is sent and not final: there is no confirmed head, so the next member waits.
     pass(PERIOD);
     world.mined = false;
-    expect(await publication.tick()).toEqual({ state: 'pending' });
+    expect(await publication.tick()).toEqual({ state: 'pending', inFlight: true });
     await expect(issue(other, hash('c'))).rejects.toThrow();   // no slot is reserved while the head is between two values
     world.mined = true;
     expect(await publication.tick()).toEqual({ state: 'observed', sequence: 2 });

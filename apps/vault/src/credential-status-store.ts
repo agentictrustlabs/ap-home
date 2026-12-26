@@ -12,6 +12,21 @@ const prefix = VAULT_RECORD_PREFIX + STATUS_RECORD_PREFIX;
 const hash = (d: string) => /^0x[0-9a-f]{64}$/.test(d);
 type Store = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
 
+/** How many of an inventory's records are read at once. */
+export const INVENTORY_READS = 8;
+/**
+ * `run` over every item, at most `INVENTORY_READS` at a time, results in the items' order. The same reads and the
+ * same checks as one after the other: the first failure is thrown and no result is returned. A replay of the
+ * inventory reads two records per credential; in sequence its time grew with every credential issued (spec 466 L5).
+ */
+export async function eachInOrder<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => { for (let i = next++; i < items.length; i = next++) out[i] = await run(items[i]!); };
+  await Promise.all(Array.from({ length: Math.min(INVENTORY_READS, items.length) }, worker));
+  return out;
+}
+
 export function issuerStatusResources(digest: Hex32) {
   if (!hash(digest)) throw Error('invalid_status_digest');
   return { resource: prefix + digest, issued: VAULT_RECORD_PREFIX + 'credential.issued:' + digest };
@@ -73,14 +88,12 @@ export function issuerStatusStore(vault: Store, owner: string, chainId: number) 
   // current commitment. Enumeration alone cannot detect a missing record.
   async function histories() {
     const rows = await vault.livePrefix(address,prefix);
-    const result: StoredHistory[] = [];
-    for (const row of rows) {
+    return eachInOrder(rows, async (row): Promise<StoredHistory> => {
       if (!row.resource.startsWith(prefix)) throw Error('invalid_status_inventory');
       const { history } = await load(row.resource.slice(prefix.length) as Hex32);
       if (!history) throw Error('incomplete_status_inventory');
-      result.push(history);
-    }
-    return result;
+      return history;
+    });
   }
   return { load, histories };
 }
