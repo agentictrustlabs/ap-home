@@ -192,13 +192,13 @@ export async function readCommonsName(cfg: EstateServicesPublic, name: string, f
 export const commonsNameStateOf = async (cfg: EstateServicesPublic, name: string, person: Address): Promise<CommonsNameState> =>
   commonsNameState(await readCommonsName(cfg, name), person);
 
-/** After a bridged payment: ask Commons until the name is the person's (the federation relays the message — a minute
- *  or so). `true` once it is; `false` when it has not arrived in the time allowed (it may still: the page says so). */
+/** After a bridged payment: ask Commons until the name is the person's (the federation relays the message, in
+ *  seconds). `true` once it is; `false` when it has not arrived in the time allowed (it may still: the page says so). */
 export async function waitForCommonsName(cfg: EstateServicesPublic, name: string, person: Address, opts: { tries?: number; everyMs?: number; fetchFn?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {}): Promise<boolean> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  for (let i = 0; i < (opts.tries ?? 36); i++) {
+  for (let i = 0; i < (opts.tries ?? 180); i++) {
     if (commonsNameState(await readCommonsName(cfg, name, opts.fetchFn), person) === 'mine') return true;
-    await sleep(opts.everyMs ?? 5000);
+    await sleep(opts.everyMs ?? 1000);
   }
   return false;
 }
