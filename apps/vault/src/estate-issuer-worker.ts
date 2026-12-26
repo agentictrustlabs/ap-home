@@ -31,7 +31,7 @@ import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate
 import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
 import type { DemoVault } from './vault.js';
 
-type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
+type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'> & Partial<Pick<DemoVault, 'remove'>>;
 type Verdict = NonNullable<Awaited<ReturnType<VerdictCache['get']>>>;
 
 /** What the operator binds on the vault Worker for an estate that issues. All optional: unset, the host is not installed. */
@@ -143,6 +143,8 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
 /** The vault's own gate for one record operation of the issuer's (index.ts). Throws unless it is authorized. */
 export type OpenIssuerVault<E> = (env: E, owner: string, resource: string, op: 'read' | 'write') => Promise<Vault>;
 
+/** A retained observation receipt: the publication prefix and the receipt's digest, nothing between them. */
+const RECEIPT_RESOURCE = /^vault:credential\.publication:0x[0-9a-f]{64}$/;
 const refused = () => Response.json({ error: 'membership_issue_refused' }, { status: 403, headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 const json = (value: unknown) => Response.json(value, { headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 
@@ -173,6 +175,14 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
     async readStored(a, r) { return (await open(env, a, r, 'read')).readStored(a, r); },
     async livePrefix(a, r) { return (await open(env, a, r, 'read')).livePrefix(a, r); },
     async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write')).writeGuarded(a, r, data, cond); },
+    // The one removal this harness makes: a receipt of a public observation, by its own name (spec 466 L10). Any other
+    // resource is refused here, whatever the caller. Authorized as a write of that exact record.
+    async remove(a, r) {
+      if (!RECEIPT_RESOURCE.test(r)) throw Error('issuer_vault_removal_refused');
+      const opened = await open(env, a, r, 'write');
+      if (typeof opened.remove !== 'function') throw Error('issuer_vault_removal_refused');
+      return opened.remove(a, r);
+    },
   };
   const sender = env.ISSUER_SENDER;
   const mailbox = hostMailbox(env, pins);

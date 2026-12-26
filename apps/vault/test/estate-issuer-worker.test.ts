@@ -82,10 +82,16 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   let alarm: number | null = null;
   const ctxDo = { storage: { get: async (k: string) => storage.get(k), put: async (k: string, v: unknown) => { storage.set(k, structuredClone(v)); }, delete: async (k: string) => storage.delete(k),
     getAlarm: async () => alarm, setAlarm: async (at: number) => { alarm = at; } } };
+  // The store stamps a row with the database's own clock, which a test cannot move. Here a row's time is the test's.
+  const written = new Map<string, number>();
+  const stamped = { ...store.vault,
+    writeGuarded: async (...args: Parameters<typeof store.vault.writeGuarded>) => { await store.vault.writeGuarded(...args); written.set(args[1], Date.now()); },
+    livePrefix: async (o: string, prefix: string) => (await store.vault.livePrefix(o, prefix)).map((r) => ({ ...r, updated_at: new Date(written.get(r.resource) ?? 0).toISOString() })),
+  } as typeof store.vault;
   const made = estateIssuerWorker<EstateIssuerEnv>(async (_env, owner, resource, op) => {
     if (owner !== issuer) throw Error('issuer_vault_key_unauthorized');
     out.opens.push(op + ' ' + resource);
-    return store.vault;
+    return stamped;
   }, seams);
   const env: EstateIssuerEnv = {
     ESTATE_ISSUER_HOST: JSON.stringify(pins), RPC_URL: 'https://town-rpc.example', COMMONS_RPC_URL: 'https://commons-rpc.example',
@@ -467,6 +473,27 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       expect(Object.keys(line.spans!).every((k) => /^[a-z_]+$/.test(k)) && Object.values(line.spans!).every((v) => typeof v === 'number')).toBe(true);
       expect(JSON.stringify(line)).not.toContain(member.slice(2));
     } finally { log.mockRestore(); }
+  });
+
+  it('keeps a bounded number of observation receipts: the clock removes those past their use, never the ones in use (spec 466 L10)', async () => {
+    const w = await world();
+    await w.enrol();
+    const receipts = async () => (await w.store.vault.livePrefix(issuer, 'vault:credential.publication:0x')).length;
+    // Twenty readings, two minutes apart. Each confirmed reading leaves one receipt.
+    let most = 0;
+    for (let i = 0; i < 20; i++) {
+      expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed' } });
+      most = Math.max(most, await receipts());
+      w.pass(120_000);
+    }
+    // Never more than the newest eight and those of the last fifteen minutes (eight ticks), plus the one just written.
+    expect(most).toBeLessThanOrEqual(9);
+    expect(await receipts()).toBeLessThanOrEqual(9);
+    // A removed receipt is gone, row and all: not a tombstone.
+    expect(w.out.opens.filter((o) => /^write vault:credential\.publication:0x[0-9a-f]{64}$/.test(o)).length).toBeGreaterThan(20);
+    // Delivery still works under the reading the journal names.
+    expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed' } });
+    expect(await w.issue()).toMatchObject({ state: 'delivered' });
   });
 
   it('says "not yet" apart from "refused": an agent not on the chain at a final head, and an issuer with no final head (spec 466 L6)', async () => {
