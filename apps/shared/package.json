@@ -92,6 +92,10 @@
     "./verified-chain": {
       "types": "./src/verified-chain.ts",
       "import": "./src/verified-chain.ts"
+    },
+    "./issuer-key-reading": {
+      "types": "./src/issuer-key-reading.ts",
+      "import": "./src/issuer-key-reading.ts"
     }
   },
   "scripts": {
