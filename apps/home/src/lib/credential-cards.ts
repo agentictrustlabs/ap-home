@@ -7,7 +7,7 @@ import type { Display, JourneyView } from '@ap-home/shared/federated-home';
 
 export type CredentialCardKey = 'estate-member' | 'email-verified' | 'name-registered';
 /** The card's state, as the `data-state` hook carries it. */
-export type CredentialCardState = 'issued' | 'pending' | 'needs-action' | 'suspended' | 'revoked' | 'unknown' | 'checking';
+export type CredentialCardState = 'issued' | 'pending' | 'publishing' | 'needs-action' | 'suspended' | 'revoked' | 'unknown' | 'checking';
 export type CredentialCardTone = 'ok' | 'info' | 'warn' | 'danger' | 'neutral';
 
 export interface CredentialCard {
@@ -38,7 +38,7 @@ export const NAME_ISSUER = 'AP Commons naming';
 export const FEDERATION_ISSUER = 'the federation';
 
 const STATE_WORDS: Record<CredentialCardState, [string, CredentialCardTone]> = {
-  issued: ['Issued', 'ok'], pending: ['Being issued…', 'info'], 'needs-action': ['Needs action', 'warn'],
+  issued: ['Issued', 'ok'], pending: ['Being issued…', 'info'], publishing: ['Issued, being published', 'info'], 'needs-action': ['Needs action', 'warn'],
   suspended: ['Suspended', 'warn'], revoked: ['Revoked', 'danger'], unknown: ['Could not be checked', 'neutral'],
   checking: ['Checking…', 'neutral'],
 };
@@ -65,7 +65,7 @@ const BLOCKED: Record<EstateBlock, string> = {
  * `view` is null when the read gave none; `block` says the whole read was refused.
  */
 function estateCard(key: CredentialCardKey, title: string, view: MembershipView | null, estate: string, block: EstateBlock | null, what: {
-  says: string; pending: string; none: string; expired: string; check?: string;
+  says: string; pending: string; publishing: string; none: string; expired: string; check?: string;
 }): CredentialCard {
   const by = `Issued by ${estate}`;
   if (block || !view) return card(key, title, what.says, 'unknown', { lines: [BLOCKED[block ?? 'unavailable']] });
@@ -73,6 +73,9 @@ function estateCard(key: CredentialCardKey, title: string, view: MembershipView 
   if (view.held && view.standing === 'valid')
     return card(key, title, what.says, 'issued', { issuedBy: by, expires: until ? `Expires ${until}` : null, lines: what.check ? [what.check] : [] });
   // Asked for, signed, and waiting for the estate to publish its record of it. Not held, so not shown as issued.
+  // Signed by the estate and waiting for delivery under its published status (spec 466 L8): said as it is. It is
+  // not held, not shown as valid, and cannot be downloaded or used until it arrives.
+  if (view.pending && !view.held && view.signed) return card(key, title, what.says, 'publishing', { issuedBy: by, lines: [what.publishing] });
   if (view.pending && !view.held) return card(key, title, what.says, 'pending', { issuedBy: by, lines: [what.pending] });
   if (!view.held && !view.standing) return card(key, title, what.says, 'needs-action', { lines: [what.none] });
   if (view.standing === 'expired')
@@ -88,7 +91,8 @@ function estateCard(key: CredentialCardKey, title: string, view: MembershipView 
 export function estateMemberCard(view: MembershipView | null, estate: string, block: EstateBlock | null = null): CredentialCard {
   return estateCard('estate-member', 'Estate Member', view, estate, block, {
     says: `You are a member of ${estate}.`,
-    pending: `${estate} is issuing this now. It appears here once ${estate} has published its record of it. This page checks again by itself.`,
+    pending: `${estate} is checking and signing this now. This page checks again by itself.`,
+    publishing: `${estate} has signed this. It is yours to use once ${estate}’s public record of it is confirmed, usually within a minute or two. This page checks again by itself.`,
     none: `${estate} has not issued this yet. You can ask again.`,
     expired: 'Ask again to get a new one.',
   });
@@ -98,7 +102,8 @@ export function estateMemberCard(view: MembershipView | null, estate: string, bl
 export function estateEmailCard(view: MembershipView | null, estate: string, block: EstateBlock | null = null): CredentialCard {
   return estateCard('email-verified', 'Email Verified', view, estate, block, {
     says: 'You control an email address. The credential does not contain the address.',
-    pending: `${estate} is issuing this now. It appears here once ${estate} has published its record of it. This page checks again by itself.`,
+    pending: `${estate} is checking and signing this now. This page checks again by itself.`,
+    publishing: `${estate} has signed this. It is yours to use once ${estate}’s public record of it is confirmed, usually within a minute or two. This page checks again by itself.`,
     none: 'Your sign-in did not include an email code in the last five minutes. Verify your email to get this.',
     expired: 'Verify your email to get a new one.',
     check: 'Checked by this estate when you signed in.',

@@ -20,6 +20,9 @@ export interface MembershipView {
   held: boolean;
   /** The estate has been asked and has not answered with a credential yet (its status is being published). */
   pending?: true;
+  /** With `pending`: the estate has signed the credential and is waiting to deliver it under its published status.
+   *  It is not held and not valid for anybody yet. Absent while the estate has not signed (it is still checking). */
+  signed?: true;
   standing?: MembershipStanding;
   issuer?: string;
   validFrom?: string;

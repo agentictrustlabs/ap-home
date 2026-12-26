@@ -65,7 +65,7 @@ describe('the independent approval', () => {
 describe('issuing for a verified connection', () => {
   it('opens with the time it saw the session, signs the harness’s connection, and hands the signed credential back', async () => {
     const w = world();
-    expect(await w.issue()).toEqual({ pending: true });
+    expect(await w.issue()).toEqual({ pending: true, signed: true });      // signed and kept by the harness, not delivered yet
     expect(w.harness.open).toHaveBeenCalledWith(expect.objectContaining({ member, observedAt: 1_000, expiresAt: 1_300 }));
     const [order, credential] = w.sign.mock.calls[0]!;
     expect(order).toEqual({ kind: 'estate-membership', credentialType: 'urn:ap:EstateMembership', subject: settings.issuer, member,
@@ -75,7 +75,7 @@ describe('issuing for a verified connection', () => {
   });
   it('signs nothing when the harness already holds a signed credential, and delivers one whose status is confirmed', async () => {
     const pending = world({ state: 'pending', operation: attempt });
-    expect(await pending.issue()).toEqual({ pending: true });
+    expect(await pending.issue()).toEqual({ pending: true, signed: true });
     const done = world({ state: 'delivered', operation: attempt, credential: 'x.y.z' });
     expect(await done.issue()).toEqual({ credential: 'x.y.z' });
     expect(pending.sign).not.toHaveBeenCalled();
@@ -94,7 +94,7 @@ describe('issuing for a verified connection', () => {
     };
     // Twice "not yet", then open: the issuance goes on in the same request.
     const third = make([notYet, notYet, open()]);
-    expect(await third.issue()).toEqual({ pending: true });                       // signed and recorded; the harness said pending
+    expect(await third.issue()).toEqual({ pending: true, signed: true });         // signed and recorded; the harness said pending
     expect(third.waits).toEqual([10_000, 10_000]);
     expect(third.w.sign).toHaveBeenCalledTimes(1);
     const proposals = third.w.harness.open.mock.calls.map((c) => (c as unknown as [{ observedAt: number; operation: string }])[0]);

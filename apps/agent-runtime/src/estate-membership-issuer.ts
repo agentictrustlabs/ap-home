@@ -102,7 +102,8 @@ export const NOT_YET_WAIT_MS = 10_000;
  */
 export function createMembershipIssuer(ports: MembershipIssuerPorts): MembershipIssuer {
   const { settings, harness } = ports;
-  const answer = (r: HarnessReply) => r.state === 'delivered' ? { credential: r.credential } : r.state === 'pending' || r.state === 'not_yet' ? { pending: true as const } : null;
+  const answer = (r: HarnessReply) => r.state === 'delivered' ? { credential: r.credential } : r.state === 'pending' ? { pending: true as const, signed: true as const }   // the harness holds the signed credential
+    : r.state === 'not_yet' ? { pending: true as const } : null;
   return { async issue(order) {
     // Which step answered nothing, for the operator's log: a fixed word, never a member, a receipt or an answer.
     let stage = 'order';

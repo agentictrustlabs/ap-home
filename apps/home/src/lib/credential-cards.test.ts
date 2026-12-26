@@ -21,7 +21,13 @@ describe('the Estate Member card', () => {
   it('is Being issued while the estate has not delivered it, and never Issued for anything not held', () => {
     const pending = estateMemberCard({ held: false, pending: true }, 'Hope');
     expect(pending).toMatchObject({ state: 'pending', stateLabel: 'Being issued…', issuedBy: 'Issued by Hope', expires: null });
-    expect(pending.lines).toEqual(['Hope is issuing this now. It appears here once Hope has published its record of it. This page checks again by itself.']);
+    expect(pending.lines).toEqual(['Hope is checking and signing this now. This page checks again by itself.']);
+    // Signed and waiting for the estate's public record (spec 466 L8): said as it is, and still not Issued or held.
+    const publishing = estateMemberCard({ held: false, pending: true, signed: true }, 'Hope');
+    expect(publishing).toMatchObject({ state: 'publishing', stateLabel: 'Issued, being published', issuedBy: 'Issued by Hope', expires: null });
+    expect(publishing.lines[0]).toContain('once Hope’s public record of it is confirmed');
+    // `signed` without `pending`, or beside a held credential, changes nothing.
+    expect(estateMemberCard({ held: false, signed: true } as never, 'Hope').state).toBe('needs-action');
     // A view that claims a standing without a held credential is never shown as issued.
     for (const view of [{ held: false }, { held: false, pending: true as const }, { held: false, standing: 'valid' as const }, { held: false, standing: 'unknown' as const }])
       expect(estateMemberCard(view, 'Hope').state).not.toBe('issued');

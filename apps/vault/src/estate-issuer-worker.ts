@@ -100,6 +100,8 @@ const PUBLISHER_SETTINGS = ['ESTATE_ISSUER_RECORD', 'ISSUER_REVISION', 'ESTATE_P
 export interface ListPublisherSeams {
   /** Which declared facets are live on chain. Default: read from the estate's chain (`facetLiveness`). */
   liveness?: (record: NonNullable<ReturnType<typeof parseEstateIssuer>>) => ReturnType<typeof facetLiveness>;
+  /** The pause while an `open` waits for another request's signature. Default: a timer. */
+  wait?(ms: number): Promise<void>;
 }
 export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: ListPublicationPorts, pins: EstateIssuerPins,
   store: { get(): Promise<PublishedStatusSet | undefined>; put(set: PublishedStatusSet): Promise<void> }, now: () => number = Date.now, seams: ListPublisherSeams = {}) {
@@ -175,7 +177,7 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
     async readStored(a, r) { return (await open(env, a, r, 'read')).readStored(a, r); },
     async livePrefix(a, r) { return (await open(env, a, r, 'read')).livePrefix(a, r); },
     async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write')).writeGuarded(a, r, data, cond); },
-    // The one removal this harness makes: a receipt of a public observation, by its own name (spec 466 L10). Any other
+    // The one removal this harness makes: a receipt of a public observation, by its own name (spec 466 L17). Any other
     // resource is refused here, whatever the caller. Authorized as a write of that exact record.
     async remove(a, r) {
       if (!RECEIPT_RESOURCE.test(r)) throw Error('issuer_vault_removal_refused');
@@ -307,7 +309,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
       get: async (receiptDigest) => clock ? clock.verdict(receiptDigest) : null,
       put: async () => { /* only the clock keeps a verdict */ },
     };
-    const ports = estateIssuerPorts(env, open, verdicts);
+    const ports = { ...estateIssuerPorts(env, open, verdicts), ...(seams.wait ? { wait: seams.wait } : {}) };
     if (!report) return { issuer: composeEstateIssuer(ports), pins, clock };
     // One issuance request: its vault operations are counted and timed by kind (numbers only; concurrent operations
     // overlap, so the sum can exceed the request's own duration).

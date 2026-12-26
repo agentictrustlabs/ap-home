@@ -87,6 +87,7 @@ function viewOf(v: unknown): MembershipView | null {
   return {
     held: r.held,
     ...(r.pending === true ? { pending: true as const } : {}),
+    ...(r.pending === true && r.signed === true ? { signed: true as const } : {}),
     ...(STANDINGS.includes(r.standing as MembershipStanding) ? { standing: r.standing as MembershipStanding } : {}),
     ...(typeof r.issuer === 'string' && r.issuer.length <= 256 ? { issuer: r.issuer } : {}),
     ...(isoTime(r.validFrom) ? { validFrom: r.validFrom } : {}),

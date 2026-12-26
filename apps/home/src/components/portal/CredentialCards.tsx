@@ -22,7 +22,7 @@ import type { FederationParts } from './FederatedCredentials';
 import { btnPrimarySty, btnSty, errorText, inputSty, mutedText } from './theme';
 
 /** How long to wait before each further check while a credential is being issued. The last one repeats. */
-export const PENDING_CHECK_DELAYS_MS: readonly number[] = [5_000, 10_000, 20_000, 40_000, 60_000];
+export const PENDING_CHECK_DELAYS_MS: readonly number[] = [10_000];   // flat (spec 466 L8): a pending credential is usually seconds from delivery
 /** Checks made by the page itself before it leaves the rest to the "Check now" button. */
 const PENDING_CHECKS_MAX = 40;
 
@@ -32,12 +32,12 @@ function Card({ card, busy, children }: { card: CredentialCard; busy?: boolean; 
   const title = useId();
   return (
     <li style={{ listStyle: 'none' }}>
-      <article className="ui-card" aria-labelledby={title} aria-busy={busy || card.state === 'pending' || card.state === 'checking'}
+      <article className="ui-card" aria-labelledby={title} aria-busy={busy || card.state === 'pending' || card.state === 'publishing' || card.state === 'checking'}
         data-testid={CREDENTIAL_CARD_TEST_IDS[card.key]} data-state={card.state} style={{ overflowWrap: 'anywhere' }}>
         <div className="ui-card-head">
           <h3 id={title} className="ui-card-title" style={{ margin: 0 }}>{card.title}</h3>
           <span role="status" data-testid={CREDENTIAL_CARD_TEST_IDS[card.key] + '-state'}>
-            <StatusBadge label={card.stateLabel} tone={card.tone} live={card.state === 'pending'} />
+            <StatusBadge label={card.stateLabel} tone={card.tone} live={card.state === 'pending' || card.state === 'publishing'} />
           </span>
         </div>
         <p style={{ margin: '0 0 var(--sp-2)' }}>{card.says}</p>
@@ -206,7 +206,7 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
           {member.state === 'issued' && <div style={actions}>
             <BusyButton busy={exporting} busyLabel="Checking…" style={btnSty} onClick={() => void download()}>Download credential</BusyButton>
           </div>}
-          {member.state === 'pending' && <div style={actions}>{checkAgain('Check now')}</div>}
+          {(member.state === 'pending' || member.state === 'publishing') && <div style={actions}>{checkAgain('Check now')}</div>}
           {(member.state === 'needs-action' || member.state === 'unknown') && <div style={actions}>{checkAgain()}</div>}
           {exportProblem && <p role="alert" style={{ ...errorText, margin: 'var(--sp-2) 0 0' }}>{exportProblem}</p>}
         </Card>
@@ -217,7 +217,7 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
               const next = await ask();
               return next?.kind === 'ready' && (!!next.email?.held || next.email?.pending === true);
             }} />}
-          {ownEmail && email.state === 'pending' && <div style={actions}>{checkAgain('Check now')}</div>}
+          {ownEmail && (email.state === 'pending' || email.state === 'publishing') && <div style={actions}>{checkAgain('Check now')}</div>}
           {ownEmail && email.state === 'unknown' && <div style={actions}>{checkAgain()}</div>}
           {second && <p className="ui-meta" data-testid="credential-email-verified-independent" style={{ margin: 'var(--sp-2) 0 0' }}>{second}</p>}
           {ownEmail && federationReachable && <div style={{ marginTop: 'var(--sp-3)' }}>
