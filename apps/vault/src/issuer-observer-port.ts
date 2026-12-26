@@ -8,7 +8,7 @@
 //   POST <ISSUER_OBSERVER_URL>/v1/observation   the same body                    → 200 the signed witness      | 404
 //
 // The body is `application/json`, at most 512 bytes, with exactly those three members; the observer answers 404 to
-// anything else. It keeps one reading per (issuer, sequence, commitment) for four minutes and signs the witness over
+// anything else. It keeps one reading per (issuer, sequence, commitment) for 110 seconds and signs the witness over
 // the reading `observe` last returned, so a caller asks for the read-back first and for the witness straight after.
 //
 // Nothing the observer answers is trusted here: the read-back goes to the receipt store and the witness to the

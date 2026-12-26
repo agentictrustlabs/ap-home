@@ -5,18 +5,26 @@
 // clock's logic over a small storage port; the Durable Object that holds the alarm is in estate-issuer-worker.ts.
 //
 //   everyMs    how often `tick()` runs. Default 120 s; 180 s or more is refused. The independent observer keeps one
-//              reading for 180 s and its witness is valid for 300 s from the observation, so a tick every 120 s
-//              always holds a witness with at least 60 s of life when the next reading appears. A tick that gets the
-//              same reading back changes nothing: the head confirmed before stays in force until a new one is.
+//              reading for less than one default period (110 s), so every tick confirms a new reading, and a witness
+//              is valid for 300 s from its reading: consecutive readings overlap by about 130 s, and one tick that
+//              confirms nothing delays no delivery (spec 466 L2).
 //   periodMs   how often the chain moves (the scheduled publication's own setting; default one hour). Not read here.
 //
-// One tick at a time. The alarm is armed again on every run, whatever the run did, and on first use (`ensure`). The
-// times are multiples of `everyMs` on the wall clock, so they do not drift with how long a tick took.
+// THE CONFIRMATION, RUN AGAIN (spec 466 L1). A tick that ends `published` has a final head and no confirmed
+// observation of it. The clock does not wait a whole period for that: it runs `confirm()` again `retryAfterMs` later
+// (default 12 s), at most `retries` times (default 2), and never so late that it would run into the next tick. A
+// retry is the same confirmation under the same checks: it asks the observer, verifies, retains and confirms. It
+// publishes nothing, so the chain and the public documents still show only the schedule. A tick that ends `pending`
+// is retried the same way, because a head that could not be read looks the same from here; when an act is in flight
+// the retry answers `pending` after one read and the act stays the next tick's work. A tick that threw is not retried.
+//
+// One run at a time. The alarm is armed again on every run, whatever the run did, and on first use (`ensure`). Tick
+// times are multiples of `everyMs` on the wall clock, so they do not drift with how long a tick or a retry took.
 //
 // WHAT IS STORED is serving-plane only (repository rule: the vault is the record): when the last tick ran, what it
-// answered, and one fixed word for why it did not get further. It names no credential and no member. Wiped, the next
-// `ensure` arms the alarm and the first tick writes it again; the publication's own progress is in the issuer vault
-// (`credential.publication:schedule`).
+// answered, how long it took, the retry that followed it, counts by outcome, and fixed words for why a run did not
+// get further. It names no credential and no member. Wiped, the next `ensure` arms the alarm and the first tick
+// writes it again; the publication's own progress is in the issuer vault (`credential.publication:schedule`).
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 
 export const DEFAULT_TICK_MS = 120_000;
@@ -32,19 +40,32 @@ export interface ClockStorage {
 /** What an operator reads. Times are Unix milliseconds. */
 export interface ClockStatus {
   everyMs: number;
-  /** The next alarm, or null when none is armed (the clock has never been used). */
+  /** The next alarm (a tick or a retry), or null when none is armed (the clock has never been used). */
   nextTickAtMs: number | null;
   ticks: number;
-  /** The last tick: when it finished and what the scheduled publication answered. */
-  lastTick: { atMs: number; state: ScheduledPublicationReply['state'] | 'failed'; sequence?: number } | null;
+  /** The last tick: when it started and finished, and what the scheduled publication answered. */
+  lastTick: { atMs: number; startedAtMs?: number; state: ScheduledPublicationReply['state'] | 'failed'; sequence?: number } | null;
+  /** The confirmation run again for the last tick: which try it was, when it finished and what it answered. Null
+   *  when the last tick needed none. */
+  lastRetry: { atMs: number; startedAtMs: number; attempt: number; state: ScheduledPublicationReply['state'] | 'failed' } | null;
   /** The last tick that found a new head final on chain: the head's sequence and when the clock saw it. */
   lastPublication: { atMs: number; sequence: number } | null;
-  /** The last tick whose head was confirmed by a fresh independent observation. */
+  /** The last run (a tick or its retry) whose head was confirmed by a fresh independent observation. */
   lastObservation: { atMs: number; sequence: number } | null;
-  /** One fixed word for why the last tick did not end `observed`; null when it did. Never a value from the tick. */
+  /** One fixed word for why the last run did not end `observed`; null when it did. Never a value from the tick. */
   lastError: string | null;
+  /** How ticks have ended since the counts began: observed by the tick itself, observed by its retry, or neither. */
+  outcomes: { observed: number; byRetry: number; unconfirmed: number };
+  /** How often each fixed word was the first one a run said, for runs that did not end `observed`. */
+  refusals: Record<string, number>;
 }
-type Kept = Omit<ClockStatus, 'everyMs' | 'nextTickAtMs'>;
+type Kept = Omit<ClockStatus, 'everyMs' | 'nextTickAtMs'> & {
+  /** A retry that is armed: the try it will be and the scheduled time of the tick after it. */
+  retry?: { attempt: number; nextTickAtMs: number };
+  /** True while the last tick is neither observed nor given up: it is counted once, when that is known. */
+  open?: boolean;
+};
+type Run = (words: string[]) => Promise<ScheduledPublicationReply>;
 
 export interface PublicationClockOptions {
   storage: ClockStorage;
@@ -54,15 +75,26 @@ export interface PublicationClockOptions {
    * One scheduled tick. `words` collects the fixed words the ports say while it runs (no verified head, no read-back,
    * a witness dated after this clock, ...); the first one is kept as `lastError` when the tick does not end observed.
    */
-  tick(words: string[]): Promise<ScheduledPublicationReply>;
+  tick: Run;
+  /** The confirmation alone, for a tick that did not end `observed`. Absent, nothing is run again. */
+  confirm?: Run;
+  /** How long after an unconfirmed run the confirmation runs again. Default 12 s; 10 to 15 s. */
+  retryAfterMs?: number;
+  /** How many times a tick's confirmation is run again. Default 2; 0 to 3. */
+  retries?: number;
 }
 
+export const DEFAULT_RETRY_AFTER_MS = 12_000;
+export const DEFAULT_RETRIES = 2;
+/** A retry starts no later than this long before the next tick, so the tick is not held up. */
+export const RETRY_MARGIN_MS = 25_000;
+const MAX_WORDS = 32;
 const WORD = /^[a-z][a-z0-9_]{0,63}$/;
 const KEY = 'clock';
 
 export function tickInterval(value: unknown): number {
   const everyMs = value === undefined || value === null || value === '' ? DEFAULT_TICK_MS : Number(value);
-  // 180 s or more would let the retained witness age out between two readings; under a second is a busy loop.
+  // At 180 s or more one tick that confirms nothing lets the retained witness age out; under a second is a busy loop.
   if (!Number.isSafeInteger(everyMs) || everyMs < 1000 || everyMs >= MAX_TICK_MS) throw Error('publication_clock_invalid');
   return everyMs;
 }
@@ -70,13 +102,19 @@ export function tickInterval(value: unknown): number {
 export function createPublicationClock(options: PublicationClockOptions) {
   const { storage, now } = options;
   const everyMs = tickInterval(options.everyMs);
+  const retryAfterMs = options.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS, retries = options.retries ?? DEFAULT_RETRIES;
+  if (!Number.isSafeInteger(retryAfterMs) || retryAfterMs < 10_000 || retryAfterMs > 15_000 ||
+      !Number.isSafeInteger(retries) || retries < 0 || retries > 3) throw Error('publication_clock_invalid');
   let running: Promise<void> | null = null;
   const next = () => { const at = now(); return at + (everyMs - (at % everyMs)); };
-  const kept = async (): Promise<Kept> => (await storage.get<Kept>(KEY)) ??
-    { ticks: 0, lastTick: null, lastPublication: null, lastObservation: null, lastError: null };
+  const kept = async (): Promise<Kept> => ({
+    ticks: 0, lastTick: null, lastRetry: null, lastPublication: null, lastObservation: null, lastError: null,
+    outcomes: { observed: 0, byRetry: 0, unconfirmed: 0 }, refusals: {},
+    ...((await storage.get<Partial<Kept>>(KEY)) ?? {}),
+  });
 
   /** Arm the alarm if none is armed. Called on first use and from the Worker's own cron, so a clock that lost its
-   *  alarm starts again without anybody issuing anything. Returns the time of the next tick. */
+   *  alarm starts again without anybody issuing anything. Returns the time of the next alarm. */
   async function ensure(): Promise<number> {
     const armed = await storage.getAlarm();
     if (armed !== null && armed > now() - everyMs) return armed;
@@ -85,42 +123,105 @@ export function createPublicationClock(options: PublicationClockOptions) {
     return at;
   }
 
-  async function once() {
+  /** Run a tick or a confirmation. A throw is a failed run with its fixed word first. */
+  async function ran(run: Run) {
     const words: string[] = [];
     let reply: ScheduledPublicationReply | null = null;
-    try { reply = await options.tick(words); }
+    try { reply = await run(words); }
     catch (e) { words.unshift(e instanceof Error && WORD.test(e.message) ? e.message : 'tick_failed'); }
+    const observed = reply?.state === 'observed';
+    const error = observed ? null
+      : words.find((w) => WORD.test(w)) ?? (reply ? 'not_' + (reply.state === 'pending' ? 'final' : 'observed') : 'tick_failed');
+    return { reply, error };
+  }
+  function counted(refusals: Record<string, number>, word: string | null) {
+    if (word === null || (!(word in refusals) && Object.keys(refusals).length >= MAX_WORDS)) return refusals;
+    return { ...refusals, [word]: (refusals[word] ?? 0) + 1 };
+  }
+  /** When the confirmation may run again after a run that ended unconfirmed now, or null when it may not. */
+  function retryAt(attempt: number, nextTickAtMs: number): number | null {
+    if (!options.confirm || attempt > retries) return null;
+    const at = now() + retryAfterMs;
+    return at <= nextTickAtMs - RETRY_MARGIN_MS ? at : null;
+  }
+
+  /** One scheduled tick. Returns the time of the next alarm: a retry, or the next tick. */
+  async function once(): Promise<number> {
+    const startedAtMs = now();
+    const { reply, error } = await ran(options.tick);
     const before = await kept();
-    const atMs = now();
+    const atMs = now(), nextTickAtMs = next();
     const sequence = reply && reply.state !== 'pending' ? reply.sequence : undefined;
-    const said = words.find((w) => WORD.test(w));
+    const again = reply && reply.state !== 'observed' ? retryAt(1, nextTickAtMs) : null;
+    const outcomes = { ...before.outcomes };
+    // A tick left open by a clock that stopped (a deploy, a wiped alarm) is unconfirmed.
+    if (before.open) outcomes.unconfirmed++;
+    if (reply?.state === 'observed') outcomes.observed++;
+    else if (again === null) outcomes.unconfirmed++;
     await storage.put(KEY, {
+      ...before,
       ticks: before.ticks + 1,
-      lastTick: { atMs, state: reply ? reply.state : 'failed', ...(sequence === undefined ? {} : { sequence }) },
+      lastTick: { atMs, startedAtMs, state: reply ? reply.state : 'failed', ...(sequence === undefined ? {} : { sequence }) },
+      lastRetry: null,
       lastPublication: sequence !== undefined && sequence !== before.lastPublication?.sequence ? { atMs, sequence } : before.lastPublication,
       lastObservation: reply?.state === 'observed' ? { atMs, sequence: reply.sequence } : before.lastObservation,
-      lastError: reply?.state === 'observed' ? null : said ?? (reply ? 'not_' + (reply.state === 'pending' ? 'final' : 'observed') : 'tick_failed'),
+      lastError: error,
+      outcomes, refusals: counted(before.refusals, error),
+      retry: again === null ? undefined : { attempt: 1, nextTickAtMs },
+      open: again !== null,
     } satisfies Kept);
+    return again ?? nextTickAtMs;
+  }
+
+  /** The confirmation of the last tick, run again. Returns the time of the next alarm. */
+  async function retry(due: NonNullable<Kept['retry']>): Promise<number> {
+    const startedAtMs = now();
+    const { reply, error } = await ran(options.confirm!);
+    const before = await kept();
+    const atMs = now();
+    // Still unconfirmed: once more, if there is a try and the time left. A throw ends the retries.
+    const again = reply && reply.state !== 'observed' ? retryAt(due.attempt + 1, due.nextTickAtMs) : null;
+    const outcomes = { ...before.outcomes };
+    if (reply?.state === 'observed') outcomes.byRetry++;
+    else if (again === null) outcomes.unconfirmed++;
+    await storage.put(KEY, {
+      ...before,
+      lastRetry: { atMs, startedAtMs, attempt: due.attempt, state: reply ? reply.state : 'failed' },
+      lastObservation: reply?.state === 'observed' ? { atMs, sequence: reply.sequence } : before.lastObservation,
+      lastError: error,
+      outcomes, refusals: counted(before.refusals, error),
+      retry: again === null ? undefined : { attempt: due.attempt + 1, nextTickAtMs: due.nextTickAtMs },
+      open: again !== null,
+    } satisfies Kept);
+    // The tick after it keeps its scheduled time, even when this run ended past it.
+    return again ?? due.nextTickAtMs;
   }
 
   return {
     everyMs,
     ensure,
-    /** The alarm handler. Single flight: a second call while a tick runs joins it. The alarm is always armed again. */
+    /** The alarm handler. Single flight: a second call while a run is in progress joins it. The alarm is always
+     *  armed again: for the retry of an unconfirmed tick, or for the next fixed time. */
     async alarm(): Promise<void> {
       if (!running) {
         running = (async () => {
-          try { await once(); }
+          let at: number | null = null;
+          try {
+            const due = (await kept().catch(() => null))?.retry;
+            // A retry that is due before the tick after it. Past that time the tick runs and the retry is dropped.
+            at = due && options.confirm && now() < due.nextTickAtMs ? await retry(due) : await once();
+          }
           catch { /* the status could not be written; the next fixed time runs again */ }
           finally {
-            try { await storage.setAlarm(next()); } finally { running = null; }
+            try { await storage.setAlarm(at ?? next()); } finally { running = null; }
           }
         })();
       }
       return running;
     },
     async read(): Promise<ClockStatus> {
-      return { everyMs, nextTickAtMs: await storage.getAlarm(), ...(await kept()) };
+      const { retry: _retry, open: _open, ...status } = await kept();
+      return { everyMs, nextTickAtMs: await storage.getAlarm(), ...status };
     },
   };
 }

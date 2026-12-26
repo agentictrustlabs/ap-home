@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { createPublicationClock, tickInterval, type ClockStorage } from '../src/issuer-publication-clock.js';
 import type { ScheduledPublicationReply } from '../src/issuer-scheduled-publication.js';
 
-function world(tick: (words: string[]) => Promise<ScheduledPublicationReply>, everyMs?: number) {
+type Run = (words: string[]) => Promise<ScheduledPublicationReply>;
+function world(tick: Run, everyMs?: number, more: { confirm?: Run; retryAfterMs?: number; retries?: number } = {}) {
   const kept = new Map<string, unknown>();
   const w = { time: 1_800_000_050_000, alarm: null as number | null, alarms: [] as number[], fail: false };
   const storage: ClockStorage = {
@@ -11,7 +12,7 @@ function world(tick: (words: string[]) => Promise<ScheduledPublicationReply>, ev
     getAlarm: async () => w.alarm,
     setAlarm: async (at) => { w.alarm = at; w.alarms.push(at); },
   };
-  return { w, kept, clock: createPublicationClock({ storage, now: () => w.time, tick, ...(everyMs === undefined ? {} : { everyMs }) }) };
+  return { w, kept, clock: createPublicationClock({ storage, now: () => w.time, tick, ...more, ...(everyMs === undefined ? {} : { everyMs }) }) };
 }
 
 describe('the issuer’s clock', () => {
@@ -70,7 +71,8 @@ describe('the issuer’s clock', () => {
     const said: string[][] = [['town_no_verified_head'], ['observer_clock_ahead', 'observer_witness_refused'], [], [], ['Not A Word', 'observer_no_readback']];
     let n = 0;
     const { w, clock } = world(async (words) => { words.push(...said[n]!); return replies[n++] as ScheduledPublicationReply; });
-    expect(await clock.read()).toEqual({ everyMs: 120_000, nextTickAtMs: null, ticks: 0, lastTick: null, lastPublication: null, lastObservation: null, lastError: null });
+    expect(await clock.read()).toEqual({ everyMs: 120_000, nextTickAtMs: null, ticks: 0, lastTick: null, lastRetry: null, lastPublication: null, lastObservation: null, lastError: null,
+      outcomes: { observed: 0, byRetry: 0, unconfirmed: 0 }, refusals: {} });
     const run = async () => { w.time += 120_000; await clock.alarm(); return clock.read(); };
     expect(await run()).toMatchObject({ lastTick: { state: 'pending' }, lastError: 'town_no_verified_head', lastPublication: null });
     // A witness dated after this clock has its own word: skew is told apart from an observer that did not answer.
@@ -84,5 +86,93 @@ describe('the issuer’s clock', () => {
     expect(again).toMatchObject({ ticks: 4, lastError: null, lastObservation: { sequence: 2, atMs: w.time }, nextTickAtMs: w.alarm });
     // A new head that is not observed yet: the earlier observation is still what the clock last confirmed.
     expect(await run()).toMatchObject({ lastPublication: { sequence: 3, atMs: w.time }, lastObservation: again.lastObservation, lastError: 'observer_no_readback' });
+  });
+
+  // Spec 466 L1. The world below starts a tick at its scheduled time and lets it take `tookMs`.
+  function retrying(replies: { tick: (ScheduledPublicationReply | 'throw')[]; confirm: (ScheduledPublicationReply | 'throw')[] }, more: { retries?: number; retryAfterMs?: number } = {}) {
+    const calls: string[] = [];
+    let w!: ReturnType<typeof world>['w'];
+    const run = (kind: 'tick' | 'confirm', tookMs: number): Run => async (words) => {
+      calls.push(kind);
+      w.time += tookMs;
+      const reply = replies[kind].shift() ?? { state: 'observed', sequence: 2 };
+      if (reply === 'throw') throw Error('tick_broke');
+      if (reply.state !== 'observed') words.push(kind === 'tick' ? 'commons_head_moved' : 'observer_no_readback');
+      return reply;
+    };
+    const made = world(run('tick', 40_000), undefined, { confirm: run('confirm', 20_000), ...more });
+    w = made.w;
+    /** Fire the armed alarm at its time. */
+    const fire = async () => { w.time = Math.max(w.time, w.alarm!); await made.clock.alarm(); return made.clock.read(); };
+    w.time = 1_800_000_120_000; w.alarm = w.time;
+    return { ...made, calls, fire };
+  }
+  const published: ScheduledPublicationReply = { state: 'published', sequence: 2 }, observed: ScheduledPublicationReply = { state: 'observed', sequence: 2 };
+
+  it('runs the confirmation again 12 s after a tick that ended published, and keeps the next tick on its time', async () => {
+    const { w, calls, fire } = retrying({ tick: [published], confirm: [observed] });
+    const tick = await fire();
+    // The tick took 40 s and ended published: the alarm is the retry, 12 s later, not the next tick.
+    expect(tick).toMatchObject({ lastTick: { state: 'published', startedAtMs: 1_800_000_120_000, atMs: 1_800_000_160_000 }, lastRetry: null,
+      lastError: 'commons_head_moved', lastObservation: null, nextTickAtMs: 1_800_000_172_000, outcomes: { observed: 0, byRetry: 0, unconfirmed: 0 } });
+    const retry = await fire();
+    expect(calls).toEqual(['tick', 'confirm']);
+    expect(retry).toMatchObject({ ticks: 1, lastTick: { state: 'published' }, lastRetry: { attempt: 1, state: 'observed', startedAtMs: 1_800_000_172_000, atMs: 1_800_000_192_000 },
+      lastError: null, lastObservation: { sequence: 2, atMs: 1_800_000_192_000 }, nextTickAtMs: 1_800_000_240_000,
+      outcomes: { observed: 0, byRetry: 1, unconfirmed: 0 }, refusals: { commons_head_moved: 1 } });
+    // The next tick is a tick, at its fixed time.
+    expect(await fire()).toMatchObject({ ticks: 2, lastTick: { state: 'observed', startedAtMs: 1_800_000_240_000 }, lastRetry: null, outcomes: { observed: 1, byRetry: 1, unconfirmed: 0 } });
+    expect(calls).toEqual(['tick', 'confirm', 'tick']);
+    expect(w.alarm).toBe(1_800_000_360_000);
+  });
+
+  it('tries at most twice, never into the next tick, and counts a tick nobody confirmed', async () => {
+    const twice = retrying({ tick: [published, published], confirm: [published, published, published] });
+    await twice.fire();                                   // tick ends +40 s
+    expect((await twice.fire()).nextTickAtMs).toBe(1_800_000_204_000);   // retry 1 ran +52..+72 s; retry 2 at +84 s
+    const last = await twice.fire();                      // retry 2 ran +84..+104 s: no third
+    expect(twice.calls).toEqual(['tick', 'confirm', 'confirm']);
+    expect(last).toMatchObject({ lastRetry: { attempt: 2, state: 'published' }, lastError: 'observer_no_readback', nextTickAtMs: 1_800_000_240_000,
+      outcomes: { observed: 0, byRetry: 0, unconfirmed: 1 }, refusals: { commons_head_moved: 1, observer_no_readback: 2 } });
+    // A retry that would start in the last 25 s before the next tick is not armed.
+    const late = retrying({ tick: [published], confirm: [] });
+    late.w.time += 45_000;                                // the tick starts late: it ends +85 s, a retry would start at +97 s
+    expect(await late.fire()).toMatchObject({ nextTickAtMs: 1_800_000_240_000, outcomes: { unconfirmed: 1 } });
+    expect(late.calls).toEqual(['tick']);
+    // With no confirmation bound, or none allowed, nothing is run again.
+    const none = retrying({ tick: [published], confirm: [] }, { retries: 0 });
+    expect(await none.fire()).toMatchObject({ nextTickAtMs: 1_800_000_240_000, outcomes: { unconfirmed: 1 } });
+    const unbound = world(async () => published);
+    unbound.w.time = 1_800_000_120_000;
+    await unbound.clock.alarm();
+    expect(unbound.w.alarm).toBe(1_800_000_240_000);
+    for (const bad of [{ retryAfterMs: 9_999 }, { retryAfterMs: 15_001 }, { retries: 4 }, { retries: -1 }, { retries: 1.5 }])
+      expect(() => world(async () => published, undefined, bad)).toThrow('publication_clock_invalid');
+  });
+
+  it('retries a pending tick the same way, does not retry a tick that threw, and drops a retry that is overdue', async () => {
+    const pending = retrying({ tick: [{ state: 'pending' }], confirm: [observed] });
+    expect((await pending.fire()).nextTickAtMs).toBe(1_800_000_172_000);
+    expect(await pending.fire()).toMatchObject({ lastRetry: { state: 'observed' }, lastError: null, outcomes: { byRetry: 1 } });
+    const threw = retrying({ tick: ['throw'], confirm: [] });
+    expect(await threw.fire()).toMatchObject({ lastTick: { state: 'failed' }, lastError: 'tick_broke', nextTickAtMs: 1_800_000_240_000, outcomes: { unconfirmed: 1 } });
+    // A retry that throws ends the retries; the next tick is on time.
+    const broke = retrying({ tick: [published], confirm: ['throw'] });
+    await broke.fire();
+    expect(await broke.fire()).toMatchObject({ lastRetry: { state: 'failed' }, lastError: 'tick_broke', nextTickAtMs: 1_800_000_240_000, outcomes: { unconfirmed: 1 } });
+    // An armed retry whose alarm arrives at or after the next tick's time: the tick runs, and the open tick is counted.
+    const overdue = retrying({ tick: [published, observed], confirm: [] });
+    await overdue.fire();
+    overdue.w.time = 1_800_000_240_000;
+    expect(await overdue.fire()).toMatchObject({ ticks: 2, lastTick: { state: 'observed' }, lastRetry: null, outcomes: { observed: 1, unconfirmed: 1 } });
+    expect(overdue.calls).toEqual(['tick', 'tick']);
+  });
+
+  it('reads a status written before the retry existed', async () => {
+    const { kept, clock } = world(async () => observed);
+    kept.set('clock', { ticks: 7, lastTick: { atMs: 1, state: 'observed', sequence: 2 }, lastPublication: null, lastObservation: { atMs: 1, sequence: 2 }, lastError: null });
+    expect(await clock.read()).toMatchObject({ ticks: 7, lastRetry: null, outcomes: { observed: 0, byRetry: 0, unconfirmed: 0 }, refusals: {} });
+    await clock.alarm();
+    expect(await clock.read()).toMatchObject({ ticks: 8, outcomes: { observed: 1 } });
   });
 });

@@ -56,8 +56,8 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
     if (reading.silent || Object.keys(q).join() !== 'issuer,sequence,commitment' || q.commitment !== town.commitment()) return new Response(null, { status: 404 });
     const now = Date.now(), sec = Math.floor(now / 1000);
     if (path === '/v1/observe') {
-      // One reading is kept for 180 s; asking earlier returns the same one.
-      if (!reading.readback || reading.readback.sequence !== q.sequence || now - reading.at >= 180_000) {
+      // One reading is kept for 110 s; asking earlier returns the same one.
+      if (!reading.readback || reading.readback.sequence !== q.sequence || now - reading.at > 110_000) {
         reading.at = now;
         reading.readback = { type: 'IssuerStatusReadbackV1', issuer: q.issuer, sequence: q.sequence, revisionDigest: sha('1'),
           listDigests: { revocation: sha('2'), suspension: sha('3'), token: sha('4') }, issuedAt: sec - 10, expiresAt: sec + 600, observedAtMs: now };
@@ -77,7 +77,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   });
   const storage = new Map<string, unknown>();
   let alarm: number | null = null;
-  const ctxDo = { storage: { get: async (k: string) => storage.get(k), put: async (k: string, v: unknown) => { storage.set(k, structuredClone(v)); },
+  const ctxDo = { storage: { get: async (k: string) => storage.get(k), put: async (k: string, v: unknown) => { storage.set(k, structuredClone(v)); }, delete: async (k: string) => storage.delete(k),
     getAlarm: async () => alarm, setAlarm: async (at: number) => { alarm = at; } } };
   const made = estateIssuerWorker<EstateIssuerEnv>(async (_env, owner, resource, op) => {
     if (owner !== issuer) throw Error('issuer_vault_key_unauthorized');
@@ -302,12 +302,68 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect(await w.issue(hex('4'), hex('b', 64) as Hex32)).toMatchObject({ state: 'pending' });
   });
 
+  it('verifies a witness once per tick, and every later question in the tick is answered with that verdict (spec 466 L3)', async () => {
+    const w = await world();
+    await w.enrol();
+    const asked = () => w.out.observer.filter((c) => c.path === '/v1/observation').length;
+    const signatureChecks = () => w.commons.s.calls.filter((c) => /eth_call/.test(JSON.stringify(c))).length;
+    for (let i = 1; i <= 3; i++) {
+      const before = { asked: asked(), checks: signatureChecks() };
+      expect(await w.tick()).toMatchObject({ lastTick: { state: 'observed', sequence: 1 }, lastError: null });
+      // One witness request and one ERC-1271 check: the receipt store (before and after its write), the journal's
+      // confirmation and the confirmed-head read all compared the one verdict.
+      expect({ asked: asked() - before.asked, checks: signatureChecks() - before.checks }).toEqual({ asked: 1, checks: 1 });
+    }
+  });
+
+  it('keeps a verdict per reading: a new reading whose confirmation stops does not end delivery under the one before (spec 466 L1)', async () => {
+    const w = await world();
+    await w.enrol();
+    await w.tick();
+    const first = digest(w.reading.readback) as Hex32;
+    // The next tick reads again (the observer keeps a reading 110 s), verifies the new witness, and then cannot
+    // write the journal's confirmation.
+    const write = w.store.vault.writeGuarded.bind(w.store.vault);
+    let refuse = true;
+    w.store.vault.writeGuarded = (async (owner: string, resource: string, data: unknown, cond: never) => {
+      if (refuse && resource.includes('credential.publication:journal:')) throw Error('storage');
+      return write(owner as never, resource, data as never, cond);
+    }) as never;
+    const stopped = await w.tick();
+    const second = digest(w.reading.readback) as Hex32;
+    expect(second).not.toBe(first);
+    expect(stopped).toMatchObject({ lastTick: { state: 'published', sequence: 1 }, lastError: 'journal_write_refused' });
+    // Both verdicts are kept. The journal still names the first reading, and an issuance is delivered under it.
+    expect(await w.clock().verdict(first)).toMatchObject({ receiptDigest: first });
+    expect(await w.clock().verdict(second)).toMatchObject({ receiptDigest: second });
+    expect(await w.issue()).toMatchObject({ status: 200, state: 'delivered' });
+    // The clock runs the confirmation again 12 s later, without waiting for the next tick, and it holds.
+    expect(stopped.nextTickAtMs).toBe(Date.now() + 12_000);
+    refuse = false;
+    const requests = w.out.observer.length, sent = w.out.sent.length;
+    w.pass(12_000);
+    await w.clock().alarm();
+    const retried = await w.clock().read();
+    expect(retried).toMatchObject({ ticks: 2, lastTick: { state: 'published' }, lastRetry: { attempt: 1, state: 'observed' }, lastError: null,
+      lastObservation: { sequence: 1, atMs: Date.now() }, outcomes: { observed: 1, byRetry: 1, unconfirmed: 0 }, refusals: { journal_write_refused: 1 } });
+    expect((retried.nextTickAtMs as number) % 120_000).toBe(0);
+    // The retry asked the observer for the same reading and its witness, and sent nothing to the chain.
+    expect(w.out.observer.slice(requests).map((c) => c.path)).toEqual(['/v1/observe', '/v1/observation']);
+    expect(digest(w.reading.readback)).toBe(second);
+    expect(w.out.sent).toHaveLength(sent);
+    // A verdict past its own limit is not an answer, whoever asks.
+    w.pass(300_000);
+    w.reading.silent = true;
+    w.town.s.custodians.add(hex('8'));
+    expect(await w.issue(hex('4'), hex('b', 64) as Hex32)).toMatchObject({ state: 'pending' });
+  });
+
   it('says a witness dated after its own clock by its own word, and keeps the earlier confirmation until a new one holds', async () => {
     const w = await world();
     await w.enrol();
     await w.tick();
     const kept = await w.clock().read();
-    w.pass(60_000);                                   // the reading is now 180 s old: the observer reads again
+    w.pass(60_000);                                   // the reading is past 110 s: the observer reads again
     w.reading.skewMs = 30_000;                        // and its clock is ahead of the vault's
     expect(await w.tick()).toMatchObject({ lastTick: { state: 'published', sequence: 1 }, lastError: 'observer_clock_ahead', lastObservation: kept.lastObservation });
     w.reading.skewMs = 0;
