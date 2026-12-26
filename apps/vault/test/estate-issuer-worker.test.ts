@@ -3,7 +3,7 @@
 // vault is the real encrypted store on node:sqlite. Nothing here calls a network or a key service.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { credentialDigestOf as digest, type Hex32 } from '@agenticprimitives/verifiable-credentials';
-import { decodeFunctionData } from 'viem';
+import { decodeFunctionData, type Hex } from 'viem';
 import { verifyStatusRevision } from '@agenticprimitives/verifiable-credentials';
 import { LocalEs256Signer, p256JwkThumbprint } from '@agenticprimitives/key-custody';
 import { estateIssuerFacet, type EstateIssuerV1 } from '@ap-home/shared/estate-issuer';
@@ -435,6 +435,38 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     const calls = w.town.s.calls.filter((c) => c.method === 'eth_call');
     expect(calls.length).toBeGreaterThan(0);
     for (const c of calls) expect(c.params[1]).toMatchObject({ requireCanonical: true });
+  });
+
+  it('reads the chain once and asks about accreditation once in one issuance request, and keeps neither for the next (spec 466 L5)', async () => {
+    const w = await world();
+    await w.enrol();
+    await w.tick();
+    const lines: { kind?: string; step?: string; status?: number; spans?: Record<string, number> }[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((text: unknown) => { try { lines.push(JSON.parse(String(text))); } catch { /* another line */ } });
+    const commitments = () => w.town.s.calls.filter((c) => c.method === 'eth_call' &&
+      decodeFunctionData({ abi: SIM_ABI, data: (c.params[0] as { data: Hex }).data }).functionName === 'getBytes32Property').length;
+    try {
+      const at = Math.floor(Date.now() / 1000);
+      const reads0 = commitments(), asks0 = w.out.accreditation;
+      const opened = await w.post('/v1/estate-membership/open',
+        { member, custody: { kind: 'eoa', address: eoa }, operation: hex('a', 64), observedAt: at, expiresAt: at + 300 }, tokens.caller);
+      expect(await opened.json()).toMatchObject({ state: 'open' });
+      // One reading is the commitment at the final block and at the tip: two calls. One request, one reading.
+      expect(commitments() - reads0).toBe(2);
+      expect(w.out.accreditation - asks0).toBe(1);
+      // The next request reads the chain for itself: nothing was kept.
+      const reads1 = commitments(), asks1 = w.out.accreditation;
+      const again = await w.post('/v1/estate-membership/open',
+        { member: hex('4'), custody: { kind: 'eoa', address: eoa }, operation: hex('b', 64), observedAt: at, expiresAt: at + 300 }, tokens.caller);
+      expect(again.status).toBe(200);
+      expect(commitments() - reads1).toBe(2);
+      expect(w.out.accreditation - asks1).toBe(1);
+      // The operator's line: the step, the status, numbers by fixed name, and nothing about the person.
+      const line = lines.find((l) => l.kind === 'issuer_request')!;
+      expect(line).toMatchObject({ step: 'open', status: 200, spans: { town_readings: 1, accreditation_asks: 1, accreditation_reused: 1 } });
+      expect(Object.keys(line.spans!).every((k) => /^[a-z_]+$/.test(k)) && Object.values(line.spans!).every((v) => typeof v === 'number')).toBe(true);
+      expect(JSON.stringify(line)).not.toContain(member.slice(2));
+    } finally { log.mockRestore(); }
   });
 
   it('says "not yet" apart from "refused": an agent not on the chain at a final head, and an issuer with no final head (spec 466 L6)', async () => {

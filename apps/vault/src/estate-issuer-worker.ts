@@ -290,14 +290,28 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
   }
 
   /** The issuer for a request outside the clock. It can read the clock's verdict and cannot replace it. */
-  function issuerFor(env: E): { issuer: EstateIssuer; pins: EstateIssuerPins; clock: ClockRpc | null } {
+  function issuerFor(env: E, report?: Record<string, number>): { issuer: EstateIssuer; pins: EstateIssuerPins; clock: ClockRpc | null } {
     const pins = estateIssuerPins(env.ESTATE_ISSUER_HOST);
     const clock = clockOf(env, pins);
     const verdicts: VerdictCache = {
       get: async (receiptDigest) => clock ? clock.verdict(receiptDigest) : null,
       put: async () => { /* only the clock keeps a verdict */ },
     };
-    return { issuer: composeEstateIssuer(estateIssuerPorts(env, open, verdicts)), pins, clock };
+    const ports = estateIssuerPorts(env, open, verdicts);
+    if (!report) return { issuer: composeEstateIssuer(ports), pins, clock };
+    // One issuance request: its vault operations are counted and timed by kind (numbers only; concurrent operations
+    // overlap, so the sum can exceed the request's own duration).
+    const counted = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+      const started = Date.now();
+      report[name] = (report[name] ?? 0) + 1;
+      try { return await run(); } finally { report[name + '_ms'] = (report[name + '_ms'] ?? 0) + Date.now() - started; }
+    };
+    const vault: Vault = {
+      readStored: (a, r) => counted('vault_reads', () => ports.vault.readStored(a, r)),
+      livePrefix: (a, r) => counted('vault_lists', () => ports.vault.livePrefix(a, r)),
+      writeGuarded: (a, r, data, cond) => counted('vault_writes', () => ports.vault.writeGuarded(a, r, data, cond)),
+    };
+    return { issuer: composeEstateIssuer({ ...ports, vault, request: { report } }), pins, clock };
   }
 
   class EstateMembershipHost extends WorkerEntrypoint<E> {
@@ -313,10 +327,19 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
       try {
         const url = new URL(request.url);
         if (url.origin !== 'https://estate-membership-issuer.internal' || request.method !== 'POST') return refused();
-        const { issuer, pins, clock } = issuerFor(this.env);
+        const step = /^\/v1\/estate-membership\/(open|record|advance)$/.exec(url.pathname)?.[1];
+        const report: Record<string, number> = {};
+        const { issuer, pins, clock } = issuerFor(this.env, step ? report : undefined);
         // First use arms the clock. It also runs from the Worker's cron, so it never depends on an issuance.
         if (clock) this.ctx.waitUntil(clock.ensure().catch(() => undefined));
-        if (/^\/v1\/estate-membership\/(?:open|record|advance)$/.test(url.pathname)) return await issuer.endpoint(request);
+        if (step) {
+          // One line per issuance request for the operator's log: the step, the HTTP status, its duration, and
+          // durations and counts by fixed name. No member, operation, digest or request value.
+          const started = Date.now();
+          let status = 0;
+          try { const reply = await issuer.endpoint(request); status = reply.status; return reply; }
+          finally { console.log(JSON.stringify({ kind: 'issuer_request', step, status, ms: Date.now() - started, spans: report })); }
+        }
         const act = /^\/v1\/estate-issuer\/(status|enrol|change)$/.exec(url.pathname)?.[1];
         const token = /^Bearer ([\w-]{43,128})$/.exec(request.headers.get('authorization') ?? '')?.[1];
         if (!act || !await tokenMatches(token, pins.operatorSha256) || ['cookie', 'origin', 'sec-fetch-site'].some((h) => request.headers.has(h))) return refused();
