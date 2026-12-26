@@ -81,7 +81,8 @@ export function CommonsClaim({ owner, tld, scope, token, onDone, children }: {
     if (!tx || !token) { setPayment('unavailable'); return; }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let polls = 0;
+    // The relay carries the payment as soon as it is made: the answer is a few seconds away, so ask every second.
+    const until = Date.now() + 180_000;
     const poll = async () => {
       let state: Payment = 'unavailable';
       try {
@@ -92,7 +93,7 @@ export function CommonsClaim({ owner, tld, scope, token, onDone, children }: {
       } catch { /* An interrupted read is never a reason to pay again. */ }
       if (controller.signal.aborted) return;
       setPayment(state);
-      if ((state === 'pending' || state === 'refunding') && ++polls < 36) timer = setTimeout(poll, 5000);
+      if ((state === 'pending' || state === 'refunding') && Date.now() < until) timer = setTimeout(poll, 1000);
     };
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };

@@ -9,8 +9,10 @@ import { UserOpFeeCapError } from './userop-fee-cap.js';
 import { UserOperationFailedError } from '@agenticprimitives/agent-account';
 
 export const APPROVED_HASH_SENTINEL = '0x03';
-export const SETTLE_TRIES = 5;
-export const SETTLE_EVERY_MS = 1500;
+// The same six seconds in all as before, asked every 300 ms: the node has the block a moment after it is made, so a
+// 1.5 s pause was mostly time the person waited for nothing (spec 466 L17).
+export const SETTLE_TRIES = 21;
+export const SETTLE_EVERY_MS = 300;
 
 export async function verifyAllowingSettle(
   read: () => Promise<boolean>,

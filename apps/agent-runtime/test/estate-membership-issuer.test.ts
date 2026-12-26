@@ -111,16 +111,17 @@ describe('issuing for a verified connection', () => {
     // Twice "not yet", then open: the issuance goes on in the same request.
     const third = make([notYet, notYet, open()]);
     expect(await third.issue()).toEqual({ pending: true, signed: true });         // signed and recorded; the harness said pending
-    expect(third.waits).toEqual([2_000, 3_000, ...SETTLING_WAITS_MS]);
+    expect(third.waits).toEqual([1_000, 1_000, ...SETTLING_WAITS_MS]);
     expect(third.w.sign).toHaveBeenCalledTimes(1);
     const proposals = third.w.harness.open.mock.calls.map((c) => (c as unknown as [{ observedAt: number; operation: string }])[0]);
-    expect(proposals.map((p) => p.observedAt)).toEqual([1_000, 1_002, 1_005]);    // its own time each ask
+    expect(proposals.map((p) => p.observedAt)).toEqual([1_000, 1_001, 1_002]);    // its own time each ask
     expect(new Set(proposals.map((p) => p.operation)).size).toBe(3);              // and its own attempt
-    // Never open: six asks, five pauses, and the answer is "pending", which the page asks about again by itself.
+    // Never open: nine asks, eight pauses, and the answer is "pending", which the page asks about again by itself.
     const never = make([]);
     expect(await never.issue()).toEqual({ pending: true });
-    expect(never.w.harness.open).toHaveBeenCalledTimes(6);
-    expect(never.waits).toEqual([2_000, 3_000, 5_000, 10_000, 10_000]);
+    expect(never.w.harness.open).toHaveBeenCalledTimes(9);
+    expect(Math.min(...never.waits)).toBeGreaterThanOrEqual(1_000);                // an attempt's id names its second
+    expect(never.waits).toEqual([1_000, 1_000, 1_500, 2_000, 3_000, 5_000, 8_000, 8_500]);
     expect(never.w.sign).not.toHaveBeenCalled();
     // A refusal is still a refusal, at once: the harness throws, nothing is asked twice.
     const refused = make([]);
