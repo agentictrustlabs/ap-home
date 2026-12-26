@@ -10,6 +10,8 @@
 //      this person as owner; the payment's `dataHash` is `keccak256` of that very request and its `bind` the name;
 //   4. the chain says the estate is configured with THIS gate, the service is listed, and the rule may still pay
 //      `amount` for this person (`EstateCredits.left`) — the contract counts; there is no balance anywhere;
+//      and the estate's treasury can pay it now: its APrim balance and its allowance to `EstateCredits`, read from the
+//      coin itself. Either below the price is `estate_funds_spent`, said plainly, before anything is signed or built;
 //   5. then it signs ONE `Payment` (EIP-712, "EstateCredits"/"1") with the estate's payment gate key.
 // A preview runs 1–4 and signs nothing: the purchase card's "covers this" line.
 //
@@ -25,7 +27,7 @@ import { CHAIN, CHAIN_ID, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { readEmailFacet } from '../../src/lib/kv-indexer';
 import { badgeCredential } from '../../src/lib/estate-badges';
 import {
-  PAYMENT_TYPES, SERVICE_KINDS, METERED_REQUEST, encodeDeskRequest, estateCreditsAbi, kindHash, nameBind,
+  PAYMENT_TYPES, SERVICE_KINDS, METERED_REQUEST, encodeDeskRequest, ESTATE_FUNDS_SPENT, erc20Abi, estateCreditsAbi, estateDisplayName, estateSpentLine, kindHash, nameBind,
   parseEstateServicesConfig, paymentDomain, paymentToWire, ruleFor, toAprimUnits, toPublic,
   type BadgeId, type EstateOnChain, type EstatePayment, type EstateServicesConfig, type ServiceKind,
 } from '../../src/lib/estate-services';
@@ -64,6 +66,8 @@ export interface EstateChain {
   estate(credits: Address, estate: Hex): Promise<EstateOnChain>;
   left(credits: Address, estate: Hex, rule: Hex, person: Address, limit: bigint): Promise<bigint>;
   listed(credits: Address, chainId: number, service: Address, kind: Hex): Promise<boolean>;
+  /** What the treasury can pay through `EstateCredits` now: its allowance to the contract and its own balance. */
+  funds(coin: Address, treasury: Address, credits: Address): Promise<{ allowance: bigint; balance: bigint }>;
 }
 
 export interface EstatePayDeps {
@@ -90,6 +94,13 @@ export function viemEstateChain(env: { RPC_URL?: string }): EstateChain {
     },
     left: (credits, estate, rule, person, limit) => client.readContract({ address: credits, abi: estateCreditsAbi, functionName: 'left', args: [estate, rule, person, limit] }),
     listed: (credits, chainId, service, kind) => client.readContract({ address: credits, abi: estateCreditsAbi, functionName: 'listed', args: [BigInt(chainId), service, kind] }),
+    async funds(coin, treasury, credits) {
+      const [allowance, balance] = await Promise.all([
+        client.readContract({ address: coin, abi: erc20Abi, functionName: 'allowance', args: [treasury, credits] }),
+        client.readContract({ address: coin, abi: erc20Abi, functionName: 'balanceOf', args: [treasury] }),
+      ]);
+      return { allowance, balance };
+    },
   };
 }
 
@@ -322,7 +333,21 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     if (!listed) return json({ error: 'not_listed', detail: 'That service is not one the federation lists for estate payments.' }, 409);
     if (amount > left) return json({ error: 'over_limit', left: left.toString(), amount: amount.toString(), detail: 'The estate has paid what this rule allows for you.' }, 402);
 
-    const check = { rule: rule.id, ...(memberName ? { eligibility: 'development-member' } : { badge }), left: left.toString(), amount: amount.toString() };
+    // THE TREASURY CAN PAY IT NOW. `EstateCredits.pay` takes the coin from the treasury under its allowance; with
+    // either short the person's operation reverts at estimation. So it is refused here, in one sentence, and the
+    // preview never says "covers". A read that fails refuses too: cover is never assumed.
+    let funds: { allowance: bigint; balance: bigint };
+    try { funds = await ch.funds(coin.coin, onChain.treasury, coin.credits); }
+    catch { return json({ error: 'chain_unreadable', detail: 'The estate’s payments could not be read from the chain just now; try again in a moment.' }, 503); }
+    const payable = funds.allowance < funds.balance ? funds.allowance : funds.balance;
+    if (amount > payable) {
+      console.warn('estate_funds_short', funds.allowance.toString(), funds.balance.toString());
+      return json({ error: ESTATE_FUNDS_SPENT, detail: estateSpentLine(estateDisplayName(credits, whitelabel.brand.name), kind) }, 409);
+    }
+    // What is left for this person is the smaller of the rule's remainder and what the treasury can still pay.
+    const shown = left < payable ? left : payable;
+
+    const check = { rule: rule.id, ...(memberName ? { eligibility: 'development-member' } : { badge }), left: shown.toString(), amount: amount.toString() };
     if (body.preview) return json({ ok: true, preview: true, ...check,
       ...(badge === 'accredited' ? { presentationRequired: true } : {}) });
 

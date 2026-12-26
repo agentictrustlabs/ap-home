@@ -10,7 +10,7 @@ import { declareTypeCalls, executeCalls, presentRegisteredName, requestClaimTick
 import {
   buildAllowanceCall, buildConfigureCall, buildDirectNameCalls, buildDirectPrepayCalls, buildEstatePayCall, encodeDeskRequest,
   commonsNameState, erc20Abi, estateCreditsAbi, federationServicesAbi, isBridged, kindHash, paymentFromWire,
-  accreditedPolicy, aprim, paymentDomain, PAYMENT_TYPES, SERVICE_LABEL,
+  accreditedPolicy, aprim, paymentDomain, plainPaymentError, PAYMENT_TYPES, SERVICE_LABEL,
   type AccreditedBadgePolicy, type BadgeId, type CommonsNameRead, type CommonsNameState, type EstateOnChain, type EstateServicesAnswer, type EstateServicesPublic, type PaymentWire, type ServiceKind,
 } from '../lib/estate-services';
 
@@ -77,6 +77,13 @@ export async function authorizedPayment(
   return response.credits === c.credits && response.payment && digest(response.payment) === c.requestDigest ? response : refusal;
 }
 
+/** A person's own operation on these cards. When it cannot be prepared the person reads one plain sentence; the raw
+ *  estimation text (the reverted call) is in the runtime's log (`build_call_userop_failed`). */
+const personCalls: typeof executeCalls = async (...a) => {
+  const r = await executeCalls(...a);
+  return r.ok ? r : { ...r, error: plainPaymentError(r.error) };
+};
+
 const ticketWire = (t: ClaimTicketV1): Record<string, string> => ({ ...t, price: t.price.toString(), expiry: t.expiry.toString() });
 const pc = () => createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
 type Result = { ok: true; txHash?: Hex; presented: boolean } | { ok: false; error: string; uncertain?: true; txHash?: Hex };
@@ -89,7 +96,7 @@ async function deskTicket(token: string, person: Address, label: string, tld: st
   // does: an agent that never declared one (a new estate's demo person, fr-estate-5) declares it first, as itself.
   if (!t.ok && t.refused === 'type' && declare) {
     declare.onStep?.('Declaring what kind of agent this is…');
-    const d = await executeCalls(person, declare.signOwner, await declareTypeCalls(person, tld));
+    const d = await personCalls(person, declare.signOwner, await declareTypeCalls(person, tld));
     if (!d.ok) return { ok: false as const, error: `could not declare the agent's type: ${d.error}` };
     return ask();
   }
@@ -113,7 +120,7 @@ export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; toke
   const g = await authorizedPayment(cfg, token, person, 'naming', email, { ticket: ticketWire(t.ticket), ticketSignature: t.signature });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
   onStep?.(`Claiming ${label}.${tld} — the estate pays…`);
-  const r = await executeCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)], { singleSubmission: isBridged(cfg.coin) });
+  const r = await personCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)], { singleSubmission: isBridged(cfg.coin) });
   if (!r.ok) return r;
   return { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: await presentIfLocal(cfg, person, signOwner, label, tld, onStep) };
 }
@@ -125,7 +132,7 @@ export async function buyNameWithAprim(input: { cfg: EstateServicesPublic; token
   const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.(`Paying ${label}.${tld} with your APrim…`);
-  const r = await executeCalls(person, signOwner, buildDirectNameCalls(cfg.coin, person, t.ticket.price, encodeDeskRequest(t.ticket, t.signature, null)), { singleSubmission: isBridged(cfg.coin) });
+  const r = await personCalls(person, signOwner, buildDirectNameCalls(cfg.coin, person, t.ticket.price, encodeDeskRequest(t.ticket, t.signature, null)), { singleSubmission: isBridged(cfg.coin) });
   if (!r.ok) return r;
   return { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: await presentIfLocal(cfg, person, signOwner, label, tld, onStep) };
 }
@@ -134,12 +141,12 @@ export async function buyNameWithAprim(input: { cfg: EstateServicesPublic; token
 export async function prepayService(input: { cfg: EstateServicesPublic; token: string; person: Address; kind: Exclude<ServiceKind, 'naming'>; amount: bigint; amountText: string; estatePays: boolean; email?: string; signOwner: SignHash }): Promise<Result> {
   const { cfg, token, person, kind, amount, signOwner } = input;
   if (!input.estatePays) {
-    const r = await executeCalls(person, signOwner, buildDirectPrepayCalls(cfg.coin, kind, person, amount));
+    const r = await personCalls(person, signOwner, buildDirectPrepayCalls(cfg.coin, kind, person, amount));
     return r.ok ? { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: false } : r;
   }
   const g = await authorizedPayment(cfg, token, person, kind, input.email ?? '', { amount: input.amountText });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
-  const r = await executeCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)]);
+  const r = await personCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)]);
   return r.ok ? { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: false } : r;
 }
 

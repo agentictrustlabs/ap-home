@@ -2,7 +2,7 @@
  * Spec 460 §0b′ — the estate's payment gate. The session, the email index and the chain are injected; the gate's own
  * logic (config, custody, the badge NOW, the exact request, `left` on chain, the one signature) is real.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { keccak256, namehash, recoverTypedDataAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { CLAIM_TICKET_TYPES, claimTicketDomain, namehash as pkgNamehash, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
@@ -33,10 +33,13 @@ let onChain: EstateOnChain;
 let leftUnits: bigint;
 let listed: boolean;
 const leftAsked: unknown[][] = [];
+let funds: { allowance: bigint; balance: bigint } | null;
+const fundsAsked: unknown[][] = [];
 const chain: EstateChain = {
   estate: async () => onChain,
   left: async (...a) => { leftAsked.push(a); return leftUnits; },
   listed: async () => listed,
+  funds: async (...a) => { fundsAsked.push(a); if (!funds) throw new Error('rpc down'); return funds; },
 };
 const deps: EstatePayDeps = {
   session: async () => session,
@@ -58,6 +61,7 @@ beforeEach(() => {
   session = { person: PERSON, custodies: true };
   emails = new Map([['me@example.org', PERSON], ['them@example.org', OTHER]]);
   onChain = { treasury: TREASURY, gate, dailyCap: 1000_000000n, spentToday: 0n, onlyKind: ZERO32 };
+  funds = { allowance: 1000_000000n, balance: 1000_000000n }; fundsAsked.length = 0;
   leftUnits = 100_000000n;
   listed = true;
   leftAsked.length = 0;
@@ -187,6 +191,50 @@ describe('the limit is the chain’s `left`', () => {
     expect(p.status).toBe(200);
     expect(p.body).toMatchObject({ ok: true, preview: true, left: '3000000', amount: '2000000' });
     expect(p.body.signature).toBeUndefined();
+  });
+  describe('the treasury can pay it now (its allowance to EstateCredits and its balance)', () => {
+    const SENTENCE = 'Front Range Faith has used up what it set aside for names. Ask the estate’s operator to top it up, then try again.';
+    const preview = () => ask({ kind: 'naming', preview: true, label: 'longenough', tld: 'me', email: 'me@example.org' });
+    it('enough: covers, reads the treasury the chain names, and shows the smaller of the rule’s remainder and what it can pay', async () => {
+      leftUnits = 100_000000n; funds = { allowance: 30_000000n, balance: 500_000000n };
+      const p = await preview();
+      expect(p.status).toBe(200);
+      expect(p.body).toMatchObject({ ok: true, preview: true, left: '30000000', amount: '10000000' });
+      expect(fundsAsked[0]).toEqual([COIN, TREASURY, CREDITS]);
+      funds = { allowance: 500_000000n, balance: 500_000000n };
+      expect((await preview()).body).toMatchObject({ ok: true, left: '100000000' });
+    });
+    it('allowance short: the preview does not cover, and the refusal is one fixed code and one plain sentence', async () => {
+      funds = { allowance: 0n, balance: 910_000000n };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const p = await preview();
+      expect(p.status).toBe(409);
+      expect(p.body).toEqual({ error: 'estate_funds_spent', detail: SENTENCE });
+      expect(warn).toHaveBeenCalledWith('estate_funds_short', '0', '910000000');
+      warn.mockRestore();
+      expect(JSON.stringify(p.body)).not.toMatch(/0x|910/);
+    });
+    it('balance short: the same refusal, and nothing is signed for a metered service either', async () => {
+      funds = { allowance: 100_000000n, balance: 4_000000n };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const p = await preview();
+      expect(p.status).toBe(409);
+      expect(p.body).toEqual({ error: 'estate_funds_spent', detail: SENTENCE });
+      const k = await ask({ kind: 'kms', amount: '5', email: 'me@example.org' });
+      expect(k.status).toBe(409);
+      expect(k.body).toEqual({ error: 'estate_funds_spent', detail: 'Front Range Faith has used up what it set aside for these services. Ask the estate’s operator to top it up, then try again.' });
+      expect(k.body.signature).toBeUndefined();
+      warn.mockRestore();
+    });
+    it('the read fails: refused plainly, cover is not assumed', async () => {
+      funds = null;
+      const p = await preview();
+      expect(p.status).toBe(503);
+      expect(p.body).toMatchObject({ error: 'chain_unreadable' });
+      const k = await ask({ kind: 'kms', amount: '5', email: 'me@example.org' });
+      expect(k.status).toBe(503);
+      expect(k.body.signature).toBeUndefined();
+    });
   });
   it('an estate not configured with THIS gate, or by another treasury, or an unlisted service, pays nothing', async () => {
     onChain = { ...onChain, gate: A(0xbad) };
