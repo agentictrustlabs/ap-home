@@ -368,6 +368,7 @@ import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEn
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
 import { createMembershipIssuer, membershipHarness } from './estate-membership-issuer.js';
+import { issuerKeyReadingPorts, requestIssuerKeyReadings, type IssuerKeyReadingEnv } from './issuer-key-reading.js';
 import { signApprovedEstateBadge } from './estate-badge-issue.js';
 export { ExperimentDO } from './experiment-do.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
@@ -1544,7 +1545,8 @@ app.post('/session/estate-membership', async (c) => {
     const actor = await actorOfSession(env, who, session);
     if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
       return c.json({ error: 'custody_required' }, 403);
-    const liveFacet = async (keyId: string) => (await publish.liveness()).find((f) => f.keyId === keyId);
+    // One reading per key facet for this request, at a verified final head, for the facet in use only (spec 466 V3).
+    const liveFacet = requestIssuerKeyReadings(publish.issuer, () => issuerKeyReadingPorts(env as unknown as IssuerKeyReadingEnv, publish.issuer.chainId));
     // Issuance needs all of: the private harness and its own caller token, the issuing key with independent evidence,
     // and the estate's vc+jwt facet. Missing any one, nothing is asked and the page shows what is held.
     const menv = env as unknown as MembershipEnv & CredentialIssuerEnv;
