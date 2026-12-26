@@ -156,6 +156,36 @@ export async function estateCredentialActions(
   return { results };
 }
 
+/**
+ * HOW A REQUEST READS THE HOLDER'S RECORDS (Ring 0 spec 466 §11.4 V4).
+ *
+ * A request that names EVERY row of the estate's table reads them in one vault call: the first row to read starts
+ * it, and each row takes its own record from that one answer. A request that names fewer reads each named row's
+ * record by itself: a type the request did not name is not read. The choice is made from the request, before any
+ * read, and neither way is tried after the other.
+ *
+ * In the one answer each row keeps its own rule: `{ ok: true, data }` (data null when nothing is held yet),
+ * `{ needsEnable: true }` when the person's grant does not carry that row's record (`renewal()` is thrown, as the
+ * row's single read answers), and anything else is a failed read. Nothing is kept after the request.
+ */
+export function estateRecordReads(named: unknown, ports: {
+  one(row: EstateCredentialTypeRow): Promise<MembershipRecordV1 | null>;
+  all(): Promise<unknown>;
+  renewal(): Error;
+}): (row: EstateCredentialTypeRow) => Promise<MembershipRecordV1 | null> {
+  const together = Array.isArray(named) && Object.keys(ESTATE_CREDENTIAL_TYPES).every((key) => named.includes(key));
+  if (!together) return (row) => ports.one(row);
+  let reading: Promise<unknown> | undefined;
+  return async (row) => {
+    const records = await (reading ??= ports.all());
+    const one = records && typeof records === 'object' && !Array.isArray(records) && Object.hasOwn(records, row.holderRecord)
+      ? (records as Record<string, { ok?: unknown; data?: unknown; needsEnable?: unknown } | null>)[row.holderRecord] : null;
+    if (one?.ok === false && one.needsEnable === true) throw ports.renewal();
+    if (!one || one.ok !== true || one.data === undefined) throw new Error('vault_read_failed');
+    return one.data as MembershipRecordV1 | null;
+  };
+}
+
 // ── this deployment's ports ─────────────────────────────────────────────────────────────────────────────────────
 export interface MembershipService { fetch(request: Request): Promise<Response> }
 export interface MembershipEnv {
