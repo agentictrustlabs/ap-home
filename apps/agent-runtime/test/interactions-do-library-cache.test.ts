@@ -13,9 +13,11 @@ import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
 const PERSON = '0x1111111111111111111111111111111111111111';
 const MARKER = 'test-internal-marker';
 
-function world(grantState = 'legacy', readResult?: unknown) {
+function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknown) {
   const records = new Map<string, unknown>();
   const reads: string[] = [];
+  const batches: string[][] = [];
+  const scopedOut = new Set<string>();
   const fail = { write: false };
   const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   const deps: InteractionsDeps = {
@@ -28,6 +30,13 @@ function world(grantState = 'legacy', readResult?: unknown) {
         return ok({ ok: true });
       }
       if (tool === 'get_vault_record') { reads.push(String(a.recordType)); if (readResult instanceof Response) return readResult.clone(); return ok(readResult ?? { ok: true, data: records.get(String(a.recordType)) ?? null }); }
+      if (tool === 'get_vault_records') {
+        const asked = (args as { recordTypes?: string[] }).recordTypes ?? [];
+        batches.push(asked);
+        if (batchResult instanceof Response) return batchResult.clone();
+        // The vault's own rule: a record its scope check refuses is left out; one not written yet is null.
+        return ok(batchResult ?? { ok: true, records: Object.fromEntries(asked.filter((r) => !scopedOut.has(r)).map((r) => [r, records.get(r) ?? null])) });
+      }
       return ok({ ok: true, records: [] });
     },
   };
@@ -45,7 +54,7 @@ function world(grantState = 'legacy', readResult?: unknown) {
   );
   const op = async (name: string, body: Record<string, unknown>) =>
     (await (await obj.fetch(new Request(`https://do/interactions/${PERSON}/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-internal': MARKER }, body: JSON.stringify(body) }))).json()) as Record<string, unknown>;
-  return { records, reads, fail, op, obj };
+  return { records, reads, batches, scopedOut, fail, op, obj };
 }
 
 describe("the person's Library records, served from their object", () => {
@@ -166,6 +175,62 @@ it('keeps the estate email credential under its own record, scope and flag, apar
   expect((w.records.get(recordType) as { revision: number }).revision).toBe(1);
   // The two records are separate: writing one never wrote the other.
   expect(w.records.has('credential.membership:home')).toBe(false);
+});
+// Ring 0 spec 466 §11.4 V4: the Credentials page reads every row of the estate's table; that is one vault call.
+describe("the estate's credential records in one vault read", () => {
+  const MEMBER = 'credential.membership:home', EMAIL = 'credential.estate-email:home';
+  const read = (w: ReturnType<typeof world>, body: Record<string, unknown> = { estateCredentials: true }) => w.op('internal.coordination.vaultRead', body);
+  it('returns each row its own record from one call; the caller names no record', async () => {
+    const w = world('email');
+    const member = { type: 'ap.home-estate-membership.v1', revision: 0 };
+    w.records.set(MEMBER, member);
+    expect(await read(w)).toEqual({ ok: true, estateCredentials: true, records: { [MEMBER]: { ok: true, data: member }, [EMAIL]: { ok: true, data: null } } });
+    expect(w.batches).toEqual([[MEMBER, EMAIL]]);
+    expect(w.reads).toEqual([]);
+  });
+  it('a row the grant does not carry asks for renewal and is not sent to the vault; the other row is still served', async () => {
+    const w = world('current');   // carries the member record only
+    expect(await read(w)).toEqual({ ok: true, estateCredentials: true, records: { [MEMBER]: { ok: true, data: null }, [EMAIL]: { ok: false, needsEnable: true } } });
+    expect(w.batches).toEqual([[MEMBER]]);
+    // A record the vault's own scope check leaves out is renewal too, never "nothing held".
+    const v = world('email');
+    v.scopedOut.add(EMAIL);
+    expect((await read(v)).records).toEqual({ [MEMBER]: { ok: true, data: null }, [EMAIL]: { ok: false, needsEnable: true } });
+  });
+  it('with no grant, a stale one, or one that carries neither row, nothing is read', async () => {
+    for (const state of ['absent', 'stale']) {
+      const w = world(state);
+      expect(await read(w)).toMatchObject({ ok: false, recordType: MEMBER, needsEnable: true });
+      expect(w.batches).toEqual([]);
+    }
+    const legacy = world('legacy');
+    expect(await read(legacy)).toEqual({ ok: true, estateCredentials: true, records: { [MEMBER]: { ok: false, needsEnable: true }, [EMAIL]: { ok: false, needsEnable: true } } });
+    expect(legacy.batches).toEqual([]);
+  });
+  it('is not a way to name records: any record, list or other ceremony flag beside it is refused', async () => {
+    const w = world('email');
+    for (const body of [{ estateCredentials: true, recordType: MEMBER }, { estateCredentials: true, recordTypes: [MEMBER] },
+      { estateCredentials: true, recordTypes: ['inbox.data'] }, { estateCredentials: true, estateMembership: true },
+      { estateCredentials: true, federatedHome: true }, { estateCredentials: 'yes' }, { estateCredentials: false }]) {
+      const out = await read(w, body);
+      expect(out.ok).not.toBe(true);
+      expect(out.records).toBeUndefined();
+    }
+    expect(w.batches).toEqual([]);
+    // And a write is never this shape.
+    expect((await w.op('internal.coordination.vaultWrite', { estateCredentials: true, record: {} })).ok).not.toBe(true);
+  });
+  it('a vault that refuses the key, or answers anything but a list of records, serves no row', async () => {
+    const key = world('email', undefined, { ok: false, error: 'vault_key_unauthorized' });
+    expect(await read(key)).toMatchObject({ ok: false, recordType: MEMBER, vaultKeyRequired: true });
+    const scope = world('email', undefined, { ok: false, error: 'record_scope_denied' });
+    expect(await read(scope)).toMatchObject({ ok: false, recordType: MEMBER, needsEnable: true });
+    const odd = world('email', undefined, { ok: true });
+    const out = await read(odd);
+    expect(out).toEqual({ ok: false, recordType: MEMBER });
+    const down = world('email', undefined, new Response('{"error":"internal error"}', { status: 500 }));
+    expect(await read(down)).toEqual({ ok: false, recordType: MEMBER });
+  });
 });
 it('asks for the grant to be renewed when it does not cover the membership record', async () => {
   const w = world('legacy');

@@ -363,7 +363,7 @@ export { AuditChainDO } from './audit-chain.js';
 import { chainedAuditSinkFor, runRuntimeAuditRetention, runtimeAuditHealth, RUNTIME_AUDIT_RETENTION_CRON, callAuditChain } from './audit-chain.js';
 import { relayIssuerOperator } from './estate-issuer-operator.js';
 import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
-import { estateCredentialActions, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
+import { estateCredentialActions, estateRecordReads, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
@@ -1589,6 +1589,21 @@ app.post('/session/estate-membership', async (c) => {
         agent: 'eip155:' + settings.expected.chainId + ':' + who.sa.toLowerCase(), now: Math.floor(Date.now() / 1000) });
     // An issuance that has started is finished even if the browser leaves the page (a reload cancels this request):
     // the credential the authority signed is recorded and kept, not left for a later visit to find half made.
+    // ONE VAULT READ for every credential record of the estate's table this person holds (spec 466 V4), when the
+    // request names every row; otherwise each named row's own read, as before (estate-membership-home.ts).
+    const readHeld = estateRecordReads((command as { types?: unknown } | null)?.types, {
+      one: async (row) => {
+        const read = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType: row.holderRecord, [row.holderFlag]: true });
+        if (read.ok !== true || read.recordType !== row.holderRecord || read.data === undefined) throw Error('vault_read_failed');
+        return read.data as MembershipRecordV1 | null;
+      },
+      all: async () => {
+        const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { estateCredentials: true });
+        if (out.ok !== true || out.estateCredentials !== true) throw Error('vault_read_failed');
+        return out.records;
+      },
+      renewal: () => new CredentialFailure('credential_vault_grant_required'),
+    });
     const ceremony = estateCredentialActions((row, asked) => {
       const recordType = row.holderRecord;
       const receipt = asked === undefined ? undefined : relayed;
@@ -1597,11 +1612,7 @@ app.post('/session/estate-membership', async (c) => {
         // Spec 466 L7: only these two answers mean "her vault is not ready for this Home yet".
         vaultNotReady: (e) => e instanceof CredentialFailure && (e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required'),
         background: (work) => { try { c.executionCtx.waitUntil(work); } catch { /* no execution context (a test) */ } },
-        read: () => credentialStep('credential_vault_unavailable', async () => {
-          const read = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType, [row.holderFlag]: true });
-          if (read.ok !== true || read.recordType !== recordType || read.data === undefined) throw Error('vault_read_failed');
-          return read.data as MembershipRecordV1 | null;
-        }),
+        read: () => credentialStep('credential_vault_unavailable', () => readHeld(row)),
         write: (record) => credentialStep('credential_vault_unavailable', async () => {
           const wrote = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, [row.holderFlag]: true });
           if (wrote.ok !== true || wrote.recordType !== recordType) throw Error('vault_write_failed');
@@ -7470,7 +7481,9 @@ async function runUnderMandateBilled(env: HarnessEnv, deps: HarnessDeps, input: 
 /** Was this a call of one of the estate's own held credential records by that record's own ceremony (its flag set)? */
 const estateRecordCall = (recordType: unknown, payload: unknown): boolean => {
   const key = estateCredentialTypeOfRecord(recordType);
-  return !!key && (payload as Record<string, unknown> | null)?.[ESTATE_CREDENTIAL_TYPE_NAMES[key].holderFlag] === true;
+  const sent = payload as Record<string, unknown> | null;
+  // One record under its own flag, or the one read of every record of the estate's table (spec 466 V4).
+  return !!key && (sent?.[ESTATE_CREDENTIAL_TYPE_NAMES[key].holderFlag] === true || sent?.estateCredentials === true);
 };
 export async function callInteractionsInternal(env: Env, principal: string, op: string, payload: unknown): Promise<Record<string, unknown>> {
   const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(principal.toLowerCase()));

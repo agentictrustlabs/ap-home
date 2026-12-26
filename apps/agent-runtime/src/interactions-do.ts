@@ -3390,6 +3390,10 @@ export class InteractionsDO {
       if (estateRecord && estateCredentialRecord(estateRecord) &&
           (!g || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, ESTATE_RECORD_REQUIREMENT[estateRecord]!)))
         return holderGrantRequired(estateRecord);
+      // The one read of every estate credential record (spec 466 V4): no grant, or a stale one, asks for renewal as
+      // each record's own read does.
+      if (op === 'internal.coordination.vaultRead' && body.estateCredentials === true && (!g || !this.grantIsCurrent(g)))
+        return holderGrantRequired(ESTATE_CREDENTIAL_RECORDS[0]!.holderRecord);
       if (!g) return json({ error: 'no interactions grant — enable interactions for this agent first' }, 409);
       if (!this.grantIsCurrent(g)) return json({ error: 'interactions grant is stale — re-enable (scope widened this wave)' }, 409);
       // spec 341 §4.3 — WHICH grant this read runs under is decided by WHO the verified caller is, once,
@@ -4165,6 +4169,44 @@ export class InteractionsDO {
           return json({ ok: true, wire: rec.wire, hash: rec.hash, clientId: rec.clientId });
         }
 
+        if (op === 'internal.coordination.vaultRead' && body.estateCredentials !== undefined) {
+          // THE ESTATE'S OWN CREDENTIALS A PERSON HOLDS, IN ONE VAULT READ (Ring 0 spec 466 §11.4 V4). The Credentials
+          // page reads every row of the estate's table; one read per row was one delegated vault call per row. This is
+          // the same ceremony's read of the same records, sent as one `get_vault_records` call. The caller names
+          // NOTHING: the set is the estate's table, never a list from the request, so this is no general batch read
+          // of holder records (that stays refused above). Each row keeps its own rule and its own answer: a row the
+          // grant does not carry asks for renewal (`needsEnable`), exactly as its single read does, and the others
+          // are still served.
+          if (body.estateCredentials !== true || body.recordType !== undefined || body.recordTypes !== undefined ||
+              Object.values(PRIVATE_HOLDER_FLAG).some((flag) => body[flag] !== undefined))
+            return json({ ok: false, error: 'Private holder record' }, 403);
+          const rows = ESTATE_CREDENTIAL_RECORDS.map((row) => row.holderRecord);
+          const carried = rows.filter((recordType) => this.grantCoversStrict(g, ESTATE_RECORD_REQUIREMENT[recordType]!));
+          const records: Record<string, { ok: true; data: unknown } | { ok: false; needsEnable: true }> =
+            Object.fromEntries(rows.filter((r) => !carried.includes(r)).map((r) => [r, { ok: false, needsEnable: true }]));
+          if (!carried.length) return json({ ok: true, estateCredentials: true, records });
+          try {
+            for (let attempt = 0; ; attempt++) {
+              const resp = await this.mcpVaultTool(g, 'get_vault_records', { recordTypes: carried });
+              const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; records?: Record<string, unknown>; error?: string; code?: string };
+              for (const recordType of carried) checkHolderReply(recordType, resp, out);
+              if (!resp.ok || out.ok !== true || !out.records || typeof out.records !== 'object') {
+                // The same call again on a throughput reject, as every vault read here; never another call.
+                if (isRetryableVaultToolFailure(resp.status, out) && attempt < 3) { await new Promise((r) => setTimeout(r, InteractionsDO.VAULT_THROTTLE_BACKOFF_MS * (attempt + 1))); continue; }
+                throw Error('invalid holder vault response');
+              }
+              for (const recordType of carried) {
+                // A record the vault left out is one its own scope check refused: renewal, never "nothing held".
+                records[recordType] = Object.hasOwn(out.records, recordType) && out.records[recordType] !== undefined
+                  ? { ok: true, data: out.records[recordType] ?? null } : { ok: false, needsEnable: true };
+              }
+              return json({ ok: true, estateCredentials: true, records });
+            }
+          } catch (e) {
+            // One call, one failure: every row is unread. The first row names the answer's kind (renewal, key, unavailable).
+            return holderVaultFailure(e, carried[0]!);
+          }
+        }
         if (op === 'internal.coordination.vaultRead') {
           const recordType = String(body.recordType ?? '').trim();
           if (!recordType) return json({ error: 'recordType required' }, 400);
