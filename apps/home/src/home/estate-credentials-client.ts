@@ -18,17 +18,17 @@ export type EstateCredentialsRead =
 
 const isView = (v: unknown): v is MembershipView => !!v && typeof v === 'object' && typeof (v as MembershipView).held === 'boolean';
 
-async function ask(token: string, action: 'connect' | 'status', retry = true): Promise<EstateCredentialsRead> {
+async function ask(token: string, action: 'connect' | 'status', begin = false, retry = true): Promise<EstateCredentialsRead> {
   const response = await fetch('/connect/estate-credentials', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'X-CSRF-Token': await ensureCsrfToken() },
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, ...(begin ? { begin: true } : {}) }),
   });
   const body = await response.json().catch(() => null) as { error?: string; enabled?: boolean; emailOffered?: boolean; results?: { member?: unknown; email?: unknown } } | null;
   if (response.status === 404) return { kind: 'off' };
   if (response.status === 401) return { kind: 'gate', gate: 'signed-out' };
   if (response.status === 403) {
-    if (body?.error === 'csrf invalid' && retry) { resetCsrf(); return ask(token, action, false); }
+    if (body?.error === 'csrf invalid' && retry) { resetCsrf(); return ask(token, action, begin, false); }
     return body?.error === 'custody_required' ? { kind: 'gate', gate: 'custody' } : { kind: 'blocked', reason: 'unavailable' };
   }
   if (response.status === 409 && body?.error === 'credential_vault_grant_required') return { kind: 'blocked', reason: 'renew-grant' };
@@ -78,8 +78,39 @@ export function requestEstateCredentials(token: string, action: 'connect' | 'sta
   return run;
 }
 
+// ── a new person (spec 466 L7) ──────────────────────────────────────────────────────────────────────────────────
+let begun: { token: string; request: Promise<EstateCredentialsRead> } | null = null;
+
+/**
+ * BEGIN, the moment a new person's agent exists: the estate's part of both issuances runs while her vault is being set
+ * up. Once per session. It is not the request the page shows and nothing waits for it: `finishEstateCredentials` is made
+ * when her vault can keep a credential, and the issuer joins it to what this one started. A failure here says nothing.
+ */
+export function beginEstateCredentials(token: string): Promise<EstateCredentialsRead> {
+  if (begun?.token === token) return begun.request;
+  const entry = entryFor(token);
+  const request = ask(token, 'connect', true).catch((): EstateCredentialsRead => ({ kind: 'blocked', reason: 'unavailable' })).then((read) => {
+    // A whole answer (the vault was ready after all, or this estate issues nothing) is kept, unless a later request has one.
+    if ((read.kind === 'ready' || read.kind === 'off') && current?.entry === entry && !entry.inflight && !entry.read) {
+      entry.read = read; entry.at = Date.now(); entry.last = 'connect'; tell();
+    }
+    return read;
+  });
+  begun = { token, request };
+  return request;
+}
+export const estateCredentialsBegun = (token: string): boolean => begun?.token === token;
+
+/** The request that keeps the credentials, once the vault key and the grant are in place. Whoever sees that first asks;
+ *  another caller in this session shares the request in flight or its answer. */
+export function finishEstateCredentials(token: string): Promise<EstateCredentialsRead> {
+  const { read, last } = entryFor(token);
+  if (last === 'connect' && (read?.kind === 'ready' || read?.kind === 'off')) return Promise.resolve(read);
+  return requestEstateCredentials(token, 'connect');
+}
+
 /** Forget the read (sign-out, tests). */
-export function forgetEstateCredentials(): void { current = null; tell(); }
+export function forgetEstateCredentials(): void { current = null; begun = null; tell(); }
 
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
