@@ -326,9 +326,14 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
     }
     let signature: string | undefined;
     const check = kind === 'estate-membership' ? checkEstate : checkRoot;
-    await check();
+    // TWO JUDGEMENTS, around the signature (spec 466 L9). The whole check runs immediately before the signature and
+    // again after it. Between the first and the signature there is no call out of this process: `prepareApprovedIssue`
+    // only builds the bytes to sign from the document the check returned, and its callback goes straight to the
+    // single use and the signer. (A third, identical check used to run inside the callback, 0 s after the first.)
+    // The check after the signature is what catches a change made while the key was signing.
+    const until = await check();
     const result = await prepareApprovedIssue(request, current(), async (principal, claims) => {
-      const until = await check();
+      need(current() < until);
       need(await ports.consume('order:' + approved, ...(kind === 'membership' ? [] : [kind + ':' + operation])));
       if (request.kind !== 'estate-membership' || !ports.estateSignature) return mint(principal, claims, until);
       // The keys are reached from another process. It is shown what was judged here and judges it again.
