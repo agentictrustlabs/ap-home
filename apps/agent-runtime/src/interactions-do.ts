@@ -418,6 +418,7 @@ function checkHolderReply(resource: string, resp: Response, out: {ok?:boolean; e
   if (out.error === 'record_scope_denied' || out.error === 'session_leaf_required') throw new HolderVaultRefusal('grant');
   if (out.error === 'vault_key_unauthorized') throw new HolderVaultRefusal('key');
 }
+const WROTE_REVISION_MS = 60_000;
 function holderVaultFailure(e: unknown, recordType: string = FEDERATED_HOME) {
   if (e instanceof HolderVaultRefusal) return e.kind === 'grant' ? holderGrantRequired(recordType) :
     json({ok:false, recordType, vaultKeyRequired:true}, 409);
@@ -734,6 +735,20 @@ export class InteractionsDO {
   /** The same queue, for ONE record that only its own ceremony reads and writes: its check of the revision and its
    *  write still never interleave with another write of that record, and other records do not wait for them. */
   private readonly recordQueues = new Map<string, Promise<unknown>>();
+  /** The revision this agent itself last wrote of such a record, for a minute (spec 466 L20). It is the record's only
+   *  writer, so a save compares with it and does not first read back what the last save wrote. Forgotten before every
+   *  write of the record and kept only once the vault has acknowledged one, so a failed or foreign write is read. */
+  private readonly wroteRevision = new Map<string, { revision: number; until: number }>();
+  private async revisionNow(g: IncomingDelegation, recordType: string, absent: number): Promise<number> {
+    const held = this.wroteRevision.get(recordType);
+    if (held && Date.now() < held.until) return held.revision;
+    const current = await this.readDoc<{ revision: number } | null>(g, recordType, null);
+    return current === null ? absent : current.revision;
+  }
+  private async writeRevision(g: IncomingDelegation, recordType: string, next: { revision?: number }): Promise<void> {
+    await this.writeDoc(g, recordType, next);
+    this.wroteRevision.set(recordType, { revision: next.revision!, until: Date.now() + WROTE_REVISION_MS });
+  }
   private serializeRecord<T>(recordType: string, fn: () => Promise<T>): Promise<T> {
     const run = (this.recordQueues.get(recordType) ?? Promise.resolve()).then(fn, fn);
     this.recordQueues.set(recordType, run.then(() => undefined, () => undefined));
@@ -1858,6 +1873,7 @@ export class InteractionsDO {
   }
 
   private async writeDoc(grant: IncomingDelegation, resource: string, data: unknown): Promise<void> {
+    this.wroteRevision.delete(resource);
     try {
       await this.vaultFor(grant).write({ owner: '', resource, data, classification: 'internal' } as never);
     } catch (e) {
@@ -3694,11 +3710,10 @@ export class InteractionsDO {
             if (next?.type !== 'ap.home-federated-credentials.v1' ||
                 next.subject !== 'eip155:' + this.env.CHAIN_ID + ':' + principal.toLowerCase() ||
                 !Number.isSafeInteger(next.revision)) return json({ ok: false, error: 'invalid holder record' }, 400);
-            return this.serialize(async () => {
-              const current = await this.readDoc<{ revision: number } | null>(g, recordType, null);
-              if (next.revision !== (current === null ? 0 : current.revision) + 1)
+            return this.serializeRecord(recordType, async () => {
+              if (next.revision !== await this.revisionNow(g, recordType, 0) + 1)
                 return json({ ok: false, error: 'holder record changed' }, 409);
-              await this.writeDoc(g, recordType, next);
+              await this.writeRevision(g, recordType, next);
               return json({ ok: true, recordType });
             }).catch(holderVaultFailure);
           }
@@ -3715,10 +3730,9 @@ export class InteractionsDO {
                 !Number.isSafeInteger(next.revision)) return json({ ok: false, error: 'invalid holder record' }, 400);
             // The person's two estate credentials are kept side by side (spec 466): one record, one queue.
             return this.serializeRecord(recordType, async () => {
-              const current = await this.readDoc<{ revision: number } | null>(g, recordType, null);
-              if (next.revision !== (current === null ? 0 : current.revision + 1))
+              if (next.revision !== await this.revisionNow(g, recordType, -1) + 1)
                 return json({ ok: false, error: 'holder record changed' }, 409);
-              await this.writeDoc(g, recordType, next);
+              await this.writeRevision(g, recordType, next);
               return json({ ok: true, recordType });
             }).catch((e) => holderVaultFailure(e, recordType));
           }
