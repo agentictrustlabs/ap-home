@@ -129,7 +129,7 @@ export interface EstateIssuerPorts {
   pins: EstateIssuerPins;
   now(): number; // ms
   /** The issuer's own vault: every operation authorized against the issuer's current key binding, external KEK only. */
-  vault: Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'> & Partial<Pick<DemoVault, 'remove'>>;
+  vault: Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix' | 'page'> & Partial<Pick<DemoVault, 'remove'>>;
   /** The estate's chain, read through the operator's own reader, pinned to the town finality service's verified head. */
   town: PinnedChainPort;
   /** The observer's chain (AP Commons), pinned to the federation's verified head. Read by the clock only. */
@@ -310,7 +310,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   }
   const approvedCommand = (operationId: string) => VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'approved-command:' + operationId;
   const status: IssuerActOptions = {
-    profile, vault, now, observerId: pins.observerId, verifyObserver, readFinal, facets: pins.facets, said: (word: string) => say(word),
+    profile, vault, now, observerId: pins.observerId, verifyObserver, readFinal, facets: pins.facets, said: (word: string) => say(word), count: (name) => span(name, 1),
     // The journal: anybody may read it. Only the clock and the operator move it, and only the operator enrols.
     authorize: async (request) => request.issuer === caip &&
       (request.action === 'read' || (acting !== null && (request.action !== 'enroll' || acting === 'operator'))),

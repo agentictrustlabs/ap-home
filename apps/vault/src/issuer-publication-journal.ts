@@ -118,6 +118,13 @@ export interface JournalOptions {
   /** Why a head read answered null or a confirmation stopped: one fixed word (spec 466 L1). Never a stored value. */
   said?(word:string):void;
 }
+/** Steps a caller runs around the LAST journal read of a head read (spec 466 §2). Neither can change its answer. */
+export interface HeadReadSteps {
+  /** Waited for before the last read: what the caller needs settled first (its own private write). Must not reject. */
+  before?:Promise<unknown>;
+  /** Started together with the last read, for the sequence being confirmed. Must not reject. */
+  beside?(sequence:number):Promise<unknown>;
+}
 export function createPublicationJournal(options:JournalOptions) {
   const {vault,authorize,readFinal,verifyObserver,now} = options;
   const pin = Object.freeze({...options.profile});
@@ -188,18 +195,19 @@ export function createPublicationJournal(options:JournalOptions) {
   // all. Nothing of the refused read is kept: the journal, the observation and finality are all read anew, so a
   // journal that moved because an act began is `journal_pending` on the second read.
   const HEAD_READS = 3;
-  const current = async (account:string,expected:Hex32|null=null) => {
+  const current = async (account:string,expected:Hex32|null=null,steps:HeadReadSteps={},first?:Awaited<ReturnType<typeof load>>) => {
     if (account!==issuer) return null;
     try {
       for (let reading=1; ; reading++) {
-        const r=await load();
+        const r=reading===1 && first ? first : await load();
         if (!r || r.s.pending || !r.s.head) return stop('journal_pending');
         if (expected!==null && expected!==r.s.confirmation) return stop('journal_not_confirmed');
         const deadline=expected ? await observation(expected,r.s.sequence) : Infinity;
         // The finality reader says its own word when it refuses; it is not said twice.
         let f:Snapshot;
         try { f=await readFinal(); } catch { return null; }
-        const last=await load();
+        await steps.before;
+        const [last]=await Promise.all([load(),steps.beside?.(r.s.sequence)]);
         if (!last || last.rev!==r.rev) {
           if (reading<HEAD_READS) continue;
           return stop('journal_moved');
@@ -258,7 +266,7 @@ export function createPublicationJournal(options:JournalOptions) {
       const next:State={...r.s,pending:false,sequence:head.sequence,head,block:String(f.block),blockHash:f.blockHash};
       await vault.writeGuarded(owner,resource,next,{expectRev:r.rev});
     },
-    readFinalizedHead:(account:string)=>current(account),
+    readFinalizedHead:(account:string,steps?:HeadReadSteps)=>current(account,null,steps),
     // Only the pending operation that bound this exact successor can resume.
     // This is never a head for verification or release.
     async pending(operation: Hex32, sequence: number) {
@@ -298,14 +306,15 @@ export function createPublicationJournal(options:JournalOptions) {
     /** The current head under the observation last confirmed for it (spec 465 §6.2.0), with that receipt's digest.
      * The same checks and the same limits as `readConfirmedHead`: null while an act is pending, the head has no
      * confirmation, finality is stale or the retained observation has aged out. Nothing here asks the observer. */
-    async readLatestConfirmedHead(account:string) {
+    async readLatestConfirmedHead(account:string,steps?:HeadReadSteps) {
       try {
         // The confirmation is read here and compared again inside `current`. A tick that confirms a new reading
         // between the two is the same benign move: the read is made again with the confirmation as it now stands.
         for (let reading=1; ; reading++) {
-          const receiptDigest=(await load())?.s.confirmation;
+          const row=await load(), receiptDigest=row?.s.confirmation;
           if (!hash(receiptDigest)) return null;
-          const head=await current(account,receiptDigest);
+          // The row just read is the "before" of the comparison `current` makes: it is not read a second time.
+          const head=await current(account,receiptDigest,steps,row);
           if (head) return {...head,receiptDigest};
           const after=(await load())?.s.confirmation;
           if (reading>=HEAD_READS || after===receiptDigest) return null;

@@ -7,6 +7,7 @@ import { decodeFunctionData, type Hex } from 'viem';
 import { verifyStatusRevision } from '@agenticprimitives/verifiable-credentials';
 import { LocalEs256Signer, p256JwkThumbprint } from '@agenticprimitives/key-custody';
 import { estateIssuerFacet, type EstateIssuerV1 } from '@ap-home/shared/estate-issuer';
+import { forgetInventories } from '../src/credential-status-acts.js';
 import { estateIssuerWorker, type EstateIssuerEnv, type ListPublisherSeams } from '../src/estate-issuer-worker.js';
 import { createEstatePublication, createRevisionBroker, ESTATE_PUBLICATION_PATH, ledgerAllows, revisionCommitment, type EstatePublicationPorts, type PublicationSignRequest, type RevisionBrokerPins } from '../../agent-runtime/src/evidence/estate-publication-broker.js';
 import { statusCommitmentCall } from '../src/issuer-publication-journal.js';
@@ -454,7 +455,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     try {
       const at = Math.floor(Date.now() / 1000);
       await w.issue(hex('9'), hex('e', 64) as Hex32);               // one credential is already in the inventory
-      const reads0 = commitments(), asks0 = w.out.accreditation, replays0 = w.out.opens.filter((o) => o === 'read vault:credential.status:').length;
+      const reads0 = commitments(), asks0 = w.out.accreditation, replays0 = w.out.opens.filter((o) => o === 'read vault:credential.status:*').length;
       const opened = await w.post('/v1/estate-membership/open',
         { member, custody: { kind: 'eoa', address: eoa }, operation: hex('a', 64), observedAt: at, expiresAt: at + 300 }, tokens.caller);
       expect(await opened.json()).toMatchObject({ state: 'open' });
@@ -462,7 +463,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       expect(commitments() - reads0).toBe(2);
       expect(w.out.accreditation - asks0).toBe(1);
       // A reservation reads no credential's history: the unique slot record is the claim (spec 466 L15).
-      expect(w.out.opens.filter((o) => o === 'read vault:credential.status:').length).toBe(replays0);
+      expect(w.out.opens.filter((o) => o === 'read vault:credential.status:*').length).toBe(replays0);
       // The next request reads the chain for itself: nothing was kept.
       const reads1 = commitments(), asks1 = w.out.accreditation;
       const again = await w.post('/v1/estate-membership/open',
@@ -477,6 +478,43 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       expect(JSON.stringify(line)).not.toContain(member.slice(2));
     } finally { log.mockRestore(); }
   });
+
+  it('makes the same number of vault trips per credential with 5 credentials and with 200, and says it in the operator’s line (spec 466 §2)', async () => {
+    const w = await world();
+    await w.enrol();
+    await w.tick();
+    const lines: { kind?: string; step?: string; spans?: Record<string, number> }[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((text: unknown) => { try { lines.push(JSON.parse(String(text))); } catch { /* another line */ } });
+    const at = (i: number, n: number) => ('0x' + (i + 16).toString(16).padStart(n, 'd')) as Hex32;
+    let issued = 0;
+    const upTo = async (n: number) => {
+      while (issued < n) { expect(await w.issue(at(issued, 40), at(issued, 64))).toMatchObject({ state: 'delivered' }); issued++; }
+      w.pass(3_600_000);                                          // the act that takes them into the head
+      await w.clock().alarm();
+      await w.tick();
+    };
+    /** The trips of one issuance's two requests. `cold`: in an isolate that has proven no head yet. */
+    const trips = async (cold: boolean) => {
+      lines.length = 0;
+      if (cold) forgetInventories();
+      expect(await w.issue(at(issued, 40), at(issued, 64))).toMatchObject({ state: 'delivered' });
+      issued++;
+      const of = (step: string) => lines.find((l) => l.kind === 'issuer_request' && l.step === step)!.spans!;
+      return { open: of('open').vault_trips, record: of('record').vault_trips, replays: of('record').inventory_replays ?? 0 };
+    };
+    try {
+      await upTo(5);
+      const few = [await trips(true), await trips(false)];
+      await upTo(200);
+      const many = [await trips(true), await trips(false)];
+      for (const [cold, warm] of [few, many]) {
+        expect(warm).toMatchObject({ record: 16, replays: 0 });
+        expect(cold).toMatchObject({ record: 18, replays: 1 });     // the inventory, and the intake again after it
+        // Ten, and one more for each index that turned out to be taken.
+        for (const { open } of [cold!, warm!]) { expect(open).toBeGreaterThanOrEqual(10); expect(open).toBeLessThanOrEqual(12); }
+      }
+    } finally { log.mockRestore(); }
+  }, 60_000);
 
   it('asks the town about each row it issues once per tick, so the town keeps its decision current, and keeps no answer itself (spec 466 L16)', async () => {
     const w = await world();
@@ -641,7 +679,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     await w.tick();
     expect(await w.issue()).toMatchObject({ state: 'delivered' });
     w.pass(3_600_000);
-    const inventoryReads = () => w.out.opens.filter((o) => o === 'read vault:credential.status:').length;
+    const inventoryReads = () => w.out.opens.filter((o) => o === 'read vault:credential.status:*').length;
     const replaysBefore = inventoryReads();
     await w.tick();
     // One publication replays the inventory a fixed number of times, whatever it holds (spec 466 L12). The act
@@ -818,7 +856,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     // The period turns: the chain moves to head 2 and the set for head 2 replaces the kept one, in the same tick that
     // asks the observer.
     w.pass(3_600_000);
-    const inventoryReads = () => w.out.opens.filter((o) => o === 'read vault:credential.status:').length;
+    const inventoryReads = () => w.out.opens.filter((o) => o === 'read vault:credential.status:*').length;
     const replaysBefore = inventoryReads();
     await w.tick();
     // One publication replays the inventory a fixed number of times, whatever it holds (spec 466 L12). The act
