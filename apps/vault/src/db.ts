@@ -358,6 +358,15 @@ export async function tombstoneVaultObjectRow(db: D1Database, owner: string, res
     .run();
 }
 
+/**
+ * Remove one vault object's row for good. Unlike a tombstone, nothing of the record stays: no ciphertext, no key
+ * material, no row. For records that are derived and bounded by design (the issuer's receipts of public observations
+ * past their life, spec 466 L10), never for a person's own records, which are tombstoned.
+ */
+export async function removeVaultObjectRow(db: D1Database, owner: string, resource: string): Promise<void> {
+  await db.prepare('DELETE FROM vault_objects WHERE owner_address = ? AND resource = ?').bind(owner.toLowerCase(), resource).run();
+}
+
 /** Enumerate the owner's live encrypted vault objects (no payloads). */
 export async function listVaultObjectRows(
   db: D1Database,

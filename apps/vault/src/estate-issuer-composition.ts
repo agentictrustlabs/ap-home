@@ -105,6 +105,12 @@ export interface VerdictCache {
   put(receiptDigest: Hex32, verdict: Verdict): Promise<void>;
 }
 
+/** Receipt records: kept for three lives, the newest always, and removed a bounded number per tick (spec 466 L10). */
+export const RECEIPT_KEEP_MS = 15 * 60_000;
+export const RECEIPT_KEEP_NEWEST = 8;
+export const RECEIPT_PRUNE_MAX = 24;
+const RECEIPT_NAME = /^vault:credential\.publication:0x[0-9a-f]{64}$/;
+
 /** At most this many verdicts are kept. A reading is made about every two minutes and a verdict lives five, so three
  *  can be fresh at once; the fourth place is slack. */
 export const MAX_KEPT_VERDICTS = 4;
@@ -123,7 +129,7 @@ export interface EstateIssuerPorts {
   pins: EstateIssuerPins;
   now(): number; // ms
   /** The issuer's own vault: every operation authorized against the issuer's current key binding, external KEK only. */
-  vault: Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'>;
+  vault: Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix'> & Partial<Pick<DemoVault, 'remove'>>;
   /** The estate's chain, read through the operator's own reader, pinned to the town finality service's verified head. */
   town: PinnedChainPort;
   /** The observer's chain (AP Commons), pinned to the federation's verified head. Read by the clock only. */
@@ -428,6 +434,32 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     }
   });
 
+  /**
+   * THE RECEIPTS ARE BOUNDED (spec 466 L10). Every confirmed reading leaves one receipt record, about one every two
+   * minutes, and nothing removed them. A receipt is used by the journal and by delivery only inside its life: five
+   * minutes from its observation (`observation` in the journal refuses it after that, whatever is stored). So the
+   * clock removes receipts that can no longer be used:
+   *   kept      every receipt written in the last `RECEIPT_KEEP_MS` (15 minutes: three lives), and always the
+   *             `RECEIPT_KEEP_NEWEST` newest whatever their age, so an idle or failing clock never removes the
+   *             receipt its journal still names;
+   *   removed   the oldest of the rest, at most `RECEIPT_PRUNE_MAX` per tick, row and all.
+   * Steady state: about 8 records. A backlog shrinks by `RECEIPT_PRUNE_MAX` per tick. A failed removal is said and
+   * tried again at a later tick; it never fails the tick.
+   */
+  async function pruneReceipts(): Promise<void> {
+    if (acting !== 'clock' || !vault.remove) return;
+    try {
+      const rows = (await vault.livePrefix(owner, VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + '0x'))
+        .filter((r) => RECEIPT_NAME.test(r.resource))
+        .map((r) => ({ resource: r.resource, at: Date.parse(r.updated_at.includes('T') ? r.updated_at : r.updated_at.replace(' ', 'T') + 'Z') }))
+        .sort((a, b) => b.at - a.at);
+      span('receipts_kept', rows.length);
+      const old = rows.slice(RECEIPT_KEEP_NEWEST).filter((r) => Number.isFinite(r.at) && now() - r.at > RECEIPT_KEEP_MS).reverse().slice(0, RECEIPT_PRUNE_MAX);
+      await timed('receipts_prune', async () => { for (let i = 0; i < old.length; i += 8) await Promise.all(old.slice(i, i + 8).map((r) => vault.remove!(owner, r.resource))); });
+      span('receipts_removed', old.length);
+    } catch { say('receipts_not_pruned'); }
+  }
+
   return {
     host,
     endpoint: host.endpoint,
@@ -436,7 +468,10 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
      *  and counts by fixed name. */
     async tick(said: string[] = [], report: Record<string, number> = {}): Promise<ScheduledPublicationReply> {
       words = said; spans = report; verified = new Map();
-      return as('clock', () => host.publication.tick());
+      const reply = await as('clock', () => host.publication.tick());
+      // Only after a tick that confirmed a reading: the journal then names a receipt written in this run.
+      if (reply.state === 'observed') await as('clock', pruneReceipts);
+      return reply;
     },
     /**
      * The run between two ticks, for a tick that did not end `observed` (spec 466 L1, L12). It starts no act. An act

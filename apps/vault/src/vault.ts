@@ -23,6 +23,7 @@ import {
   buildSeedProfile,
   getVaultObjectRow,
   putVaultObjectRow,
+  removeVaultObjectRow,
   tombstoneVaultObjectRow,
   listVaultObjectRows,
   queryVaultObjectRows,
@@ -77,6 +78,8 @@ export interface CatalogVaultExt {
   writeGuarded(owner: string, resource: string, data: unknown, cond: { expectRev?: number; guard?: { resource: string; rev: number }; requireLive?: readonly string[] }): Promise<void>;
   live(owner: string, resources: readonly string[]): Promise<Set<string>>;
   tombstone(owner: string, resource: string): Promise<void>;
+  /** Remove the row for good (db.ts `removeVaultObjectRow`): derived, bounded records only. */
+  remove(owner: string, resource: string): Promise<void>;
   /** The record's version (`revToken`) without opening it. */
   revOf(owner: string, resource: string): Promise<number>;
   /** Live resources starting with `prefix`, with when each was last written. */
@@ -120,6 +123,9 @@ export function createDemoVault(db: D1Database, wrapper: DekWrapper): DemoVault 
     },
     async live(owner: string, resources: readonly string[]): Promise<Set<string>> {
       return liveVaultResources(db, owner, resources);
+    },
+    async remove(owner: string, resource: string): Promise<void> {
+      await removeVaultObjectRow(db, owner, resource);
     },
     async tombstone(owner: string, resource: string): Promise<void> {
       await tombstoneVaultObjectRow(db, owner, resource);
