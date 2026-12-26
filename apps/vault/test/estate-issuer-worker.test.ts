@@ -308,9 +308,10 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect(await two.tick()).toMatchObject({ lastTick: { state: 'pending' }, lastRetry: null });
     const tickAt = two.alarmAt()!;
     expect(tickAt - Date.now()).toBe(12_000);                       // the run between ticks, not the next tick
-    // While the act awaits the chain there is no final head to reserve a slot under: nothing new is opened.
+    // While the act awaits the chain there is no final head to reserve a slot under: nothing new is opened, and the
+    // answer is "not yet", not a refusal (spec 466 L6).
     two.town.s.custodians.add(hex('8'));
-    expect(await two.issue(hex('4'), hex('b', 64) as Hex32)).toMatchObject({ state: 'refused' });
+    expect(await two.issue(hex('4'), hex('b', 64) as Hex32)).toMatchObject({ state: 'not_yet', reason: 'head_not_final' });
     two.pass(12_000);
     await two.clock().alarm();
     expect(await two.clock().read()).toMatchObject({ lastTick: { state: 'pending' }, lastRetry: { attempt: 1, state: 'observed' },
@@ -434,6 +435,47 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     const calls = w.town.s.calls.filter((c) => c.method === 'eth_call');
     expect(calls.length).toBeGreaterThan(0);
     for (const c of calls) expect(c.params[1]).toMatchObject({ requireCanonical: true });
+  });
+
+  it('says "not yet" apart from "refused": an agent not on the chain at a final head, and an issuer with no final head (spec 466 L6)', async () => {
+    const w = await world();
+    await w.enrol();
+    await w.tick();
+    const at = () => Math.floor(Date.now() / 1000);
+    const ask = async (operation: Hex32) => (await w.post('/v1/estate-membership/open',
+      { member, custody: { kind: 'eoa', address: eoa }, operation, observedAt: at(), expiresAt: at() + 300 }, tokens.caller));
+    // The member's agent was deployed in a block that is not final: no code at the verified head, so the custody
+    // read says no. That is "not yet", with a fixed word, and nothing is reserved or kept for it.
+    w.town.s.custodians.clear();
+    w.town.s.undeployed.add(member);
+    const writes = () => w.out.opens.filter((o) => o.startsWith('write ')).length;
+    const before = writes();
+    const early = await ask(hex('a', 64) as Hex32);
+    expect(early.status).toBe(200);
+    expect(await early.json()).toEqual({ state: 'not_yet', reason: 'custody_not_final' });
+    expect(writes()).toBe(before);
+    // The agent is on the final chain and the credential does not custody it: a refusal, as before.
+    w.town.s.undeployed.clear();
+    expect((await ask(hex('a', 64) as Hex32)).status).toBe(403);
+    // No verified head at all: the settled read cannot be made, and an unreadable chain is never "not yet".
+    w.town.s.undeployed.add(member);
+    w.town.s.down = true;
+    expect((await ask(hex('a', 64) as Hex32)).status).toBe(403);
+    w.town.s.down = false;
+    // The block is final: the same proposal, made again, is opened.
+    w.town.s.undeployed.clear();
+    w.town.s.custodians.add(eoa);
+    expect(await (await ask(hex('a', 64) as Hex32)).json()).toMatchObject({ state: 'open' });
+
+    // The issuer's own act is in flight: there is no final head to reserve a slot under. Also "not yet".
+    expect(await w.issue()).toMatchObject({ state: 'delivered' });
+    w.pass(3_600_000);
+    w.sender.settles = false;
+    expect(await w.tick()).toMatchObject({ lastTick: { state: 'pending' } });
+    w.town.s.custodians.add(hex('8'));
+    const during = await w.post('/v1/estate-membership/open',
+      { member: hex('4'), custody: { kind: 'eoa', address: hex('8') }, operation: hex('b', 64), observedAt: at(), expiresAt: at() + 300 }, tokens.caller);
+    expect(await during.json()).toEqual({ state: 'not_yet', reason: 'head_not_final' });
   });
 
   it('issues both rows through the entrypoint once the mailbox verifier is pinned: the member row by custody, the email row by one receipt, spent once', async () => {

@@ -22,6 +22,8 @@ export interface MembershipIssuerSettings {
 }
 export type HarnessReply =
   | { state: 'open'; connection: { member: string; operation: Hex32; observedAt: number; expiresAt: number }; slots: Slots }
+  /** From `open` only: not a refusal. The chain has not made final what the issuer must read; ask again shortly. */
+  | { state: 'not_yet'; reason: string }
   | { state: 'pending'; operation: Hex32 }
   | { state: 'delivered'; operation: Hex32; credential: string };
 /** What the runtime sends to open an issuance. The member type's proposal is exactly what it was before the estate
@@ -84,7 +86,14 @@ export interface MembershipIssuerPorts {
   facet(): Promise<VcJwtIssuerFacet | null>;
   /** `signApprovedEstateBadge` over this deployment's issuing dependencies. Throws when the authority declines. */
   sign(order: EstateBadgeOrder, credential: Record<string, unknown>, facet: VcJwtIssuerFacet): Promise<{ jwt: string; digest: string }>;
+  /** The pause between two asks while the issuer answers "not yet". Default: a timer. */
+  wait?(ms: number): Promise<void>;
 }
+
+/** How often an issuance that is "not yet" is asked again inside one request, and the pause between two asks
+ *  (spec 466 L6). A new agent's deployment is final within about one block of the estate's chain. */
+export const NOT_YET_TRIES = 6;
+export const NOT_YET_WAIT_MS = 10_000;
 
 /**
  * Issue for a connection the route has just verified (a custody-grade session whose credential custodies the member's
@@ -93,7 +102,7 @@ export interface MembershipIssuerPorts {
  */
 export function createMembershipIssuer(ports: MembershipIssuerPorts): MembershipIssuer {
   const { settings, harness } = ports;
-  const answer = (r: HarnessReply) => r.state === 'delivered' ? { credential: r.credential } : r.state === 'pending' ? { pending: true as const } : null;
+  const answer = (r: HarnessReply) => r.state === 'delivered' ? { credential: r.credential } : r.state === 'pending' || r.state === 'not_yet' ? { pending: true as const } : null;
   return { async issue(order) {
     // Which step answered nothing, for the operator's log: a fixed word, never a member, a receipt or an answer.
     let stage = 'order';
@@ -110,11 +119,26 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
       const row = estateCredentialType(order.type ?? 'member');
       const evidence: EstateEvidence | null = estateEvidenceFor(row, order);
       if (!evidence) return none('evidence');
-      const observedAt = Math.floor(ports.now() / 1000);
       stage = 'open';
-      const opened = await harness.open({ member: order.member, observedAt, expiresAt: observedAt + 300,
-        ...(evidence.kind === 'custody-session' ? { custody: evidence.custody } : { type: row.key as Exclude<EstateCredentialTypeKey, 'member'>, receipt: evidence.receipt }),
-        operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt }) as Hex32 });
+      // NOT YET IS NOT A REFUSAL (spec 466 L6). The issuer reads the member's custody at a FINAL head, and a new
+      // agent was deployed seconds ago in a block that is not final yet; once an hour the issuer also has no final
+      // head of its own for about a minute. Both pass by themselves. The same question is asked again here, a
+      // bounded number of times, each a whole new proposal with its own time (nothing was kept for the one before).
+      // Still not yet after the last ask: the person's page is told "pending", which it asks about again by itself.
+      let opened: HarnessReply | undefined;
+      for (let attempt = 1; ; attempt++) {
+        const observedAt = Math.floor(ports.now() / 1000);
+        opened = await harness.open({ member: order.member, observedAt, expiresAt: observedAt + 300,
+          ...(evidence.kind === 'custody-session' ? { custody: evidence.custody } : { type: row.key as Exclude<EstateCredentialTypeKey, 'member'>, receipt: evidence.receipt }),
+          operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt }) as Hex32 });
+        if (opened.state !== 'not_yet') break;
+        if (attempt >= NOT_YET_TRIES) {
+          console.warn(JSON.stringify({ kind: 'estate_issue_not_yet', type: order.type ?? 'member', tries: attempt,
+            ...(/^[a-z][a-z0-9_]{0,63}$/.test(opened.reason) ? { reason: opened.reason } : {}) }));
+          return { pending: true as const };
+        }
+        await (ports.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(NOT_YET_WAIT_MS);
+      }
       if (opened.state !== 'open') return answer(opened);
       const { connection, slots } = opened;
       if (connection.member !== order.member) return none('open_other_member');
@@ -150,7 +174,8 @@ export function membershipHarness(service: { fetch(request: Request): Promise<Re
     if (r.status !== 200 || text.length > 20_000) throw Error(r.status === 403 ? 'membership_issue_refused' : 'membership_host_status_' + r.status);
     let out: HarnessReply;
     try { out = JSON.parse(text) as HarnessReply; } catch { throw Error('membership_host_reply'); }
-    if (!['open', 'pending', 'delivered'].includes(out?.state)) throw Error('membership_issue_refused');
+    if (!['open', 'pending', 'delivered'].includes(out?.state) &&
+        !(path === 'open' && out?.state === 'not_yet' && typeof out.reason === 'string')) throw Error('membership_issue_refused');
     return out;
   };
   return { open: (p) => call('open', p), record: (i) => call('record', i), advance: (operation) => call('advance', { operation }) };

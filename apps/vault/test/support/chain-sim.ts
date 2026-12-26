@@ -17,6 +17,8 @@ export function chainSim(chainId: number, epoch: string, startSeconds: number) {
   const s = {
     chainId, epoch, height: 10, times: new Map<number, number>([[10, startSeconds]]), nonce: 4n,
     commitments: [{ height: 0, value: ZERO }], custodians: new Set<string>(),
+    /** Accounts with no code at any block yet (lowercase): deployed in a block the finality service has not reached. */
+    undeployed: new Set<string>(),
     /** When set, the finality service has no verified head. */
     down: false,
     /** When set, the node holds another block at the head's height than the finality service proved. */
@@ -46,7 +48,7 @@ export function chainSim(chainId: number, epoch: string, startSeconds: number) {
       const at = params[1] as { blockHash?: Hex; requireCanonical?: boolean };
       if (!at || typeof at !== 'object' || at.requireCanonical !== true) throw Error('a read that is not pinned to a block hash');
       const n = heightOf(at.blockHash);
-      if (method === 'eth_getCode') return '0x6080604052';
+      if (method === 'eth_getCode') return s.undeployed.has(String(params[0]).toLowerCase()) ? '0x' : '0x6080604052';
       if (method === 'eth_call') {
         const call = decodeFunctionData({ abi: SIM_ABI, data: (params[0] as { data: Hex }).data });
         const answer = (result: unknown) => encodeFunctionResult({ abi: SIM_ABI, functionName: call.functionName, result } as never);

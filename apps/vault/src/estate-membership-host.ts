@@ -36,6 +36,9 @@ export type { MembershipIssuerSettings };
 export interface MembershipHostAuthority extends IssuerActOptions, Pick<ScheduledPublicationOptions, 'submit' | 'observe' | 'periodMs'> {
   /** The estate's member rule, read by the operator now (`memberCustodyRule`). The runtime's word alone is not acceptance. */
   acceptMember(connection: MembershipConnection, custody: MemberCustody): Promise<boolean>;
+  /** Is the member's agent on the estate's chain at a verified final head? Asked only after the member rule said no,
+   *  to tell "the agent's deployment is not final yet" from a refusal (spec 466 L6). Absent: every no is a refusal. */
+  memberSettled?(member: string): Promise<boolean>;
   /** The vc+jwt facet's public key, pinned from the approved installation. */
   publicKeyJwk: MembershipIssuanceOptions['pins']['publicKeyJwk'];
   /** The mailbox challenge as this host pins it: the receipt's audience and the verifier bound to the challenge
@@ -45,7 +48,7 @@ export interface MembershipHostAuthority extends IssuerActOptions, Pick<Schedule
 }
 
 export function estateMembershipHost(settings: MembershipIssuerSettings, authority: MembershipHostAuthority, callerSha256: string) {
-  const { acceptMember, submit, observe, periodMs, publicKeyJwk, mailbox, ...status } = authority;
+  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, ...status } = authority;
   const issuer = settings.issuer.toLowerCase();
   if (status.profile.issuer.toLowerCase() !== issuer || status.profile.chainId !== settings.chainId || status.facets[0] !== settings.keyId)
     throw Error('membership_host_pins');
@@ -64,6 +67,8 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
     interval: row.interval,
     accept: async (connection, evidence) => await row.evidence({ estate: connection.estate, chainId: connection.chainId, member: connection.member,
       operation: connection.operation, observedAt: connection.observedAt, evidence }, evidencePorts(connection)) === true,
+    // Only the member row reads the chain for its evidence, so only it can be waiting for a block to be final.
+    ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) => await memberSettled(connection.member) === false } : {}),
   });
   const service = createMembershipIssuance({
     acts, vault: status.vault, now: status.now,
@@ -138,6 +143,25 @@ async function custodies(reader: CustodyReader, account: Address, custody: Membe
 export function memberCustodyRule(pins: { estate: string; chainId: number }, reader: CustodyReader) {
   return async (connection: MembershipConnection, custody: MemberCustody): Promise<boolean> =>
     connection.estate === pins.estate && connection.chainId === pins.chainId && await custodies(reader, connection.member as Address, custody);
+}
+
+/**
+ * `memberSettled`: does the member's agent exist at the verified final head? One finality reading and one code read
+ * through the operator's own reader, the same head the member rule read. An unreadable chain throws, which the
+ * caller treats as a refusal: only a clear "no code at the final head" is "not yet".
+ */
+export function memberSettledAt(reader: {
+  getBlock(input: { blockTag: 'finalized' } | { blockNumber: bigint }): Promise<{ number: bigint; hash: string }>;
+  getCode(input: { address: Address; blockNumber: bigint }): Promise<string | undefined>;
+}) {
+  return async (member: string): Promise<boolean> => {
+    if (!/^0x(?!0{40}$)[0-9a-f]{40}$/.test(member)) throw Error('membership_connection_invalid');
+    const head = await reader.getBlock({ blockTag: 'finalized' });
+    const code = await reader.getCode({ address: member as Address, blockNumber: head.number });
+    // Entry and exit, as every read at the head: the reader must still hold that block at that height.
+    if ((await reader.getBlock({ blockNumber: head.number })).hash !== head.hash) throw Error('head_not_canonical');
+    return typeof code === 'string' && /^0x[0-9a-fA-F]{2,}$/.test(code);
+  };
 }
 
 /**
