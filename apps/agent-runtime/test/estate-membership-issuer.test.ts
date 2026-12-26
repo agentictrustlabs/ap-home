@@ -98,7 +98,7 @@ describe('issuing for a verified connection', () => {
     expect(third.waits).toEqual([2_000, 3_000]);
     expect(third.w.sign).toHaveBeenCalledTimes(1);
     const proposals = third.w.harness.open.mock.calls.map((c) => (c as unknown as [{ observedAt: number; operation: string }])[0]);
-    expect(proposals.map((p) => p.observedAt)).toEqual([1_000, 1_010, 1_020]);    // its own time each ask
+    expect(proposals.map((p) => p.observedAt)).toEqual([1_000, 1_002, 1_005]);    // its own time each ask
     expect(new Set(proposals.map((p) => p.operation)).size).toBe(3);              // and its own attempt
     // Never open: six asks, five pauses, and the answer is "pending", which the page asks about again by itself.
     const never = make([]);
