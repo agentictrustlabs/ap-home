@@ -4,6 +4,7 @@
 // independent observer. An issuance calls none of it (estate-membership-issuance.ts), so the chain and the public
 // documents show a clock and never the moment a credential was created.
 //
+//   confirm()                    step 3 of `tick()` alone, for a tick whose observation was not confirmed.
 //   tick()                       1. finish an act that was interrupted;
 //                                2. when a new period has begun, publish the next head (`acts.publish`), submit its
 //                                   commitment, finalize it;
@@ -161,9 +162,25 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
     }
   }
 
+  /** The observation alone, for the act that is already final. Starts nothing and carries nothing forward. */
+  async function confirm(): Promise<ScheduledPublicationReply> {
+    try {
+      const kept = await load();
+      if (!kept || (!kept.d.finalized && !kept.d.empty)) return pending;
+      return await witness(kept);
+    } catch {
+      return pending;
+    }
+  }
+
   return {
     /** Call at fixed times, more often than the retained observation lives (five minutes). Safe to call at any time. */
     tick: () => run(),
+    /**
+     * Ask the observer again and confirm, without publishing (spec 466 L1). For a tick that ended `published`: its
+     * head is final and only the confirmation is missing. `pending` while an act is in flight; that is the tick's work.
+     */
+    confirm,
     /**
      * A suspension, reinstatement or revocation. It is applied by the next scheduled act; with `urgent` the act runs
      * now. The reply says whether the command was kept, and for an urgent one how far its publication got.

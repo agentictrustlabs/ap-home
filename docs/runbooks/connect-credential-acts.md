@@ -154,9 +154,16 @@ Three limits follow from this design:
   nothing new. The operator status read reports `founded: true` once a
   credential exists. Do not open Connect to other people before that.
 - A credential can be delivered only while a confirmed observation is
-  fresh. The observer keeps one reading for 180 seconds and its witness is
+  fresh. The observer keeps one reading for 110 seconds and its witness is
   valid for 300 seconds. The clock ticks every 120 seconds by default
-  (`tickMs`) and refuses a setting of 180 seconds or more. Choose
+  (`tickMs`) and refuses a setting of 180 seconds or more, so every tick
+  confirms a new reading and consecutive readings overlap by about two
+  minutes. The clock verifies a witness once per tick and keeps one verdict
+  per reading until it expires. A tick that confirms nothing runs its
+  confirmation again 12 seconds later, twice at most, and publishes nothing
+  when it does (Ring 0 spec 466). The operator status read reports
+  `lastRetry`, `outcomes` (ticks observed, confirmed by a retry, or
+  unconfirmed) and `refusals` (a count per fixed word). Choose
   `periodMs` (default one hour) for how often the chain commitment moves.
 - While a scheduled act is between its first write and finality, nothing is
   reserved or delivered. Callers retry.

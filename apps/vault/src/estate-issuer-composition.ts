@@ -8,10 +8,10 @@
 //                                         the observation it is delivered under was verified by the clock and is read
 //                                         back from `verdicts` (below). Nothing outside the estate and its operator
 //                                         learns that, or when, a credential was created (§6.2.0).
-//   the clock (`tick`)                    the only caller of `submit` and of the observer. It asks the observer for
+//   the clock (`tick`, `confirmAgain`)    the only caller of `submit` and of the observer. It asks the observer for
 //                                         the read-back, then for the witness straight after, verifies the witness on
-//                                         Commons at a verified head, and keeps the verdict for the issuances between
-//                                         two ticks.
+//                                         Commons at a verified head ONCE per run (spec 466 L3), and keeps the verdict
+//                                         for the rest of the run and for the issuances between two ticks.
 //   the operator (`enrol`, `change`)      enrolment at sequence 1 and status commands. Only these and the clock may
 //                                         move the journal; an issuance asking to is refused by `authorize`.
 import {
@@ -96,11 +96,27 @@ export interface AccreditationService {
   resolve(question: { issuer: string; accreditation: { uid: Hex32; chainId: number }; credentialType: string; typeDefinition: Hex32; at: number; rootDigest: Hex32 }):
     Promise<{ decision: string; root?: { digest?: string } } | null>;
 }
-/** The verdicts the clock kept: serving-plane only (the Durable Object's storage). Wiped, nothing is delivered until
- *  the next tick verifies again. */
+/** The verdicts the clock kept, one per reading (spec 466 L1): serving-plane only (the Durable Object's storage).
+ *  Keeping the verdict of a new reading never removes the verdict of the reading before it: until the new reading is
+ *  confirmed in the journal, issuances are still delivered under the earlier one, for as long as it is fresh. Wiped,
+ *  nothing is delivered until the next tick verifies again. */
 export interface VerdictCache {
   get(receiptDigest: Hex32): Promise<Verdict | null>;
   put(receiptDigest: Hex32, verdict: Verdict): Promise<void>;
+}
+
+/** At most this many verdicts are kept. A reading is made about every two minutes and a verdict lives five, so three
+ *  can be fresh at once; the fourth place is slack. */
+export const MAX_KEPT_VERDICTS = 4;
+/**
+ * The kept verdicts after one more is added (spec 466 L1). One per reading, newest first; a verdict leaves when it
+ * has passed its own `freshUntilMs`, when the same reading is verified again, or when it is the oldest of more than
+ * `MAX_KEPT_VERDICTS`. It never leaves because a newer reading arrived: the journal may still name the older one.
+ */
+export function keepVerdict(kept: readonly Verdict[] | undefined, verdict: Verdict, at: number): Verdict[] {
+  const others = (Array.isArray(kept) ? kept : []).filter((v) => v && v.receiptDigest !== verdict.receiptDigest &&
+    Number.isSafeInteger(v.freshUntilMs) && at < v.freshUntilMs);
+  return [verdict, ...others].sort((a, b) => b.observedAtMs - a.observedAtMs).slice(0, MAX_KEPT_VERDICTS);
 }
 
 export interface EstateIssuerPorts {
@@ -145,7 +161,17 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
 
   // Fixed words for the operator's status read. Never a value from a request, a record or an answer.
   let words: string[] = [];
-  let steps: Record<string, number> = {};
+  // Durations and counts of one run of the clock, by fixed name (spec 466 L11). Numbers only.
+  let spans: Record<string, number> = {};
+  const span = (name: string, by: number) => { if (Number.isFinite(by)) spans[name] = (spans[name] ?? 0) + by; };
+  async function timed<T>(name: string, run: () => Promise<T>): Promise<T> {
+    const started = now();
+    try { return await run(); } finally { span(name + '_ms', now() - started); }
+  }
+  // The verdicts of this run of the clock, by receipt digest (spec 466 L3). Emptied when a run starts.
+  let verified = new Map<Hex32, Verdict>();
+  // True while the clock runs a confirmation again: the public lists were published by the tick it follows.
+  let again = false;
   const say = (word: string) => { if (!words.includes(word)) words.push(word); };
   // Who is acting. An issuance is `null`: it may read the journal and nothing else.
   let acting: null | 'clock' | 'operator' = null;
@@ -157,7 +183,8 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
 
   const finality = createStatusFinalityReader(profile, town, now);
   const readFinal = async () => {
-    try { return await finality(); }
+    span('town_readings', 1);
+    try { return await timed('town', finality); }
     catch (e) { say(e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? 'town_' + e.message : 'town_read_failed'); throw e; }
   };
 
@@ -167,7 +194,8 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   const witnessed = createPublicationObserver({
     issuer: caip, observerId: pins.observerId, now,
     said: (word) => say(word),
-    timed: (step, ms) => { steps[step] = (steps[step] ?? 0) + ms; },
+    timed: (step, ms) => span(step + '_ms', ms),
+    readAgain: () => span('witness_read_again', 1),
     chain: {
       getChainId: () => commons.getChainId(),
       getBlock: async (input) => { try { return await commons.getBlock(input); } catch (e) { say('commons_' + (e instanceof Error && /^[a-z_]{1,40}$/.test(e.message) ? e.message : 'read_failed')); throw e; } },
@@ -192,22 +220,37 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
    * The clock verifies the witness (the observer, Commons at a verified head, ERC-1271) and keeps the verdict. Any
    * other caller gets the kept verdict while it is fresh and makes no call outside the estate: an issuance must not
    * tell the observer, or the reader of another operator's chain, that it is happening.
+   *
+   * ONCE PER RUN (spec 466 L3). One run of the clock asks about the same witness four times: the receipt store
+   * before and after its write, the journal's confirmation, and the read of the confirmed head. The first question
+   * is the verification. The others are answered with that verdict, by the rule every issuance already follows: the
+   * verdict is for this exact receipt and it has not passed its own `freshUntilMs`. Each consumer still compares it
+   * with what it holds (the same evidence reference, the same sequence, its own deadline). A verdict that ages out
+   * during the run is refused, not verified again: the witness it came from is no fresher.
    */
   const verifyObserver: IssuerStatusReceiptOptions['verifyObserver'] = async (binding) => {
     if (binding.issuer !== caip || binding.observerId !== pins.observerId || !hash(binding.receiptDigest)) return null;
+    const usable = (kept: Verdict | null | undefined): kept is Verdict => !!kept && kept.receiptDigest === binding.receiptDigest &&
+      kept.sequence === binding.sequence && kept.issuer === caip && kept.observerId === pins.observerId &&
+      Number.isSafeInteger(kept.freshUntilMs) && now() < kept.freshUntilMs;
     if (acting === 'clock') {
-      steps = {};
-      const before = words.length, started = now();
-      const verdict = await witnessed(binding);
-      // One line per verification for the operator's log (spec 466 L11): step names, durations and fixed words.
-      console.log(JSON.stringify({ kind: 'issuer_witness_check', ok: !!verdict, ms: now() - started, steps, words: words.slice(before) }));
+      const held = verified.get(binding.receiptDigest);
+      if (held) {
+        if (usable(held)) return held;
+        say('observer_verdict_aged_out');
+        return null;
+      }
+      span('witness_checks', 1);
+      const verdict = await timed('witness', () => witnessed(binding));
       if (!verdict) { say('observer_witness_refused'); return null; }
-      await verdicts.put(binding.receiptDigest, verdict);
+      // A verdict no issuance can read back is not an observation anybody is delivered under.
+      try { await verdicts.put(binding.receiptDigest, verdict); }
+      catch { say('observer_verdict_not_kept'); return null; }
+      verified.set(binding.receiptDigest, verdict);
       return verdict;
     }
     const kept = await verdicts.get(binding.receiptDigest).catch(() => null);
-    return kept && kept.receiptDigest === binding.receiptDigest && kept.sequence === binding.sequence && kept.issuer === caip &&
-      kept.observerId === pins.observerId && Number.isSafeInteger(kept.freshUntilMs) && now() < kept.freshUntilMs ? kept : null;
+    return usable(kept) ? kept : null;
   };
 
   // ── authority ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -281,17 +324,19 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   };
 
   const lists = async () => {
-    if (!ports.publishLists || acting !== 'clock') return;
+    if (!ports.publishLists || acting !== 'clock' || again) return;
     // A set that could not be signed does not stop the tick: the set kept before stays served until it expires.
-    try { await ports.publishLists({ source, authorizeRelease }); }
+    try { await timed('lists', () => ports.publishLists!({ source, authorizeRelease })); }
     catch (e) { say(e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? e.message : 'lists_not_published'); }
   };
   const observeHead = observer
-    ? retainedObservation({ issuer: caip, receipts, commitment: commitmentOf, async read(question) {
-        const readback = await observer.observe(question);
-        if (!readback) say('observer_no_readback');
-        return readback;
-      } })
+    ? retainedObservation({ issuer: caip, commitment: commitmentOf,
+        receipts: { retain: (receipt) => timed('retain', () => receipts.retain(receipt)) },
+        async read(question) {
+          const readback = await timed('readback', () => observer.observe(question));
+          if (!readback) say('observer_no_readback');
+          return readback;
+        } })
     : async (head: CredentialStatusHeadV1) => { say('observer_not_bound'); return noObserver(head); };
   const observe = async (head: CredentialStatusHeadV1) => { await lists(); return observeHead(head); };
 
@@ -333,10 +378,21 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
     host,
     endpoint: host.endpoint,
     journal,
-    /** One scheduled tick, as the clock. `said` receives the fixed words of this tick. */
-    async tick(said: string[] = []): Promise<ScheduledPublicationReply> {
-      words = said;
+    /** One scheduled tick, as the clock. `said` receives the fixed words of this tick and `report` its durations
+     *  and counts by fixed name. */
+    async tick(said: string[] = [], report: Record<string, number> = {}): Promise<ScheduledPublicationReply> {
+      words = said; spans = report; verified = new Map(); again = false;
       return as('clock', () => host.publication.tick());
+    },
+    /**
+     * The confirmation alone, run again by the clock for a tick that ended `published` (spec 466 L1). The same
+     * checks as the tick's own: the observer is asked, the witness is verified, the receipt is retained, the journal
+     * confirms and the confirmed head is read. It publishes nothing, starts no act and publishes no list: an act in
+     * flight answers `pending` and waits for its tick.
+     */
+    async confirmAgain(said: string[] = [], report: Record<string, number> = {}): Promise<ScheduledPublicationReply> {
+      words = said; spans = report; verified = new Map(); again = true;
+      try { return await as('clock', () => host.publication.confirm()); } finally { again = false; }
     },
     enrol,
     /**

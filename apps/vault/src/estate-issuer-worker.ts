@@ -19,10 +19,11 @@ import { issueStatusRevision, verifyStatusRevision, type CredentialStatusCommand
 import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
 import { facetLiveness, parseEstateIssuer } from '@ap-home/shared/estate-issuer';
 import { createPublicClient, http } from 'viem';
-import { composeEstateIssuer, estateIssuerPins, tokenMatches, type AccreditationService, type EstateIssuer, type EstateIssuerPins,
+import { composeEstateIssuer, estateIssuerPins, keepVerdict, tokenMatches, type AccreditationService, type EstateIssuer, type EstateIssuerPins,
   type EstateIssuerPorts, type ListPublicationPorts, type VerdictCache } from './estate-issuer-composition.js';
 import { issuerObserver } from './issuer-observer-port.js';
 import { createPublicationClock, type ClockStatus } from './issuer-publication-clock.js';
+import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
 import { createListPublisher, servePublishedStatus, statusSetUrls, type ListPublicationStatus, type PublishedStatusSet, type ServedStatus } from './issuer-list-publisher.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../../agent-runtime/src/estate-mailbox-receipt.js';
@@ -193,7 +194,9 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
   };
 }
 
-const VERDICT = 'verdict';
+// One verdict per reading (spec 466 L1). `verdict` is the single slot of the first version: deleted, never read.
+const VERDICTS = 'verdicts';
+const OLD_VERDICT = 'verdict';
 const PUBLISHED = 'published-status-set';
 const PUBLISHED_STATUS = 'published-status';
 interface ClockRpc {
@@ -223,36 +226,46 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     #clock() {
       const env = this.env, storage = this.ctx.storage;
       const verdicts: VerdictCache = {
-        async get(receiptDigest) { const kept = await storage.get<Verdict>(VERDICT); return kept?.receiptDigest === receiptDigest ? kept : null; },
-        // One verdict: the current head's. A new reading replaces it.
-        async put(_receiptDigest, verdict) { await storage.put(VERDICT, verdict); },
+        async get(receiptDigest) { return (await storage.get<Verdict[]>(VERDICTS))?.find((v) => v.receiptDigest === receiptDigest) ?? null; },
+        // A new reading is kept beside the earlier ones: the journal names the earlier one until this one is confirmed.
+        async put(_receiptDigest, verdict) {
+          await storage.put(VERDICTS, keepVerdict(await storage.get<Verdict[]>(VERDICTS), verdict, Date.now()));
+          await storage.delete(OLD_VERDICT);
+        },
       };
       const pins = estateIssuerPins(env.ESTATE_ISSUER_HOST);
+      /** One run of the clock: a scheduled tick, or the confirmation run again for it. */
+      async function run(words: string[], kind: 'tick' | 'retry'): Promise<ScheduledPublicationReply> {
+        // The public lists are published inside the tick, on the clock and never on an issuance. What the publisher
+        // did is kept for the operator's status read.
+        const publishLists = async (publication: ListPublicationPorts) => {
+          const atMs = Date.now();
+          try {
+            const publisher = listPublisher(env, publication, pins, { get: () => storage.get<PublishedStatusSet>(PUBLISHED), put: (set) => storage.put(PUBLISHED, set) }, Date.now, seams);
+            if (publisher) await storage.put(PUBLISHED_STATUS, { atMs, ...(await publisher.run()) } satisfies ListPublicationStatus);
+          } catch (e) {
+            const error = e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? e.message : 'lists_not_published';
+            await storage.put(PUBLISHED_STATUS, { atMs, state: 'failed', error } satisfies ListPublicationStatus);
+            throw Error(error);
+          }
+        };
+        // One line per run for the operator's log (spec 466 L11): the answer, its duration, durations and counts by
+        // fixed name, and the fixed words. No address, digest or request value.
+        const started = Date.now(), spans: Record<string, number> = {};
+        let state: string = 'failed';
+        try {
+          const issuer = composeEstateIssuer({ ...estateIssuerPorts(env, open, verdicts), publishLists });
+          if (kind === 'tick' && env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: state = 'pending' }; }
+          const reply = kind === 'tick' ? await issuer.tick(words, spans) : await issuer.confirmAgain(words, spans);
+          state = reply.state;
+          return reply;
+        } finally { console.log(JSON.stringify({ kind: 'issuer_' + kind, state, ms: Date.now() - started, spans, words: [...words] })); }
+      }
       return createPublicationClock({
         now: Date.now, everyMs: pins.tickMs,
         storage: { get: (k) => storage.get(k), put: (k, v) => storage.put(k, v), getAlarm: () => storage.getAlarm(), setAlarm: (at) => storage.setAlarm(at) },
-        async tick(words) {
-          // The public lists are published inside the tick, on the clock and never on an issuance. What the publisher
-          // did is kept for the operator's status read.
-          const publishLists = async (publication: ListPublicationPorts) => {
-            const atMs = Date.now();
-            try {
-              const publisher = listPublisher(env, publication, pins, { get: () => storage.get<PublishedStatusSet>(PUBLISHED), put: (set) => storage.put(PUBLISHED, set) }, Date.now, seams);
-              if (publisher) await storage.put(PUBLISHED_STATUS, { atMs, ...(await publisher.run()) } satisfies ListPublicationStatus);
-            } catch (e) {
-              const error = e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? e.message : 'lists_not_published';
-              await storage.put(PUBLISHED_STATUS, { atMs, state: 'failed', error } satisfies ListPublicationStatus);
-              throw Error(error);
-            }
-          };
-          const issuer = composeEstateIssuer({ ...estateIssuerPorts(env, open, verdicts), publishLists });
-          if (env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: 'pending' }; }
-          // One line per tick for the operator's log (spec 466 L11): the answer, its duration and the fixed words.
-          const started = Date.now();
-          let state: string = 'failed';
-          try { const reply = await issuer.tick(words); state = reply.state; return reply; }
-          finally { console.log(JSON.stringify({ kind: 'issuer_tick', state, ms: Date.now() - started, words: [...words] })); }
-        },
+        tick: (words) => run(words, 'tick'),
+        confirm: (words) => run(words, 'retry'),
       });
     }
     override async alarm(): Promise<void> {
@@ -270,8 +283,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     async lists(): Promise<ListPublicationStatus | null> { return (await this.ctx.storage.get<ListPublicationStatus>(PUBLISHED_STATUS)) ?? null; }
     /** The verdict the clock kept for this observation, for an issuance in another isolate. */
     async verdict(receiptDigest: Hex32): Promise<Verdict | null> {
-      const kept = await this.ctx.storage.get<Verdict>(VERDICT);
-      return kept?.receiptDigest === receiptDigest ? kept : null;
+      return (await this.ctx.storage.get<Verdict[]>(VERDICTS))?.find((v) => v.receiptDigest === receiptDigest) ?? null;
     }
   }
 

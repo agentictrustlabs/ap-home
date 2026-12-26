@@ -6,7 +6,8 @@
 // -39001. The journal (issuer-publication-journal.ts) and the observer's verifier (issuer-publication-observer.ts) ask
 // a chain PORT for `getBlock({ blockTag: 'finalized' | 'latest' })`. This file is that port over a finality service:
 //
-//   - both tags are the service's verified head, which the port's own node must hold at that height;
+//   - both tags are the service's verified head, which the port's own node must hold at that height; two questions
+//     asked at the same moment are one call to the service and get one head;
 //   - every contract and code read is pinned to that block's HASH (EIP-1898, `requireCanonical: true`), never to a
 //     number alone and never to a tag;
 //   - a read at a block this port did not itself hand out as a verified head is refused;
@@ -190,12 +191,23 @@ export function pinnedChainPort(options: PinnedChainOptions) {
     if (!blockHash) throw Error('unpinned_read');
     return { blockHash, requireCanonical: true };
   };
-  async function head(): Promise<FinalBlock> {
-    const block = await verified.getBlock({ blockTag: 'finalized' }) as FinalBlock;
-    pinned.delete(block.number);
-    pinned.set(block.number, block.hash);
-    while (pinned.size > 16) pinned.delete(pinned.keys().next().value!);
-    return block;
+  // ONE QUESTION AT A TIME (spec 466 §3.1). `finalized` and `latest` are the same question here, and the callers
+  // ask both at once. Two calls to the finality service that straddle a new block answer two different heads, and the
+  // one named `latest` can be the older: the callers then refuse the pair as inconsistent, which says nothing about
+  // the chain. Questions that arrive while one is in flight share its answer. Nothing is kept once it has answered:
+  // the next question is a new call.
+  let asking: Promise<FinalBlock> | null = null;
+  function head(): Promise<FinalBlock> {
+    asking ??= (async () => {
+      try {
+        const block = await verified.getBlock({ blockTag: 'finalized' }) as FinalBlock;
+        pinned.delete(block.number);
+        pinned.set(block.number, block.hash);
+        while (pinned.size > 16) pinned.delete(pinned.keys().next().value!);
+        return block;
+      } finally { asking = null; }
+    })();
+    return asking;
   }
   // `any`: the callers' ports each name their own ABI and result type; the decoded value is theirs to check.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

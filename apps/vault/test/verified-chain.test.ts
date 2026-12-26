@@ -99,6 +99,38 @@ describe('the chain port over a finality service', () => {
     expect(await port.readAtHead({ address: profile.resolver, abi: SIM_ABI, functionName: 'getNonce', args: [profile.issuer, 0n] })).toBe(4n);
   });
 
+  it('answers two questions asked at the same moment from one call to the service, and keeps nothing afterwards (spec 466)', async () => {
+    const sim = chainSim(41, 'ep_town', T);
+    // A block arrives between two calls to the service: the first call sees the new head, the second reaches an
+    // instance that has not caught up. Asked separately, `latest` would be older than `finalized`.
+    let calls = 0, behind = 0;
+    const finality = { async verifiedHead() {
+      const point = await sim.finality.verifiedHead();
+      return ++calls === behind && point ? { ...point, height: point.height - 1, hash: sim.hashOf(point.height - 1), stateRoot: sim.hashOf(point.height - 1, 1), timestamp: point.timestamp - 60 } : point;
+    } };
+    sim.s.times.set(9, T - 60);
+    const port = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality, rpc: sim.rpc });
+    behind = 2;
+    const [block, tip] = await Promise.all([port.getBlock({ blockTag: 'finalized' }), port.getBlock({ blockTag: 'latest' })]);
+    expect(calls).toBe(1);
+    expect(tip).toEqual(block);
+    // The journal's reader asks both at once: one call, a consistent pair, never `invalid_status_block`.
+    calls = 0; behind = 2;
+    await expect(createStatusFinalityReader(profile, port, () => (T + 5) * 1000, 1)()).rejects.toThrow('publication_not_final');
+    expect(calls).toBe(2);                              // entry, then the exit read that saw the other head
+    calls = 0; behind = 2;
+    await expect(createStatusFinalityReader(profile, port, () => (T + 5) * 1000)()).resolves.toMatchObject({ block: 10n });
+    // Nothing is kept: a question after the answer is a new call, and a failed call is not shared with a later one.
+    calls = 0;
+    await port.getBlock({ blockTag: 'latest' });
+    await port.getBlock({ blockTag: 'latest' });
+    expect(calls).toBe(2);
+    sim.s.down = true;
+    await expect(Promise.all([port.getBlock({ blockTag: 'finalized' }), port.getBlock({ blockTag: 'latest' })])).rejects.toThrow('no_verified_head');
+    sim.s.down = false;
+    await expect(port.getBlock({ blockTag: 'latest' })).resolves.toMatchObject({ number: 10n });
+  });
+
   it('answers only for the pinned chain', async () => {
     const sim = chainSim(42, 'ep_town', T);
     await expect(pinnedChainPort({ chainId: 41, finality: sim.finality, rpc: sim.rpc }).getChainId()).rejects.toThrow('wrong_chain');

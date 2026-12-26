@@ -39,8 +39,13 @@ export interface PublicationObserverOptions {
    *  the chain or the request. The answer is null either way; this is for the operator's status read. */
   said?(word:string):void;
   /** How long one step took, in ms, for the operator's log (spec 466 L11). A step name and a number, nothing else. */
-  timed?(step:'witness_read'|'commons_head'|'commons_signature'|'town_head'|'commons_exit',ms:number):void;
+  timed?(step:Step,ms:number):void;
+  /** How many times one witness's chain reading is made when a Commons block arrives during it. Default 3; 1 to 5. */
+  readings?:number;
+  /** Told each time a reading is made again, for the operator's log. */
+  readAgain?():void;
 }
+type Step='witness_read'|'commons_head'|'commons_signature'|'town_head'|'commons_exit';
 
 /** Every word the verifier can say. A refusal is exactly one of these. */
 export const WITNESS_REFUSALS = [
@@ -87,6 +92,8 @@ export function createPublicationObserver(options:PublicationObserverOptions):Ve
   const owner=account(issuer), observer=account(observerId);
   if (owner.chainId===observer.chainId || owner.address===observer.address) throw Error('invalid_observer_installation');
   const address=observer.address;
+  const readings=options.readings??3;
+  if (!Number.isSafeInteger(readings) || readings<1 || readings>5) throw Error('invalid_observer_installation');
 
   // This profile requires a deployed ERC-1271 account. EOA recovery and
   // EIP-7702 designators are outside the observer's installation contract.
@@ -97,11 +104,59 @@ export function createPublicationObserver(options:PublicationObserverOptions):Ve
     return typeof magic==='string' && magic.toLowerCase()===ERC1271_MAGIC_VALUE ? null : 'commons_signature_refused';
   }
 
+  /**
+   * One reading of the observer's chain for this witness. The reading is consistent or it is refused: the head it
+   * started at is still the head when it ends. Answers the verdict, or the fixed word of the step that refused.
+   */
+  async function reading(value:unknown,binding:Binding,lap:(step:Step)=>void) {
+    const started=now();
+    if (!time(started)) return 'witness_verifier_failed' as const;
+    const proof=witness(value,binding,started);
+    if (typeof proof==='string') return proof;
+    if (await chain.getChainId()!==observer.chainId) return 'commons_wrong_chain' as const;
+    const {body,signature}=proof;
+    const digest=credentialDigestOf(body);
+    const [block,tip]=await Promise.all([chain.getBlock({blockTag:'finalized'}),chain.getBlock({blockTag:'latest'})]);
+    lap('commons_head');
+    const recorded=Number(block.timestamp)*1000;
+    const latest=Number(tip.timestamp)*1000;
+    if (!hash(block.hash) || !hash(tip.hash) || typeof block.number!=='bigint' || typeof tip.number!=='bigint' ||
+        block.number<1n || tip.number<block.number || (block.number===tip.number && block.hash!==tip.hash) ||
+        !time(recorded) || !time(latest) || recorded>latest) return 'commons_head_invalid' as const;
+    if (latest>started) return 'commons_head_ahead' as const;
+    if (started>=recorded+maxAgeMs) return 'commons_head_stale' as const;
+    for (const n of new Set([block.number,tip.number])) {
+      const refused=await verifies(n,digest,signature);
+      if (refused) return refused;
+    }
+    lap('commons_signature');
+
+    const local=await readFinalizedHead(binding.issuer);
+    lap('town_head');
+    if (!local || local.finalized!==true || local.authenticated!==true || local.pending!==false ||
+        local.head.issuer!==binding.issuer || !time(local.observedAtMs) ||
+        !time(local.freshUntilMs) || local.freshUntilMs-local.observedAtMs>maxAgeMs) return 'town_head_unavailable' as const;
+    if (local.head.sequence!==binding.sequence) return 'town_head_moved' as const;
+    const [anchored,again,id]=await Promise.all([
+      chain.getBlock({blockNumber:block.number}),chain.getBlock({blockTag:'latest'}),chain.getChainId(),
+    ]);
+    lap('commons_exit');
+    const end=now();
+    const freshUntilMs=Math.min(recorded+maxAgeMs,body.freshUntilMs,local.freshUntilMs);
+    if (id!==observer.chainId) return 'commons_wrong_chain' as const;
+    if (anchored.hash!==block.hash || anchored.number!==block.number ||
+        again.hash!==tip.hash || again.number!==tip.number) return 'commons_head_moved' as const;
+    if (!time(end) || end<started || local.observedAtMs>end) return 'witness_verifier_failed' as const;
+    if (end>=freshUntilMs) return 'witness_aged_out' as const;
+    return {...binding,observerRef:'sha256:'+credentialDigestOf({...body,signature}).slice(2),
+      authenticated:true,independent:true,finalized:true,pending:false,observedAtMs:body.observedAtMs,freshUntilMs};
+  }
+
   return async request=>{
     // Every refusal is null. `no` says the one fixed word for it first.
     const no=(word:WitnessRefusal)=>{ try { options.said?.(word); } catch { /* a word is never a reason to answer */ } return null; };
     let mark=0;
-    const lap=(step:Parameters<NonNullable<PublicationObserverOptions['timed']>>[0])=>{
+    const lap=(step:Step)=>{
       try { const at=now(); if (mark) options.timed?.(step,at-mark); mark=at; } catch { /* timing decides nothing */ }
     };
     try {
@@ -114,47 +169,18 @@ export function createPublicationObserver(options:PublicationObserverOptions):Ve
       lap('witness_read');
       // No witness at all: the port that was asked says why (not bound, not current, none kept).
       if (value===null || value===undefined) return null;
-      const started=now();
-      const proof=witness(value,binding,started);
-      if (!time(started)) return no('witness_verifier_failed');
-      if (typeof proof==='string') return no(proof);
-      if (await chain.getChainId()!==observer.chainId) return no('commons_wrong_chain');
-      const {body,signature}=proof;
-      const digest=credentialDigestOf(body);
-      const [block,tip]=await Promise.all([chain.getBlock({blockTag:'finalized'}),chain.getBlock({blockTag:'latest'})]);
-      lap('commons_head');
-      const recorded=Number(block.timestamp)*1000;
-      const latest=Number(tip.timestamp)*1000;
-      if (!hash(block.hash) || !hash(tip.hash) || typeof block.number!=='bigint' || typeof tip.number!=='bigint' ||
-          block.number<1n || tip.number<block.number || (block.number===tip.number && block.hash!==tip.hash) ||
-          !time(recorded) || !time(latest) || recorded>latest) return no('commons_head_invalid');
-      if (latest>started) return no('commons_head_ahead');
-      if (started>=recorded+maxAgeMs) return no('commons_head_stale');
-      for (const n of new Set([block.number,tip.number])) {
-        const refused=await verifies(n,digest,signature);
-        if (refused) return no(refused);
+      // THE SAME READING, MADE AGAIN (spec 466 §3.1). A Commons block that arrives during a reading refuses it, and
+      // says nothing against the witness: Commons makes a block every minute and a reading takes several seconds, so
+      // on a clock that ticks in step with the chain the same reading was refused tick after tick. That one refusal
+      // is therefore answered by making the whole reading again, at most `readings` times in all. Each starts from
+      // the witness as the observer gave it and a new clock time; no head, signature check or journal read of a
+      // refused reading is kept, and every other refusal is final at once.
+      for (let n=1;;n++) {
+        const out=await reading(value,binding,lap);
+        if (typeof out!=='string') return out;
+        if (out!=='commons_head_moved' || n>=readings) return no(out);
+        try { options.readAgain?.(); } catch { /* a count decides nothing */ }
       }
-      lap('commons_signature');
-
-      const local=await readFinalizedHead(issuer);
-      lap('town_head');
-      if (!local || local.finalized!==true || local.authenticated!==true || local.pending!==false ||
-          local.head.issuer!==issuer || !time(local.observedAtMs) ||
-          !time(local.freshUntilMs) || local.freshUntilMs-local.observedAtMs>maxAgeMs) return no('town_head_unavailable');
-      if (local.head.sequence!==sequence) return no('town_head_moved');
-      const [anchored,again,id]=await Promise.all([
-        chain.getBlock({blockNumber:block.number}),chain.getBlock({blockTag:'latest'}),chain.getChainId(),
-      ]);
-      lap('commons_exit');
-      const end=now();
-      const freshUntilMs=Math.min(recorded+maxAgeMs,body.freshUntilMs,local.freshUntilMs);
-      if (id!==observer.chainId) return no('commons_wrong_chain');
-      if (anchored.hash!==block.hash || anchored.number!==block.number ||
-          again.hash!==tip.hash || again.number!==tip.number) return no('commons_head_moved');
-      if (!time(end) || end<started || local.observedAtMs>end) return no('witness_verifier_failed');
-      if (end>=freshUntilMs) return no('witness_aged_out');
-      return {...binding,observerRef:'sha256:'+credentialDigestOf({...body,signature}).slice(2),
-        authenticated:true,independent:true,finalized:true,pending:false,observedAtMs:body.observedAtMs,freshUntilMs};
     } catch { return no('witness_verifier_failed'); }
   };
 }

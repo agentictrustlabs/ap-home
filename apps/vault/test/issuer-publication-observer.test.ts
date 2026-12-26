@@ -97,10 +97,12 @@ it('says one fixed word for each refused step, and none when it verifies (spec 4
   expect(await word({readFinalizedHead:async()=>null})).toEqual(['town_head_unavailable']);
   const local=await options.readFinalizedHead(issuer);
   expect(await word({readFinalizedHead:async()=>({...local!,head:{...local!.head,sequence:8}})})).toEqual(['town_head_moved']);
-  // A Commons block that arrives during the verification: the second `latest` is another block.
+  // A Commons block arrives during every reading: `latest` is a new block each time it is asked.
   let tips=0;
-  expect(await word({},{getBlock:async q=>'blockTag' in q && q.blockTag==='latest' && ++tips>1
-    ? {number:11n,hash:hash('e'),timestamp:BigInt(time/1000-5)} : get(q)})).toEqual(['commons_head_moved']);
+  const moving=async (q:Parameters<typeof get>[0])=>'blockTag' in q && q.blockTag==='latest'
+    ? {number:BigInt(10+ ++tips),hash:hash('e'),timestamp:BigInt(time/1000-5)} : get(q);
+  expect(await word({},{getBlock:moving})).toEqual(['commons_head_moved']);
+  expect(tips).toBe(6);
   expect(await word({readFinalizedHead:async()=>({...local!,freshUntilMs:time})})).toEqual(['witness_aged_out']);
   expect(await word({},{getBlock:async()=>{throw Error('RPC unavailable');}})).toEqual(['witness_verifier_failed']);
   // A port that throws while saying a word changes no answer.
@@ -108,4 +110,41 @@ it('says one fixed word for each refused step, and none when it verifies (spec 4
   const steps:string[]=[];
   await createPublicationObserver({...options,timed:s=>steps.push(s)})(binding);
   expect(steps).toEqual(['witness_read','commons_head','commons_signature','town_head','commons_exit']);
+});
+
+it('makes the same reading again when a Commons block arrives during it, three times at most (spec 466)',async()=>{
+  const {options,read}=fixture();
+  const get=options.chain.getBlock;
+  const asked=vi.fn(options.readObservation), local=vi.fn(options.readFinalizedHead);
+  // One block arrives, between the first reading's entry and its exit. The second reading is whole and consistent.
+  let tips=0;
+  const once=async (q:Parameters<typeof get>[0])=>'blockTag' in q && q.blockTag==='latest' && ++tips>1
+    ? {number:11n,hash:hash('e'),timestamp:BigInt(time/1000-5)} : get(q);
+  let again=0;
+  const said:string[]=[];
+  const verify=(readings?:number)=>createPublicationObserver({...options,readObservation:asked,readFinalizedHead:local,
+    chain:{...options.chain,getBlock:once},said:w=>said.push(w),readAgain:()=>{again++;},...(readings?{readings}:{})});
+  expect(await verify()(binding)).toMatchObject({...binding,authenticated:true,finalized:true,freshUntilMs:time+30_000});
+  expect({again,said}).toEqual({again:1,said:[]});
+  // The witness is asked for once. Everything read from a chain is read again: the signature at the new head too.
+  expect(asked).toHaveBeenCalledTimes(1);
+  expect(local).toHaveBeenCalledTimes(2);
+  expect(read.mock.calls.map(([q])=>q.blockNumber)).toEqual([8n,10n,8n,11n]);
+  // One reading allowed: the refusal is final at once.
+  tips=0; again=0;
+  expect(await verify(1)(binding)).toBeNull();
+  expect({again,said}).toEqual({again:0,said:['commons_head_moved']});
+  // A reading made again starts from a new clock time: a witness that expired meanwhile is refused, not kept.
+  tips=0; said.length=0;
+  let clock=time;
+  const late=createPublicationObserver({...options,now:()=>clock,chain:{...options.chain,
+    getBlock:async q=>{ if ('blockNumber' in q) clock=time+60_000; return once(q); }},said:w=>said.push(w)});
+  expect(await late(binding)).toBeNull();
+  expect(said).toEqual(['witness_expired']);
+  // No other refusal is read again.
+  read.mockClear();
+  read.mockResolvedValueOnce('0xffffffff');
+  expect(await createPublicationObserver({...options,readAgain:()=>{throw Error('never');}})(binding)).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+  for (const readings of [0,6,1.5]) expect(()=>createPublicationObserver({...options,readings})).toThrow('invalid_observer_installation');
 });
