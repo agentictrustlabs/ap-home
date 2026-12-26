@@ -168,6 +168,28 @@ describe('the issuer’s clock', () => {
     expect(overdue.calls).toEqual(['tick', 'tick']);
   });
 
+  it('asks about an act that only awaits the chain more often than twice, and still never into the next tick (spec 466 L12)', async () => {
+    const flying: ScheduledPublicationReply = { state: 'pending', inFlight: true };
+    // The tick took 40 s; each ask takes 20 s and is armed 12 s after the last. Three fit before the 25 s margin.
+    const act = retrying({ tick: [flying, observed], confirm: [flying, flying, flying, flying] });
+    expect((await act.fire()).nextTickAtMs).toBe(1_800_000_172_000);
+    expect(await act.fire()).toMatchObject({ lastRetry: { attempt: 1, state: 'pending' }, nextTickAtMs: 1_800_000_204_000 });
+    // 204 + 20 + 12 = 236 s is inside the margin before the tick at 240 s: the act is the tick's work now.
+    expect(await act.fire()).toMatchObject({ lastRetry: { attempt: 2, state: 'pending' }, nextTickAtMs: 1_800_000_240_000, outcomes: { unconfirmed: 1 } });
+    expect(act.calls).toEqual(['tick', 'confirm', 'confirm']);
+    // With short runs there are more asks than a tick that is merely unconfirmed ever gets.
+    const short = world(async () => flying, undefined, { confirm: async () => flying });
+    short.w.time = 1_800_000_120_000; short.w.alarm = short.w.time;
+    for (let i = 0; i < 12; i++) { short.w.time = Math.max(short.w.time, short.w.alarm!); await short.clock.alarm(); if (short.w.alarm === 1_800_000_240_000) break; }
+    // Instant runs 12 s apart from 120 s: asks at 132 … 204, 216 is past the margin (215). Seven asks, then the tick.
+    expect((await short.clock.read()).lastRetry).toMatchObject({ attempt: 7 });
+    // A tick that is merely pending, with no act in flight, keeps the limit of two.
+    const plain = world(async () => ({ state: 'pending' }), undefined, { confirm: async () => ({ state: 'pending' }) });
+    plain.w.time = 1_800_000_120_000; plain.w.alarm = plain.w.time;
+    for (let i = 0; i < 12; i++) { plain.w.time = Math.max(plain.w.time, plain.w.alarm!); await plain.clock.alarm(); if (plain.w.alarm === 1_800_000_240_000) break; }
+    expect((await plain.clock.read()).lastRetry).toMatchObject({ attempt: 2 });
+  });
+
   it('reads a status written before the retry existed', async () => {
     const { kept, clock } = world(async () => observed);
     kept.set('clock', { ticks: 7, lastTick: { atMs: 1, state: 'observed', sequence: 2 }, lastPublication: null, lastObservation: { atMs: 1, sequence: 2 }, lastError: null });

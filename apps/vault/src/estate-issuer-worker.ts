@@ -25,7 +25,7 @@ import { issuerObserver } from './issuer-observer-port.js';
 import { createPublicationClock, type ClockStatus } from './issuer-publication-clock.js';
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
-import { createListPublisher, servePublishedStatus, statusSetUrls, type ListPublicationStatus, type PublishedStatusSet, type ServedStatus } from './issuer-list-publisher.js';
+import { createListPublisher, publicationSnapshot, servePublishedStatus, statusSetUrls, type ListPublicationStatus, type PublishedStatusSet, type ServedStatus } from './issuer-list-publisher.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../../agent-runtime/src/estate-mailbox-receipt.js';
 import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate-publication-broker.js';
 import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
@@ -119,7 +119,9 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
       revision.keyId !== 'issuer-publication:' + pins.facets[0].split(':').at(-1)) return bad();
   const client = createPublicClient({ transport: http(env.RPC_URL.trim()) });
   const signatures = classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR!.trim() });
-  const { source, authorizeRelease } = publication;
+  // One publication reads the vault's view once (issuer-list-publisher.ts `publicationSnapshot`).
+  const snapshot = publicationSnapshot({ now, source: publication.source, authorizeRelease: publication.authorizeRelease });
+  const { source, authorizeRelease } = snapshot;
   let service: ReturnType<typeof createRemotePublication>;
   try {
     service = createRemotePublication({
@@ -134,7 +136,7 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
     });
   } catch { return bad(); }
   const publisher = createListPublisher({ now, issuer: 'eip155:' + pins.chainId + ':' + pins.issuer, urls: statusSetUrls(pins.homeOrigin, pins.facets), store,
-    current: () => service.current(), publish: () => service.publish() });
+    head: () => publication.head(), current: () => service.current(), publish: () => snapshot.during(() => service.publish()) });
   return publisher;
 }
 

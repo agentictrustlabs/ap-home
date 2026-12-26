@@ -61,6 +61,21 @@ describe.runIf(sqliteAvailable)('submit: the issuer’s transaction ceremony', (
     expect(await w.submit(p)).toBe('final');
     expect(w.send).toHaveBeenCalledTimes(1);
   });
+  it('reads the chain once more after a send that resolved: an act final by then is final in the same call (spec 466 L12)', async () => {
+    const w = world(), p = publication();
+    // The sender resolves only once the operation is mined and the finalized view has reached it.
+    w.send.mockImplementationOnce(async (call: { data: string }) => { w.chain.nonce++; w.chain.latest = ('0x' + call.data.slice(-64)) as Hex32; w.finalize(); });
+    expect(await w.submit(p)).toBe('final');
+    expect(w.send).toHaveBeenCalledTimes(1);
+    // A sender that threw is uncertain: the chain is not read for a verdict in that call, and nothing is sent again.
+    const u = world(), q = publication();
+    u.chain.throws = true;
+    expect(await u.submit(q)).toBe('pending');
+    u.chain.throws = false;
+    expect(await u.submit(q)).toBe('pending');
+    expect(u.send).toHaveBeenCalledTimes(1);
+  });
+
   it('looks an uncertain attempt up before any retry: the same nonce, not before the wait, and never a second effect', async () => {
     const w = world(), p = publication();
     w.chain.mines = false;                       // handed to the sender; nothing seen on chain yet
@@ -223,10 +238,12 @@ describe.runIf(sqliteAvailable)('the three ports under the real journal, status 
     expect(await s.service.advance(hash('a'))).toEqual(pending);
     expect(s.send).not.toHaveBeenCalled();
     // The scheduled act sends the commitment. Repeated ticks while it is not final send nothing more.
-    expect(await s.publication.tick()).toEqual({ state: 'pending' });
-    expect(await s.publication.tick()).toEqual({ state: 'pending' });
+    expect(await s.publication.tick()).toEqual({ state: 'pending', inFlight: true });
+    // Between two ticks the clock asks again (spec 466 L12): the same act, nothing sent, still awaiting the chain.
+    expect(await s.publication.confirm()).toEqual({ state: 'pending', inFlight: true });
+    expect(await s.publication.tick()).toEqual({ state: 'pending', inFlight: true });
     expect(await s.service.advance(hash('a'))).toEqual(pending);
-    expect(s.send).toHaveBeenCalledTimes(1);          // two ticks and three advances, one transaction
+    expect(s.send).toHaveBeenCalledTimes(1);          // two ticks, a run between them and three advances, one transaction
     s.finalize();
     expect(await s.publication.tick()).toEqual({ state: 'published', sequence: 2 });   // final, and no observer has spoken
     expect(await s.service.advance(hash('a'))).toEqual(pending);

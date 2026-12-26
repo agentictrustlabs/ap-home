@@ -3,7 +3,8 @@
 // refusal is tested without a chain. Nothing here holds a key or decides who is a member.
 //
 //   submit   sends the status act's exact zero-value resolver call from the issuer's own agent, once. Before any
-//            send it looks the commitment up on chain, then looks up its own earlier attempt in the issuer vault. An
+//            send it looks the commitment up on chain, then looks up its own earlier attempt in the issuer vault, and
+//            after a send that resolved it reads the chain once more, so an act mined in this call is final in it. An
 //            attempt is recorded BEFORE it is sent and names the account nonce it may use; the sender signs only an
 //            operation carrying that nonce, so two attempts under one record cannot both execute.
 //   observe  keeps an INDEPENDENT observer's signed read-back of the public status in the issuer vault and answers
@@ -98,8 +99,12 @@ export function createStatusSubmitter(options: StatusSubmitterOptions) {
     try { await vault.writeGuarded(owner, key(operation), next, { expectRev: row?.rev ?? -1 }); }
     catch (e) { if (e instanceof VaultRevConflictError) return 'pending'; throw e; }
     try { await options.send({ to: call.to, value: 0n, data: call.data }, BigInt(next.nonce)); }
-    catch { /* uncertain: the record stands, and the next call reads the chain before anything else */ }
-    return 'pending';
+    catch { return 'pending'; /* uncertain: the record stands, and the next call reads the chain before anything else */ }
+    // 4. The chain again (spec 466 L12). The sender resolves once the operation is mined, and often once the verified
+    //    head has reached its block. Its answer is not taken: the same finality reading as step 1 is made again, and
+    //    only this commitment at a finalized block is `final`. Without it a mined act waited a whole tick to be read.
+    const after = await options.readFinal().catch(() => null);
+    return after?.commitment === commitment ? 'final' : 'pending';
   };
 }
 
