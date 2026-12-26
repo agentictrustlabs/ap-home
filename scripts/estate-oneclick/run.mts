@@ -65,6 +65,13 @@ import { routeIssuerPublication } from './estate-membership.mts';
 import { routeAuthorityConfig } from './estate-issuance-steps.mts';
 import { mintToken } from './kms.mts';
 
+/** Chain reads a second an estate may make at its town's gateway (burst: twice that). One budget serves its Home, its
+ *  runtime, its vault and everyone in it. It was 20, which one person opening one page used up: the vault then refused
+ *  valid delegations as "signature check unavailable" (Ring 0 spec 466 L18). */
+const ESTATE_READ_RPS = 200;
+/** The same for one issuing Worker: two credentials at once ask for about 45 reads. */
+const ISSUING_READ_RPS = 100;
+
 // ── inputs ──────────────────────────────────────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2);
 const arg = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
@@ -552,7 +559,7 @@ function mintChainToken(previousHash?: string): { token: string; hash: string } 
   }
   const token = randomBytes(32).toString('base64url');
   const hash = createHash('sha256').update(token).digest('hex');
-  townWrangler(['kv', 'key', 'put', '--binding', 'TOKENS', '--env', TOWN.chainGateway.env, '--remote', `t:${hash}`, JSON.stringify({ app: `${request.id}-runtime`, readRps: 20, writeRps: 20 })], { cwd: gw });
+  townWrangler(['kv', 'key', 'put', '--binding', 'TOKENS', '--env', TOWN.chainGateway.env, '--remote', `t:${hash}`, JSON.stringify({ app: `${request.id}-runtime`, readRps: ESTATE_READ_RPS, writeRps: 20 })], { cwd: gw });
   return { token, hash };
 }
 
@@ -564,7 +571,7 @@ function mintChainTokenInStore(kv: string, previousHash?: string): { token: stri
   }
   const token = randomBytes(32).toString('base64url');
   const hash = createHash('sha256').update(token).digest('hex');
-  townWrangler(['kv', 'key', 'put', '--namespace-id', kv, '--remote', `t:${hash}`, JSON.stringify({ app: `${request.id}-runtime`, readRps: 20, writeRps: 20 })], o);
+  townWrangler(['kv', 'key', 'put', '--namespace-id', kv, '--remote', `t:${hash}`, JSON.stringify({ app: `${request.id}-runtime`, readRps: ESTATE_READ_RPS, writeRps: 20 })], o);
   return { token, hash };
 }
 
@@ -766,7 +773,7 @@ function readerAddress(app: string, custodyName: string): string {
   if (have) return have;
   if (DRY) { would(`add a token for ${app} to the town's chain gateway and keep its reader address as ${custodyName}`); return `${GATEWAY}/?k=dry`; }
   const token = randomBytes(32).toString('base64url');
-  const record = JSON.stringify({ app, readRps: 20, writeRps: 1 });
+  const record = JSON.stringify({ app, readRps: ISSUING_READ_RPS, writeRps: 1 });
   if (TOWN.gatewayTokensKv) townWrangler(['kv', 'key', 'put', '--namespace-id', TOWN.gatewayTokensKv, '--remote', `t:${sha256Hex(token)}`, record], { env: { CLOUDFLARE_ACCOUNT_ID: TOWN.hosted.cloudflareAccount } });
   else townWrangler(['kv', 'key', 'put', '--binding', 'TOKENS', '--env', TOWN.chainGateway.env, '--remote', `t:${sha256Hex(token)}`, record], { cwd: join(AP_TOWN, TOWN.chainGateway.dir) });
   const url = `${GATEWAY}/?k=${token}`;
