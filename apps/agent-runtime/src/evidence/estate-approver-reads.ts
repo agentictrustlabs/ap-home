@@ -10,7 +10,7 @@
 import type { VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import { estateCredentialTypeById, type EstateEvidence, type EstateEvidencePorts } from '../estate-credential-types.js';
 import type { EstateBadgeOrder } from './client.js';
-import type { EstateApproverPorts } from './estate-approver.js';
+import type { EstateApproverJudgement } from './estate-approver.js';
 import type { ApprovedEstateBadge } from './estate-badge.js';
 
 /** The issuer host's two answers for the approver (apps/vault `estateMembershipHost`; over RPC,
@@ -34,7 +34,7 @@ export interface ApproverReads {
   facet(order: EstateBadgeOrder): Promise<VcJwtIssuerFacet | null>;
 }
 
-export function estateApproverReads(host: ApproverHost, reads: ApproverReads): Pick<EstateApproverPorts, 'readConnection' | 'readApprovedBadge'> {
+export function estateApproverReads(host: ApproverHost, reads: ApproverReads): Pick<EstateApproverJudgement, 'readConnection' | 'readApprovedBadge'> {
   return {
     async readConnection(order) {
       const kept = await host.kept(order.operation as `0x${string}`);

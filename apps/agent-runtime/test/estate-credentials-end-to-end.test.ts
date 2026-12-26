@@ -50,6 +50,8 @@ import { callBroker, type Bridge } from '../src/evidence/email-transport';
 import { estateSignerConfig } from '../src/evidence/estate-signer';
 import { keyServiceFake } from './helpers/key-service-fake';
 import { mapStorage } from './helpers/object-storage';
+import { townChain, type TownWorker } from './helpers/town-chain-fake';
+import { custodyAtVerifiedHead, operatorChain } from '../src/evidence/operator-chain';
 import {
   ESTATE_CREDENTIAL_TYPES, ESTATE_VC_FACET_CREDENTIAL_TYPES, type EstateCredentialTypeRow, type VerifyMailboxReceipt,
 } from '../src/estate-credential-types';
@@ -83,7 +85,11 @@ const receiptsIn = (store: ReturnType<typeof mapStorage>) => [...store.map].filt
 
 afterEach(() => { vi.useRealTimers(); });
 
-async function world(options: { mailbox?: boolean } = {}) {
+/** `town`: the approver, the authority and the station read a stand-in chain through their real readers, in place of
+ *  each party's injected answers. `wait` runs before each answer from another party, by who answers. */
+type Hop = 'chain' | 'vault' | 'accreditation' | 'approver-key' | 'station';
+async function world(options: { mailbox?: boolean; town?: boolean; wait?: (hop: Hop) => Promise<void> } = {}) {
+  const hop = async (name: Hop) => { await options.wait?.(name); };
   const { vault, sqlite } = sqliteVault();
   let time = 1_800_000_000_000;
   // One clock for every party: the delegation library reads the system clock when it derives a child.
@@ -156,6 +162,8 @@ async function world(options: { mailbox?: boolean } = {}) {
   // hash on chain (the stand-in chain's `approved` set). The pins go to the authority, the approver and the broker.
   const rows = Object.values(ESTATE_CREDENTIAL_TYPES);
   const chain = issuanceChain({ chainId, issuer: owner, homeOrigin, issuerKeyId: facets[0], audience: evidence.audience, enforcers });
+  const town = townChain({ chainId, issuer: owner, approved: chain.approved, revoked: chain.revoked, now: sec, wait: () => hop('chain') });
+  const reader = (worker: TownWorker) => options.town ? { RPC_URL: town.url(worker), TOWN_FINALITY: town.finality(worker), TOWN_EPOCH: 'ep_town' } : {};
   const badgePins = (row: EstateCredentialTypeRow) => ({ estate: 'pilot', homeOrigin, ...row.profile(homeOrigin).pins, publicKeyJwk });
   const config = {
     tenantId: 'pilot', chainId, issuer: evidence.issuer, audience: evidence.audience, enforcers,
@@ -181,19 +189,20 @@ async function world(options: { mailbox?: boolean } = {}) {
   // THE APPROVER WORKER: its own token for the host, its own custody read, its own receipt key and ledger, the
   // accreditation service, the standing wire, and key A through its own caller.
   const approverStore = mapStorage(), authorityStore = mapStorage();
-  const resolve = vi.fn(async (q: { rootDigest: Hex; issuer: string }) => ({ decision: q.issuer === issuer ? 'accredited' : 'unknown', root: { digest: q.rootDigest } }));
+  const resolve = vi.fn(async (q: { rootDigest: Hex; issuer: string }) => { await hop('accreditation'); return { decision: q.issuer === issuer ? 'accredited' : 'unknown', root: { digest: q.rootDigest } }; });
   const approverEnv = {
     AUTHORITY_CONFIG: JSON.stringify(config),
     APPROVER_CALLER: JSON.stringify({ tokenHash: tokenHash(approverToken), validFrom: sec() - 100, expiresAt: sec() + 86_400 }),
-    ISSUANCE_STANDING: JSON.stringify(chain.built.standing), ISSUER: '', UNIVERSAL_SIGNATURE_VALIDATOR: '',
+    ISSUANCE_STANDING: JSON.stringify(chain.built.standing), ISSUER: options.town ? await town.issuerDocument('pilot', a('8'), { 'es256-vc-jose': publicKeyJwk, 'es256-sd-jwt': { ...publicKeyJwk, x: 'C'.repeat(43) } }) : '',
+    UNIVERSAL_SIGNATURE_VALIDATOR: options.town ? a('9') : '', ...reader('approver'),
     ACCREDITATION: JSON.stringify(accreditation), MEMBERSHIP_ACCREDITATION: { resolve },
-    ESTATE_MEMBERSHIP_HOST: { kept: async (operation: Hex, t: string) => t === token ? host.kept(operation) : null,
-      approvedBadge: async (operation: Hex, live: VcJwtIssuerFacet, t: string) => t === token ? host.approvedBadge(operation, live) : null },
+    ESTATE_MEMBERSHIP_HOST: { kept: async (operation: Hex, t: string) => (await hop('vault'), t === token) ? host.kept(operation) : null,
+      approvedBadge: async (operation: Hex, live: VcJwtIssuerFacet, t: string) => (await hop('vault'), t === token) ? host.approvedBadge(operation, live) : null },
     ESTATE_MEMBERSHIP_HOST_TOKEN: token, APPROVER_STATE: objectOver(approverStore), ...mailboxPins,
   } as unknown as EstateApproverEnv;
-  const signedByA = vi.fn((digest: Hex) => keyService.eip712('approver', 'approver-key', digest));
+  const signedByA = vi.fn(async (digest: Hex) => { await hop('approver-key'); return keyService.eip712('approver', 'approver-key', digest); });
   const approverCustody = vi.fn(async () => world.custodies && world.approverCustody);
-  const approve = createEstateBadgeApprover(estateApproverPorts(approverEnv, { now: sec, custodies: approverCustody, facet: async () => facet, sign: signedByA }));
+  const approve = createEstateBadgeApprover(estateApproverPorts(approverEnv, { now: sec, sign: signedByA, ...(options.town ? {} : { custodies: approverCustody, facet: async () => facet }) }));
 
   // THE ESTATE STATION's process on the operator's host: its own pins, ledger and custody read, the evidence key, and
   // the only caller of the issuing key (a 30-second token from the station's exchange, for the estate's own tenant).
@@ -208,7 +217,7 @@ async function world(options: { mailbox?: boolean } = {}) {
     evidence: { ...evidence, managed: { keyUrl: 'https://vault.example/keys/evidence', clientId: 'client', publicKeyJwk } } } as EstateEvidencePins;
   const brokerSpent = new Set<string>(), brokerBound = new Map<string, string>();
   const brokerPorts = {
-    now: () => time, custodies: stationCustody, issue: stationIssue as never,
+    now: () => time, custodies: options.town ? custodyAtVerifiedHead(() => operatorChain(reader('signer'), chainId)) : stationCustody, issue: stationIssue as never,
     workload: async (role: string) => ({ token: 'workload-' + role, expiresAt: time + 30_000 }),
     consume: (...keys: string[]) => !keys.some((k) => brokerSpent.has(k)) && (keys.forEach((k) => brokerSpent.add(k)), true),
     bind: (key: string, value: string) => { if (!brokerBound.has(key)) brokerBound.set(key, value); return brokerBound.get(key) === value; },
@@ -223,23 +232,24 @@ async function world(options: { mailbox?: boolean } = {}) {
   const askedOfBroker: EstateEvidenceRequest[] = [];
   const brokered = vi.fn(async (request: EstateEvidenceRequest) => {
     askedOfBroker.push(request);
+    await hop('station');
     // As over the private network: JSON in, JSON out, under the authority Worker's lease.
     return (await broker(JSON.parse(JSON.stringify(request)), time + 60_000)).signature;
   });
 
   // THE AUTHORITY WORKER: its own approver token, its own chain reads, its own receipt key and ledger. No key at all.
   const authorityEnv = {
-    AUTHORITY_CONFIG: JSON.stringify(config), UNIVERSAL_SIGNATURE_VALIDATOR: '', APPROVER_TOKEN: approverToken,
+    AUTHORITY_CONFIG: JSON.stringify(config), UNIVERSAL_SIGNATURE_VALIDATOR: options.town ? a('9') : '', APPROVER_TOKEN: approverToken, ...reader('authority'),
     ESTATE_APPROVER: { fetch: (request: Request) => approve(request) }, AUTHORITY_LEDGER: objectOver(authorityStore),
     BROKER_CALLER: 'B'.repeat(48), ...mailboxPins,
   } as unknown as EstateAuthorityEnv;
   const authorityCustody = vi.fn(async () => world.custodies && world.authorityCustody);
   const authority = vi.fn((request: Request) => estateAuthorityRequest(request, () => estateAuthorityPorts(authorityEnv,
-    { now: sec, checks: async () => chain.checks(), custodies: authorityCustody, estateSignature: brokered })));
+    { now: sec, estateSignature: brokered, ...(options.town ? {} : { checks: async () => chain.checks(), custodies: authorityCustody }) })));
 
   // THE ESTATE RUNTIME (the workload): the issuer caller at the authority. It has no caller at the key service: the
   // signature comes back from the station.
-  const publicFetch = vi.fn(async () => new Response(null, { status: 500 }));
+  const publicFetch = vi.fn(async (target?: unknown, init?: RequestInit) => (options.town && await town.fetch(String(target), init!)) || new Response(null, { status: 500 }));
   vi.stubGlobal('fetch', publicFetch);
   const prepareIssuance = externalIssuance({ CHAIN_ID: String(chainId), AKCS_TENANT_ID: 'pilot',
     CREDENTIAL_EVIDENCE: JSON.stringify({ url: evidence.issuer, issuer: issuerToken, holder: holderToken }),
@@ -275,7 +285,7 @@ async function world(options: { mailbox?: boolean } = {}) {
   const results = async (command: object, who = member) => (await act(command, who) as EstateCredentialResults).results;
   const body = (credential: string) => JSON.parse(Buffer.from(credential.split('.')[1]!, 'base64url').toString());
   return { host, vault, act, results, records, confirm, verifyMailboxReceipt, acceptMember, sign, signed, calls, world, approverStore, authorityStore,
-    chain, config, approve, approverEnv, authority, broker, brokered, askedOfBroker, brokerPins, brokerPorts, brokerBound, keyService, issuingSign, signedByA, prepareIssuance,
+    town, chain, config, approve, approverEnv, authority, broker, brokered, askedOfBroker, brokerPins, brokerPorts, brokerBound, keyService, issuingSign, signedByA, prepareIssuance,
     approverCustody, authorityCustody, stationCustody, stationIssue, resolve, publicFetch, facet, publicKeyJwk, evidenceKey,
     accreditedFor, credentialCheck, expected, body, submit, pass: (ms: number) => { time += ms; vi.setSystemTime(time); }, sec,
     close: () => { sqlite.close(); vi.unstubAllGlobals(); } };
@@ -889,5 +899,134 @@ describe.runIf(sqliteAvailable)('the estate’s issuance through its signer Work
       { extra: 1 },
     ]) expect(() => parse(bad), JSON.stringify(bad).slice(0, 100)).toThrow('estate_signer_not_configured');
     expect(() => estateSignerConfig(undefined)).toThrow('estate_signer_not_configured');
+  });
+});
+
+// ONE VIEW OF THE CHAIN PER JUDGEMENT (Ring 0 spec 466 L5). The approver, the authority and the station read the
+// stand-in town chain through their real readers here. What a judgement checks, what refuses it, and what it must
+// not spend or sign when it refuses are the same as before; only how the reads travel changed.
+describe.runIf(sqliteAvailable)('one verified head per judgement', () => {
+  const opened = async (w: Awaited<ReturnType<typeof world>>, type: 'member' | 'email' = 'member') => {
+    await w.host.publication.tick();
+    const row = ESTATE_CREDENTIAL_TYPES[type];
+    const receipt = w.confirm('alice', 'eip155:41:' + member);
+    const operation = hash(type === 'member' ? 'd' : '9');
+    await w.host.service.open({ member, operation, observedAt: w.sec(), expiresAt: w.sec() + 300, ...(type === 'member' ? { custody } : { type, receipt }) });
+    const order = { kind: 'estate-membership', subject: owner, member, keyId: facets[0], akcsKeyId: settings.akcsKeyId, credentialType: row.typeId, operation } as EstateBadgeOrder;
+    return order;
+  };
+  const spentBy = (store: ReturnType<typeof mapStorage>) => [...store.map.keys()].map((k) => k.split(':')[0]).sort();
+
+  it.each(['member', 'email'] as const)('%s: issues with one head per judgement, every read pinned to it, and one exit comparison after the last read', async (type) => {
+    const w = await world({ town: true });
+    w.town.state.advance = true;
+    const order = await opened(w, type);
+    await expect(w.prepareIssuance(order)).resolves.toMatchObject({ signature: expect.stringMatching(/^[\w-]{86}$/) });
+    const reads = (worker: TownWorker) => w.town.requests.filter((r) => r.worker === worker);
+    // Two judgements at the authority and two approvals: each took its own head, and no two are the same block.
+    for (const worker of ['authority', 'approver'] as const) {
+      const heads = w.town.heads.filter((h) => h.worker === worker).map((h) => h.height);
+      expect(heads).toHaveLength(2);
+      expect(new Set(heads).size).toBe(2);
+      const named = reads(worker).flatMap((r) => r.blocks);
+      expect(new Set(named)).toEqual(new Set(heads.map(w.town.hashAt)));
+      // The chain id and the reader's own block, the reads, and the exit comparison. In that order, twice.
+      const trips = reads(worker).map((r) => r.asked);
+      expect(trips.filter((t) => t.includes('chainId'))).toHaveLength(2);
+      expect(trips.filter((t) => t.join() === 'block')).toHaveLength(4);
+      expect(trips.at(-1)).toEqual(['block']);
+    }
+    const custodyRead = type === 'member' ? ['isCustodian'] : [];
+    expect(reads('authority').map((r) => r.asked).filter((t) => !['chainId', 'block'].includes(t.join())))
+      .toEqual([0, 1].map(() => ['code', 'code', ...custodyRead, 'isRevoked', 'isRevoked', 'custodyEpoch', 'isValidSig', 'isValidSig']));
+    // Trips to its own reader: the authority 8, the approver 8 (10 with the custody read, which waits for the record).
+    expect(reads('authority')).toHaveLength(8);
+    expect(reads('approver')).toHaveLength(type === 'member' ? 10 : 8);
+    expect(reads('signer')).toHaveLength(type === 'member' ? 4 : 0);
+    expect(w.signedByA).toHaveBeenCalledTimes(1);
+    w.close();
+  });
+
+  it('a head that stops being canonical refuses, at either Worker, before anything is spent or signed there', async () => {
+    for (const worker of ['approver', 'authority'] as const) {
+      const w = await world({ town: true });
+      const order = await opened(w);
+      // The block is replaced after this Worker's reads were answered: only the exit comparison can see it.
+      w.town.state.onRequest = (who, asked) => { if (who === worker && asked.includes(worker === 'authority' ? 'isValidSig' : 'getAttestation')) w.town.state.orphaned.add(w.town.state.height); };
+      await expect(w.prepareIssuance(order)).rejects.toThrow('credential_evidence_unavailable');
+      expect(w.brokered).not.toHaveBeenCalled();
+      expect(w.stationIssue).not.toHaveBeenCalled();
+      expect(w.authorityStore.map.size).toBe(0);
+      expect(w.signedByA).toHaveBeenCalledTimes(worker === 'approver' ? 0 : 1);
+      if (worker === 'approver') expect(w.approverStore.map.size).toBe(0);
+      w.close();
+    }
+  });
+
+  it('every refusal is still a refusal, and spends and signs nothing the checks before it did not already', async () => {
+    type W = Awaited<ReturnType<typeof world>>;
+    // [what is wrong, who signs a child (key A), what the authority's ledger holds]
+    const cases: [string, 'member' | 'email', (w: W) => void, number, string[]][] = [
+      ['custody is gone', 'member', (w) => { w.town.state.custodian = false; }, 0, []],
+      ['the issuer facet is revoked', 'member', (w) => { w.town.state.facetRevoked = true; }, 0, []],
+      ['the issuer is not accredited', 'member', (w) => { w.resolve.mockResolvedValue({ decision: 'unknown', root: { digest: accreditation.rootDigest } }); }, 0, []],
+      ['the accreditation service fails', 'member', (w) => { w.resolve.mockRejectedValue(Error('away')); }, 0, []],
+      ['every reader is on another chain', 'member', (w) => { w.town.state.chainId = 42; }, 0, []],
+      ['the standing wire is revoked', 'member', (w) => { w.chain.revoked.add(w.chain.built.standingHash); }, 1, []],
+      ['the standing wire is not approved', 'member', (w) => { w.chain.approved.clear(); }, 1, []],
+      // The receipt is spent by the evidence check, which comes before the delegation checks, as it always has.
+      ['the standing wire is revoked, for a mailbox', 'email', (w) => { w.chain.revoked.add(w.chain.built.standingHash); }, 1, ['receipt']],
+    ];
+    for (const [name, type, change, children, ledger] of cases) {
+      const w = await world({ town: true });
+      const order = await opened(w, type);
+      change(w);
+      await expect(w.prepareIssuance(order), name).rejects.toThrow('credential_evidence_unavailable');
+      expect(w.signedByA, name).toHaveBeenCalledTimes(children);
+      expect(spentBy(w.authorityStore), name).toEqual(ledger);
+      expect(w.brokered, name).not.toHaveBeenCalled();
+      expect(w.stationIssue, name).not.toHaveBeenCalled();
+      w.close();
+    }
+  });
+
+  it('the judgement after the signature reads a new head, and sees what changed while the key was signing', async () => {
+    for (const change of ['custody', 'revocation', 'orphan'] as const) {
+      const w = await world({ town: true });
+      w.town.state.advance = true;
+      const order = await opened(w);
+      const signs = w.stationIssue.getMockImplementation()!;
+      w.stationIssue.mockImplementation(async (ask) => {
+        const signature = await signs(ask);
+        if (change === 'custody') w.town.state.custodian = false;
+        if (change === 'revocation') w.chain.revoked.add(w.chain.built.standingHash);
+        if (change === 'orphan') w.town.state.onRequest = (who, asked) => { if (who === 'authority' && asked.includes('isValidSig')) w.town.state.orphaned.add(w.town.heads.filter((h) => h.worker === 'authority').at(-1)!.height); };
+        return signature;
+      });
+      await expect(w.prepareIssuance(order), change).rejects.toThrow('credential_evidence_unavailable');
+      expect(w.stationIssue).toHaveBeenCalledTimes(1);
+      const heads = w.town.heads.filter((h) => h.worker === 'authority');
+      expect(heads).toHaveLength(2);
+      expect(heads[1]!.height).toBeGreaterThan(heads[0]!.height);
+      w.close();
+    }
+  });
+
+  it('writes one line of stage times per request at the authority and the approver: names and numbers only', async () => {
+    const logged = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const w = await world({ town: true });
+    const order = await opened(w);
+    await w.prepareIssuance(order);
+    const lines = logged.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('estate_issue_stages')).map((l) => JSON.parse(l) as { worker: string; ok: boolean; ms: number; stages: Record<string, number> });
+    logged.mockRestore();
+    expect(lines.map((l) => [l.worker, l.ok])).toEqual([['approver', true], ['approver', true], ['authority', true]]);
+    expect(Object.keys(lines[2]!.stages).sort()).toEqual(['first_delegation', 'first_evidence', 'first_exit', 'first_grant', 'second_delegation', 'second_evidence', 'second_exit', 'second_grant', 'signature', 'spend']);
+    expect(Object.keys(lines[0]!.stages).sort()).toEqual(['accreditation', 'badge', 'connection', 'exit', 'facet', 'head', 'mandate']);
+    for (const l of lines) {
+      expect(Object.keys(l).sort()).toEqual(['kind', 'ms', 'ok', 'stages', 'worker']);
+      expect([l.ms, ...Object.values(l.stages)].every((n) => typeof n === 'number')).toBe(true);
+      expect(JSON.stringify(l)).not.toMatch(/0x|eip155|urn:/);
+    }
+    w.close();
   });
 });

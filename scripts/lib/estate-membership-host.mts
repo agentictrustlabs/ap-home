@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import type { VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import type { Address } from 'viem';
 import { credentialCustodies, type ActorCredential } from '../../apps/agent-runtime/src/stands-for.ts';
-import { createEstateBadgeApprover, type EstateApproverPorts } from '../../apps/agent-runtime/src/evidence/estate-approver.ts';
+import { createEstateBadgeApprover, type EstateApproverJudgement, type EstateApproverPorts } from '../../apps/agent-runtime/src/evidence/estate-approver.ts';
 import type { EstateBadgeOrder } from '../../apps/agent-runtime/src/evidence/client.ts';
 import { estateApproverReads } from '../../apps/agent-runtime/src/evidence/estate-approver-reads.ts';
 import type { EstateEvidencePorts, MembershipCustody } from '../../apps/agent-runtime/src/estate-credential-types.ts';
@@ -62,16 +62,16 @@ type ApproverReads = {
 /** The one implementation is the runtime's `estateApproverReads` (the approver Worker uses it over the vault host's
  *  RPC); here it runs over the host in process, with custody read through `reads.custody`. */
 export function membershipApproverReads(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept' | 'approvedBadge'>, reads: ApproverReads):
-  Pick<EstateApproverPorts, 'readConnection' | 'readApprovedBadge'> {
+  Pick<EstateApproverJudgement, 'readConnection' | 'readApprovedBadge'> {
   return estateApproverReads(host, {
     custodies: (member, custody: MembershipCustody) => credentialCustodies(reads.custody, member as Address, custody as ActorCredential),
     facet: reads.facet, ...(reads.mailbox ? { mailbox: reads.mailbox } : {}), ...(reads.now ? { now: reads.now } : {}),
   });
 }
 export function estateMembershipApprover(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept' | 'approvedBadge'>,
-  ports: Omit<EstateApproverPorts, 'readConnection' | 'readApprovedBadge'> & ApproverReads) {
+  ports: Omit<EstateApproverPorts, 'judgement'> & ApproverReads) {
   const { custody, facet, mailbox, ...rest } = ports;
-  return createEstateBadgeApprover({ ...rest, ...membershipApproverReads(host, { custody, facet, ...(mailbox ? { mailbox } : {}), now: rest.now }) });
+  return createEstateBadgeApprover({ ...rest, judgement: () => membershipApproverReads(host, { custody, facet, ...(mailbox ? { mailbox } : {}), now: rest.now }) });
 }
 
 /**

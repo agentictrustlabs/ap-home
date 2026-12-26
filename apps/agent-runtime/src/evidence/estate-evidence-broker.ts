@@ -44,6 +44,7 @@ import { parseMailboxReceiptKey } from '@ap-home/shared/mailbox-receipt';
 import { estateCredentialTypeById, type EstateEvidencePorts, type MailboxReceiptLedger } from '../estate-credential-types.js';
 import { createMailboxReceiptVerifier } from '../estate-mailbox-receipt.js';
 import { standingPins, wire } from './authority.js';
+import { untimed, type StageClock } from './stage-clock.js';
 import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
 import { prepareApprovedIssue, type IssueClaims } from './prepare.js';
 import { estateTenant, managedAuthority, origin, point, requireBroker as check, signingAuthority, time, word, type Authority, type Workload } from './email-workload.js';
@@ -131,7 +132,7 @@ export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: Es
       tokenProvider: async () => (await workload!('vc')).token, fetch: ports.fetch ?? fetch }, { keyId, signingPurpose: 'ES256_ISSUE_SHA256' });
     return signer.sign(message, { audience: venue, evidenceToken });
   });
-  return async function issue(input: unknown, lease: number): Promise<{ signature: string }> {
+  return async function issue(input: unknown, lease: number, stages: StageClock = untimed): Promise<{ signature: string }> {
     const at = ports.now(), now = Math.floor(at / 1000);
     check(lease > at);
     const cmd = request.parse(input);
@@ -145,13 +146,13 @@ export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: Es
     const badge = checkEstateBadge(order, chainId, type.badge, cmd.approval, now);
     // The row's evidence, by this host itself: its own chain read of custody, or its own verification of the
     // mailbox receipt, spent in its own ledger. A row this host cannot check is not signed.
-    await checkEstateBadgeEvidence(order, chainId, type.badge, cmd.approval, {
+    await stages.time('evidence', () => checkEstateBadgeEvidence(order, chainId, type.badge, cmd.approval, {
       ...(ports.custodies ? { custodies: ports.custodies } : {}),
       ...(pins.mailbox && mailboxKey ? { mailbox: {
         origin: type.badge.homeOrigin, audience: pins.mailbox.audience, receipts,
         verifyMailboxReceipt: createMailboxReceiptVerifier({ key: mailboxKey, estate: type.badge.estate, origin: type.badge.homeOrigin, audience: pins.mailbox.audience }),
       } } : {}),
-    }, now);
+    }, now));
     // The two wires, against the pins. The standing wire is the installed one, to the installed approver.
     const standing = cmd.standing as Delegation, mandate = cmd.mandate as Delegation;
     const standingHash = digestOf(standing), mandateRef = digestOf(mandate);
@@ -179,10 +180,10 @@ export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: Es
     const until = Math.min(lease, cmd.until * 1000, badge.expiresAt * 1000, requirement.validUntil * 1000);
     // One child, one operation, one signature.
     check(until > at && ports.consume('estate-child:' + mandateRef, 'estate-issue:' + order.operation));
-    const minted = await authority.mint(pins.subject, until, { ...claims } as Record<string, string>);
+    const minted = await stages.time('release', () => authority.mint(pins.subject, until, { ...claims } as Record<string, string>));
     check(minted.expiresAt <= until && ports.now() < minted.expiresAt);
     const message = bytes(prepared.input);
-    const signature = await issuing({ tenantId, keyId: type.akcsKeyId, bytes: message, evidenceToken: minted.token, audience: pins.keyId, workload: ports.workload });
+    const signature = await stages.time('key_service', () => issuing({ tenantId, keyId: type.akcsKeyId, bytes: message, evidenceToken: minted.token, audience: pins.keyId, workload: ports.workload }));
     // The answer is the pinned facet key's signature over exactly this input, or it is not returned.
     const key = await crypto.subtle.importKey('jwk', type.badge.publicKeyJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
     check(signature.length === 64 && await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, Uint8Array.from(signature), message));

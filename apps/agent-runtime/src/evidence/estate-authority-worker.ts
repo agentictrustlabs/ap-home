@@ -22,9 +22,10 @@
 // key-service caller of any kind and no key that signs a delegation: alone it can decide and cannot sign.
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import type { Address } from 'viem';
-import type { MethodAuthorizationChecks } from '@agenticprimitives/delegation';
+import { hashDelegation, type Delegation, type MethodAuthorizationChecks } from '@agenticprimitives/delegation';
+import { custodyEpochAbi, isRevokedAbi, universalSignatureValidatorAbi } from '@agenticprimitives/chain-state-viem';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../estate-mailbox-receipt.js';
-import type { EstateEvidencePorts } from '../estate-credential-types.js';
+import type { EstateEvidencePorts, MembershipCustody } from '../estate-credential-types.js';
 import { privateCredentialJson } from '../private-credential-service.js';
 import { authorityConfig, createEvidenceAuthority, type EstateEvidenceRequest, type ReleasePorts } from './authority.js';
 import { liveChecksOver } from './chain.js';
@@ -32,7 +33,8 @@ import { ESTATE_AUTHORITY_ORIGIN } from './client.js';
 import { callBroker, type Bridge } from './email-transport.js';
 import { issuerGrant } from './grants.js';
 import { ledgerPorts, objectLedger, type LedgerObject, type LedgerStorage } from './object-ledger.js';
-import { custodyAtVerifiedHead, operatorChain, verifiedBlockClient, type OperatorChainEnv } from './operator-chain.js';
+import { chainJudgement, custodyCall, operatorBatch, operatorChain, type OperatorChainEnv } from './operator-chain.js';
+import { stageClock } from './stage-clock.js';
 
 interface ObjectNamespace<T> { idFromName(name: string): unknown; get(id: unknown): T }
 
@@ -70,21 +72,46 @@ export function estateAuthorityPorts(env: EstateAuthorityEnv, over: EstateAuthor
   const validator = env.UNIVERSAL_SIGNATURE_VALIDATOR as Address;
   if (!over.checks && !/^0x[0-9a-fA-F]{40}$/.test(validator ?? '')) throw Error('authority_not_configured');
   const ledger = ledgerPorts(env.AUTHORITY_LEDGER.get(env.AUTHORITY_LEDGER.idFromName('authority')));
-  const chain = () => operatorChain(env, config.chainId);
+  const chain = () => ({ port: operatorChain(env, config.chainId), batch: operatorBatch(env) });
   const mailbox = mailboxEvidencePorts(env, ledger.receipts);
   const absent = async (): Promise<never> => { throw Error('evidence_denied'); };
   return {
     config: () => config,
     now: over.now ?? (() => Math.floor(Date.now() / 1000)),
     uses: ledger.uses, consume: ledger.consume,
-    // One verified head per judgement; every read of that judgement is pinned to it.
-    checks: over.checks ?? (async (role) => {
-      if (role !== 'issuer') throw Error('evidence_denied');
-      return liveChecksOver(config, validator, 'issuer', await verifiedBlockClient(chain()));
-    }),
+    // Estate orders only, and an estate judgement reads through `estateJudgement`.
+    checks: absent,
+    estateJudgement: () => {
+      // One verified head per judgement; every read of that judgement is pinned to it.
+      const head = chainJudgement(chain);
+      if (!over.checks || !over.custodies) head.begin();
+      // Built when the head arrives, so its age is judged against the moment it was taken.
+      const live = over.checks ? undefined : head.client().then((client) => liveChecksOver(config, validator, 'issuer', client));
+      live?.catch(() => undefined);
+      return {
+        checks: over.checks ?? (() => live!),
+        custodies: over.custodies ?? head.custodies,
+        ahead({ order, approval, mandate, standing }) {
+          const { delegationManager } = config.enforcers;
+          const [child, parent] = [mandate, standing].map((w) => hashDelegation(w as Delegation, config.chainId, delegationManager)) as [`0x${string}`, `0x${string}`];
+          const custody = (approval as { connection?: { credential?: MembershipCustody } } | null)?.connection?.credential;
+          head.ahead({
+            codes: [mandate.delegator, standing.delegator],
+            calls: [
+              ...(custody ? [custodyCall(order.member, custody)] : []),
+              ...[child, parent].map((digest) => ({ address: delegationManager, abi: isRevokedAbi, functionName: 'isRevoked', args: [digest] })),
+              { address: standing.delegator, abi: custodyEpochAbi, functionName: 'custodyEpoch', args: [] },
+              { address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [mandate.delegator, child, mandate.signature] },
+              { address: validator, abi: universalSignatureValidatorAbi, functionName: 'isValidSig', args: [standing.delegator, parent, standing.signature] },
+            ],
+          });
+        },
+        settled: head.settled,
+      };
+    },
     grant: (id, intent) => issuerGrant(APPROVER_ORIGIN, approverToken, id, intent,
       (url, init) => env.ESTATE_APPROVER.fetch(new Request(url, init))),
-    estateEvidence: { custodies: over.custodies ?? custodyAtVerifiedHead(chain), ...(mailbox ? { mailbox } : {}) },
+    estateEvidence: { ...(mailbox ? { mailbox } : {}) },
     estateSignature: over.estateSignature ?? (async (request) => {
       const out = await callBroker(env, 'issue', request);
       if (typeof out.signature !== 'string' || Object.keys(out).length !== 1) throw Error('evidence_denied');
@@ -97,6 +124,8 @@ export function estateAuthorityPorts(env: EstateAuthorityEnv, over: EstateAuthor
 
 /** One request: the same contract as the Node authority's one endpoint, for estate orders only. */
 export async function estateAuthorityRequest(request: Request, ports: () => ReleasePorts): Promise<Response> {
+  const stages = stageClock('authority');
+  let ok = false;
   try {
     const token = /^Bearer ([\w-]{43,256})$/.exec(request.headers.get('authorization') ?? '')?.[1];
     if (!token || request.method !== 'POST' || request.url !== AUTHORITY_ORIGIN + '/v1/credential-evidence' ||
@@ -104,7 +133,9 @@ export async function estateAuthorityRequest(request: Request, ports: () => Rele
     const body = await privateCredentialJson(request, 96 * 1024) as { request?: { kind?: unknown } } | null;
     // Every other kind of order belongs to the authority that holds the evidence key.
     if (body?.request?.kind !== 'estate-membership') return denied();
-    return Response.json(await createEvidenceAuthority(ports())(token, body), { headers });
+    const answer = await createEvidenceAuthority({ ...ports(), stages })(token, body);
+    ok = true;
+    return Response.json(answer, { headers });
   } catch (e) {
     // No request, proof, credential, issuer or upstream error text in a log or an answer. The log gets the refusal's
     // own fixed word when it has one (`issuer_grant_denied`, `authority_offline`, `evidence_denied`, ...), and for a
@@ -114,6 +145,8 @@ export async function estateAuthorityRequest(request: Request, ports: () => Rele
       ...(Array.isArray((e as { issues?: unknown })?.issues) ? { shape: ((e as { issues: Array<{ path?: unknown[]; code?: unknown }> }).issues)
         .slice(0, 8).map((i) => (Array.isArray(i.path) ? i.path.filter((k) => typeof k === 'string' || typeof k === 'number').join('.') : '') + ':' + String(i.code).slice(0, 32)) } : {}) }));
     return denied();
+  } finally {
+    stages.end(ok);
   }
 }
 

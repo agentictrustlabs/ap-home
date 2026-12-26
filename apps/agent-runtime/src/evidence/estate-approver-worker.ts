@@ -21,8 +21,8 @@ import { recoverAddress, toBytes, toHex, type Address, type Hex } from 'viem';
 import { intentDigest } from '@agenticprimitives/delegation';
 import { RemoteAgenticKmsSigner } from '@agenticprimitives/key-custody';
 import type { VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
-import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
-import { facetLiveness, parseEstateIssuer } from '@ap-home/shared/estate-issuer';
+import { parseEstateIssuer } from '@ap-home/shared/estate-issuer';
+import { issuerKeyReading } from '@ap-home/shared/issuer-key-reading';
 import { agenticKmsConfig } from '../akcs.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../estate-mailbox-receipt.js';
 import type { EstateEvidencePorts } from '../estate-credential-types.js';
@@ -32,7 +32,7 @@ import { createEstateBadgeApprover, type EstateApproverPorts } from './estate-ap
 import { estateApproverReads, type ApproverHost } from './estate-approver-reads.js';
 import { deriveIssuanceChild, parseIssuanceStanding, standingPinsOf } from './issuance-standing.js';
 import { ledgerPorts, objectLedger, type LedgerObject, type LedgerStorage } from './object-ledger.js';
-import { custodyAtVerifiedHead, operatorChain, verifiedBlockClient, type OperatorChainEnv } from './operator-chain.js';
+import { chainJudgement, operatorBatch, operatorChain, type ChainJudgement, type OperatorChainEnv } from './operator-chain.js';
 
 /** The town's accreditation service (ap-town `town-accreditation`): Core `resolveAccreditation` over its own readers. */
 export interface AccreditationService {
@@ -121,18 +121,15 @@ export function estateApproverPorts(env: EstateApproverEnv, over: EstateApprover
   if (standing.chainId !== config.chainId || standing.delegationManager.toLowerCase() !== config.enforcers.delegationManager)
     throw Error('approver_not_configured');
   const state = env.APPROVER_STATE.get(env.APPROVER_STATE.idFromName('approver'));
-  const chain = () => operatorChain(env, config.chainId);
-  const custodies = over.custodies ?? custodyAtVerifiedHead(chain);
+  const chain = () => ({ port: operatorChain(env, config.chainId), batch: operatorBatch(env) });
   // The issuer's vc+jwt facet as it is live on chain now: its anchor and the issuer agent's signature over it, read
-  // by this Worker at a verified head.
-  const facet = over.facet ?? (async (order: EstateBadgeOrder) => {
+  // by this Worker at the approval's verified head, for the key the order names, in one batch.
+  const facetAt = (head: ChainJudgement) => over.facet ?? (async (order: EstateBadgeOrder) => {
     const issuer = parseEstateIssuer(env.ISSUER);
     if (!issuer || issuer.agent.toLowerCase() !== order.subject || issuer.chainId !== config.chainId) return null;
-    const client = await verifiedBlockClient(chain());
-    const live = (await facetLiveness(issuer, { client: client as never, nowMs: now() * 1000,
-      signatures: classifiedSignatureVerifier(client as never, { usv: env.UNIVERSAL_SIGNATURE_VALIDATOR }) }))
-      .find((f) => f.keyId === order.keyId);
-    return live?.live && await client.stillCanonical() ? live.facet as unknown as VcJwtIssuerFacet : null;
+    const { block, batch } = await head.reader();
+    const { liveness } = await issuerKeyReading(issuer, order.keyId, { head: { head: async () => block }, batch, nowMs: now() * 1000, usv: env.UNIVERSAL_SIGNATURE_VALIDATOR });
+    return liveness?.live ? liveness.facet as unknown as VcJwtIssuerFacet : null;
   });
   const mailbox = mailboxEvidencePorts(env, ledgerPorts(state).receipts);
   const host: ApproverHost = {
@@ -148,7 +145,23 @@ export function estateApproverPorts(env: EstateApproverEnv, over: EstateApprover
   };
   return {
     caller, origin: APPROVER_ORIGIN, now, config: () => config,
-    ...estateApproverReads(host, { custodies, facet, now, ...(mailbox ? { mailbox } : {}) }),
+    // ONE APPROVAL: one verified head for the custody read and the facet's liveness, taken while the vault host answers.
+    judgement(stages) {
+      const head = chainJudgement(chain);
+      if (!over.custodies || !over.facet) void stages.time('head', () => head.reader()).catch(() => undefined);
+      const facet = facetAt(head);
+      let connectionRead!: () => void, facetRead!: () => void;
+      const chainRead = Promise.all([new Promise<void>((done) => { connectionRead = done; }), new Promise<void>((done) => { facetRead = done; })]);
+      // The exit comparison starts when both have made their last chain read, beside the badge the host then builds.
+      const settled = chainRead.then(() => stages.time('exit', () => head.settled()));
+      const reads = estateApproverReads(host, { custodies: over.custodies ?? head.custodies, now, ...(mailbox ? { mailbox } : {}),
+        facet: (order) => stages.time('facet', () => facet(order)).finally(facetRead) });
+      return {
+        readConnection: (order) => reads.readConnection(order).finally(connectionRead),
+        readApprovedBadge: (order) => reads.readApprovedBadge(order),
+        settled: () => settled,
+      };
+    },
     // The service's question takes the issuer as CAIP-10 and names the pinned link and root; only `accredited`
     // under exactly that root is yes. Null, a throw and any other decision are no.
     async accredited({ issuer, typeId, definitionDigest, now: at }) {
