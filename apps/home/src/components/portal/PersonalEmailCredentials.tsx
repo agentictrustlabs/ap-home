@@ -7,7 +7,7 @@ import { readVerifiedEmails } from '../../home/credentials';
 import { loadImpactProfile } from '../../profile-store';
 import { ConfirmSession } from './ConfirmSession';
 import { FederatedCredentials, type FederationParts } from './FederatedCredentials';
-import { useEstateCredentials } from '../../home/estate-credentials-client';
+import { useEstateCredentials } from '../../home/use-estate-credentials';
 import { CommonsNameCard, usePersonNameRoute } from './naming/CommonsNameCard';
 import { resolveVia } from '../../home/onboarding';
 import { NEW_PERSON_TLD } from '../../lib/domain';

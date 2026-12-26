@@ -261,7 +261,7 @@ test('being issued is said as it is, checked again by itself, and never from a h
   await expect(member).toHaveAttribute('data-state', 'pending');
   await expect(page.getByTestId('credential-estate-member-state')).toHaveText('Being issued…');
   await expect(page.getByTestId('credential-email-verified-state')).toHaveText('Being issued…');
-  await expect(member).toContainText('Hope Estate is issuing this now. It appears here once Hope Estate has published its record of it. This page checks again by itself.');
+  await expect(member).toContainText('Hope Estate is checking and signing this now. This page checks again by itself.');
   await expect(member).toHaveAttribute('aria-busy', 'true');
   // Not held, so nothing a held credential shows: no expiry, no download, no claim about the check.
   await expect(page.getByTestId('credential-estate-member-expires')).toHaveCount(0);
