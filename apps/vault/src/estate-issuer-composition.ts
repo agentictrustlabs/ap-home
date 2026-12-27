@@ -165,6 +165,8 @@ export interface EstateIssuerPorts {
   mailbox?: { audience: string; verifyMailboxReceipt: VerifyMailboxReceipt };
 }
 
+/** How long one reading of the chain answers for the clock or the operator, if nothing was sent since. */
+const ACT_READING_MS = 4_000;
 /** What the list publisher is given: the projection of the issuer's histories into slots, and the release check. */
 export interface ListPublicationPorts {
   /** The journal's final head: one finality reading, no replay of the inventory. Null while there is none. */
@@ -211,10 +213,25 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // ONE READING PER REQUEST (spec 466 L5). An issuance request asks for the final state of the chain three or four
   // times within a few seconds (reserve; enqueue; covers). Inside one request the first complete reading answers the
   // others, while it is inside its own freshness limit: the limit every use of a reading already checks. A refused
-  // reading is never kept. The clock and the operator make every reading themselves, as before.
+  // reading is never kept.
+  //
+  // THE CLOCK AND THE OPERATOR (L54) share one for `ACT_READING_MS`, and only between two sends. The commitment is the
+  // issuer account's own property and `submit` is what writes it, so what is on chain changes in an act exactly when the
+  // act sends. Whatever was read before a send is dropped when it returns.
   let reading: ReturnType<typeof readTown> | null = null;
+  let acted: { at: number; reading: ReturnType<typeof readTown> } | null = null;
+  const readForAct = async () => {
+    if (acted && now() - acted.at < ACT_READING_MS) {
+      const kept = await acted.reading.catch(() => null);
+      if (kept && now() < kept.freshUntilMs) { span('town_readings_reused', 1); return kept; }
+    }
+    const mine = { at: now(), reading: readTown() };
+    acted = mine;
+    try { return await mine.reading; } catch (e) { if (acted === mine) acted = null; throw e; }
+  };
   const readFinal = async () => {
-    if (!ports.request || acting !== null) return readTown();
+    if (acting !== null) return readForAct();
+    if (!ports.request) return readTown();
     const kept = await reading?.catch(() => null);
     if (kept && now() < kept.freshUntilMs) { span('town_readings_reused', 1); return kept; }
     const next = readTown();
@@ -349,10 +366,11 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // ── the three operator ports of the harness ────────────────────────────────────────────────────────────────────
   const custody = custodyReader({ readContract: (input) => town.readAtHead(input) });
   const send = ports.send;
-  const submit = send
+  const sending = send
     ? statusSubmission({ profile, vault, now, reader: town, send,
         nonce: entryPointNonce({ readContract: (input) => town.readAtHead<bigint>(input) }, pins.entryPoint, owner) })
     : async () => { say('sender_not_bound'); return 'pending' as const; };
+  const submit: typeof sending = async (publication) => { try { return await sending(publication); } finally { acted = null; } };
   // ── the public status set ───────────────────────────────────────────────────────────────────────────────
   // The projection of the issuer's private histories into list slots, and the check made at each release. Both
   // answer the clock only: an issuance or an operator call cannot enumerate the histories or have a list signed.
