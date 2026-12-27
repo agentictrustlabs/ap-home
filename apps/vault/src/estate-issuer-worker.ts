@@ -16,7 +16,7 @@
 // The classes are made by a factory because the per-record gate lives in index.ts, which exports them.
 import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import { issueStatusRevision, verifyStatusRevision, type CredentialStatusCommand, type Hex32, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
+import { issueStatusRevision, verifyStatusRevision, type CredentialStatusCommand, type Hex32 } from '@agenticprimitives/verifiable-credentials';
 import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
 import { facetLiveness, parseEstateIssuer } from '@ap-home/shared/estate-issuer';
 import { createPublicClient, http } from 'viem';
@@ -422,14 +422,13 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
           try { const reply = await issuer.endpoint(request); status = reply.status; return reply; }
           finally { console.log(JSON.stringify({ kind: 'issuer_request', step, status, ms: Date.now() - started, spans: report })); }
         }
-        // The approver's two reads, for `kept` and `approvedBadge` below when they are handed to the placed handler.
-        const asked = /^\/v1\/estate-approval\/(kept|badge)$/.exec(url.pathname)?.[1];
-        if (asked) {
+        // The approver's read, for `kept` below when it is handed to the placed handler.
+        if (url.pathname === '/v1/estate-approval/kept') {
           if (!await tokenMatches(/^Bearer ([\w-]{43,128})$/.exec(request.headers.get('authorization') ?? '')?.[1], pins.approverSha256)) return refused();
           const text = await request.text();
           if (text.length > 64_000) return refused();
-          const { operation, facet } = JSON.parse(text) as { operation: Hex32; facet: VcJwtIssuerFacet };
-          return json({ answer: (asked === 'kept' ? await issuer.host.kept(operation) : await issuer.host.approvedBadge(operation, facet)) ?? null });
+          const { operation } = JSON.parse(text) as { operation: Hex32 };
+          return json({ answer: await issuer.host.kept(operation) ?? null });
         }
         const act = /^\/v1\/estate-issuer\/(status|enrol|change)$/.exec(url.pathname)?.[1];
         const token = /^Bearer ([\w-]{43,128})$/.exec(request.headers.get('authorization') ?? '')?.[1];
@@ -478,7 +477,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     }
     /** For the independent approver (evidence/estate-approver.ts `readConnection`): the fixed observation and the
      *  evidence it was opened on. Its own token; null once the credential is signed or the evidence has aged out. */
-    async #placed(read: 'kept' | 'badge', body: object, token: string): Promise<unknown> {
+    async #placed(read: 'kept', body: object, token: string): Promise<unknown> {
       const answer = await this.env.ISSUER_PLACED!.fetch(new Request(ISSUER_HOST_ORIGIN + '/v1/estate-approval/' + read, {
         method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
       if (answer.status !== 200) throw Error('membership_issue_refused');
@@ -487,11 +486,6 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     async kept(operation: Hex32, token: string): Promise<Awaited<ReturnType<EstateIssuer['host']['kept']>>> {
       if (this.env.ISSUER_PLACED) return await this.#placed('kept', { operation }, token) as Awaited<ReturnType<EstateIssuer['host']['kept']>>;
       return (await this.#caller(token, (p) => p.approverSha256)).issuer.host.kept(operation);
-    }
-    /** For the approver's `readApprovedBadge`: the badge rebuilt from the issuer vault with the facet it resolved. */
-    async approvedBadge(operation: Hex32, facet: VcJwtIssuerFacet, token: string): Promise<Awaited<ReturnType<EstateIssuer['host']['approvedBadge']>>> {
-      if (this.env.ISSUER_PLACED) return await this.#placed('badge', { operation, facet }, token) as Awaited<ReturnType<EstateIssuer['host']['approvedBadge']>>;
-      return (await this.#caller(token, (p) => p.approverSha256)).issuer.host.approvedBadge(operation, facet);
     }
     /** The operator's status read: the issuer (enrolled, founded, the schedule's record) and the clock. */
     async read(token: string) {
