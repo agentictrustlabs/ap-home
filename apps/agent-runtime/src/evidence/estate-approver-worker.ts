@@ -24,6 +24,7 @@ import type { VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials
 import { parseEstateIssuer } from '@ap-home/shared/estate-issuer';
 import { issuerKeyReading } from '@ap-home/shared/issuer-key-reading';
 import { agenticKmsConfig } from '../akcs.js';
+import { ACCOUNT_EMAIL_URLS, accountEmailGrant, type AccountEmailEnv } from '../account-email/workers.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../estate-mailbox-receipt.js';
 import type { EstateEvidencePorts } from '../estate-credential-types.js';
 import { authorityConfig } from './authority.js';
@@ -45,7 +46,7 @@ export interface MembershipHostRpc {
 }
 interface ObjectNamespace<T> { idFromName(name: string): unknown; get(id: unknown): T }
 
-export interface EstateApproverEnv extends OperatorChainEnv, MailboxReceiptPinEnv {
+export interface EstateApproverEnv extends OperatorChainEnv, MailboxReceiptPinEnv, AccountEmailEnv {
   /** The authority's configuration, as THIS Worker pins it (JSON, `authorityConfig`): chain, enforcers, the estate
    *  facets with their badge and standing pins, and the issuer caller. Data, not a secret. */
   AUTHORITY_CONFIG: string;
@@ -205,6 +206,11 @@ export default class EstateApprover extends WorkerEntrypoint<EstateApproverEnv> 
   /** `POST https://estate-approver.internal/v1/credential-issue-grants` with the authority's approver token. Every
    *  refusal is the handler's one 403. */
   override async fetch(request: Request): Promise<Response> {
+    // Account-only Email Verified (account-email/): another route, another standing approval, the same ledger object.
+    if (request.url === ACCOUNT_EMAIL_URLS.grant && this.env.ACCOUNT_EMAIL) return accountEmailGrant(request, this.env, {
+      state: () => this.env.APPROVER_STATE.get(this.env.APPROVER_STATE.idFromName('approver')),
+      signer: () => approverKeySigner(this.env), accredited: (q) => estateApproverPorts(this.env).accredited(q),
+    });
     try {
       return await createEstateBadgeApprover(estateApproverPorts(this.env))(request);
     } catch {

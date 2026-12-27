@@ -13,13 +13,14 @@
 // Bindings: TOWN_FINALITY (service), RELEASE_SIGNER (the private network service to the operator's release signer,
 //   shared by every estate), SIGNER_STATION (this Worker's Durable Object).
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { ACCOUNT_EMAIL_URLS, accountEmailSign, type SignerWiring } from '../account-email/workers.js';
 import { createEstateSigner, estateSignerConfig, keyServiceSigner, signerLedger, STATUS_READ, type SignerSql } from './estate-signer.js';
 import { custodyAtVerifiedHead, operatorChain, type OperatorChainEnv } from './operator-chain.js';
 import { releaseClient, type ReleaseBinding } from './release-signer.js';
 
 interface ObjectNamespace { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } }
 
-export interface EstateSignerEnv extends OperatorChainEnv {
+export interface EstateSignerEnv extends OperatorChainEnv, SignerWiring {
   SIGNER_CONFIG: string;
   AKCS_ISSUE_TOKEN: string;
   AKCS_STATUS_TOKEN: string;
@@ -53,6 +54,11 @@ const offline = () => Response.json({ error: 'refused' }, { status: 403, headers
 export class EstateSignerStation extends DurableObject<EstateSignerEnv> {
   #signer: ReturnType<typeof estateSignerOf> | undefined;
   override async fetch(request: Request): Promise<Response> {
+    // Account-only Email Verified (account-email/): another route and another standing approval, over this object's one ledger.
+    if (request.url === ACCOUNT_EMAIL_URLS.sign && this.env.ACCOUNT_EMAIL) {
+      const config = estateSignerConfig(this.env.SIGNER_CONFIG);
+      return accountEmailSign(request, this.env, { config: () => config, ledger: () => signerLedger((this.ctx as unknown as { storage: { sql: SignerSql } }).storage.sql, config.publication.pins.estate) });
+    }
     try { this.#signer ??= estateSignerOf(this.env, (this.ctx as unknown as { storage: { sql: SignerSql } }).storage.sql); }
     catch { console.warn(JSON.stringify({ kind: 'estate_signer_refused', error: 'estate_signer_not_configured' })); return offline(); }
     return this.#signer(request);

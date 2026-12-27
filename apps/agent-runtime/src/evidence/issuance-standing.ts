@@ -66,7 +66,10 @@ export interface IssuanceStandingInput {
   /** The type pairs as the operator pinned them on the authority's facets, when they are not the rows' own
    *  (a pinned earlier version of a definition or policy). Default: `estateIssuanceScope(homeOrigin).types`. */
   types?: IssuanceTypePin[];
-  /** The estate's vc+jwt facet key id (`issuer-key:vc-jose:<estate>-connect-1`). */
+  /** The evidence rules the wire covers, when it is not the estate's own (a separate, narrower wire names fewer).
+   *  Default: every row's rule, `estateIssuanceScope(homeOrigin).ruleIds`. */
+  ruleIds?: string[];
+  /** The estate's vc+jwt facet key id (`issuer-key:vc-jose:<estate>-connect-1`), or the key id of another wire. */
   issuerKeyId: string;
   /** The evidence audience: the `aud` the key service's evidence verifier pins, and the authority's `audience`. */
   audience: string;
@@ -108,9 +111,11 @@ export function buildIssuanceStanding(input: IssuanceStandingInput): IssuanceSta
   if (!Number.isSafeInteger(seconds) || seconds < 3600 || seconds > ISSUANCE_STANDING_SECONDS)
     throw Error('issuance_standing_invalid: a standing wire runs for an hour to 30 days');
   const scope = estateIssuanceScope(input.homeOrigin);
+  if (input.ruleIds && (!input.ruleIds.length || new Set(input.ruleIds).size !== input.ruleIds.length || input.ruleIds.some((r) => !scope.ruleIds.includes(r))))
+    throw Error('issuance_standing_invalid: a wire names at least one of the estate\'s own evidence rules, each once');
   const built = buildStandingWire({
     template: ISSUANCE_STANDING_TEMPLATE, delegator: issuer, delegate: approver, capability: ISSUANCE_CAPABILITY,
-    issuance: { types: input.types ?? scope.types, issuerKeyIds: [issuerKeyId], audiences: [audience], ruleIds: scope.ruleIds },
+    issuance: { types: input.types ?? scope.types, issuerKeyIds: [issuerKeyId], audiences: [audience], ruleIds: input.ruleIds ?? scope.ruleIds },
     validForSeconds: seconds, enforcers, chainId, delegationManager, ...(input.salt !== undefined ? { salt: input.salt } : {}),
   });
   if (!isStandingWire(built.delegation, enforcers.digestBinding) || built.standing.requirement.type !== ISSUANCE_RAR_TYPE)

@@ -130,6 +130,8 @@ export interface Env {
    *  the Home asks for it with the sign-in code's receipt. Off unless it says `true`; it also needs MAILBOX_CHALLENGE
    *  and the four pins above. Data. */
   ESTATE_EMAIL_CREDENTIAL?: string;
+  /** `true` offers account-only Email Verified (server/connect/estate-account-email.ts). Off by default. */
+  ESTATE_ACCOUNT_EMAIL?: string;
   /** The domain rule: a label whose .com/.org exists needs a verified email there. On unless this is 'off'. Data. */
   NAMING_DOMAIN_RULE?: string;
   /** Spec 460 §0b′ — the estate's PAYMENT GATE key: signs one `EstateCredits.Payment` at the moment a person pays.

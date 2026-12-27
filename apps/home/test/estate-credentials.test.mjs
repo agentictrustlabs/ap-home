@@ -60,14 +60,14 @@ const MEMBER = valid('2027-12-25T10:00:00.000Z'), EMAIL = valid('2027-01-24T10:0
 const journey = { email: 'none', connection: 'none', connected: false, name: 'none', member: 'none', protectedNaming: false };
 
 /** A page whose every request is answered here. `estate(token, body, n)` answers the one request; `federation(token, body)` the ceremony. */
-async function open(t, { estate, federation, email = () => ({ status: 400, json: { error: 'unexpected' } }) }) {
+async function open(t, { estate, federation, account = () => ({ json: { enabled: false } }), email = () => ({ status: 400, json: { error: 'unexpected' } }) }) {
   const script = await bundle();
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ serviceWorkers: 'block' });
   page.setDefaultTimeout(4000);
   const csrf = Buffer.from(JSON.stringify({ origin, ts: Math.floor(Date.now() / 1000) })).toString('base64url') + '.fixture';
-  const seen = { failures: [], estate: [], federation: [], email: [] };
+  const seen = { failures: [], estate: [], federation: [], email: [], account: [] };
   page.on('pageerror', error => seen.failures.push(error.message));
   await page.route('**/*', route => {
     const r = route.request(), path = r.url().slice(origin.length);
@@ -80,6 +80,11 @@ async function open(t, { estate, federation, email = () => ({ status: 400, json:
       seen.estate.push([token, body]);
       // An answer may be a promise: a test holds the estate's answer back to see what else the page has begun.
       return Promise.resolve(estate(token, body, seen.estate.filter(([name]) => name === token).length)).then(answer => route.fulfill(answer));
+    }
+    if (r.method() === 'POST' && path === '/connect/estate-account-email' && r.headers()['x-csrf-token'] === csrf) {
+      const body = r.postDataJSON();
+      seen.account.push(body.action);
+      return route.fulfill(account(body, seen.account.length));
     }
     if (r.method() === 'POST' && path === '/a2a/session/federated-credentials' && r.headers()['x-csrf-token'] === csrf) {
       const body = r.postDataJSON();
@@ -336,5 +341,39 @@ test('an estate that issues its own Email Verified shows no federation prompt af
   await expect(page.getByRole('region', { name: 'Federation credentials' })).toHaveCount(0);
   assert.deepEqual(seen.estate, [['prompt', { action: 'status' }]]);
   assert.deepEqual(seen.federation, []);
+  assert.deepEqual(seen.failures, []);
+});
+
+test('account-only Email Verified is its own item, needs its own code, and leaves the three cards as they are', async t => {
+  let issued = false;
+  const { page, seen, show } = await open(t, {
+    estate: () => ready({ member: MEMBER, email: EMAIL }), federation: () => ({ json: journey }),
+    account: ({ action }) => { if (action === 'connect') issued = true; return { json: { enabled: true, view: issued ? { ...EMAIL, issuer: 'did:pkh:eip155:1:0x' + '1'.repeat(40) } : { held: false } } }; },
+    email: (path) => ({ json: path.endsWith('verify') ? { status: 'linked' } : { sent: true } }),
+  });
+  await show({ token: 'own', signInEmail: 'person@example.test' });
+  const card = page.getByTestId('credential-account-email');
+  await expect(card).toHaveAttribute('data-state', 'needs-action');
+  await expect(card.getByRole('heading', { name: 'Email Verified, account-only' })).toBeVisible();
+  await expect(page.getByTestId('credential-list').locator('article')).toHaveCount(3);
+  await expect(page.getByTestId('credential-email-verified')).toHaveAttribute('data-state', 'issued');
+  assert.deepEqual(seen.account, ['status']);
+  await card.getByRole('button', { name: 'Verify my email' }).click();
+  await card.getByRole('button', { name: 'Send me a code' }).click();
+  await card.getByLabel('Six-digit code').fill('123456');
+  await card.getByRole('button', { name: 'Verify', exact: true }).click();
+  await expect(card).toHaveAttribute('data-state', 'valid');
+  await expect(card).toContainText('Expires January 24, 2027');
+  await expect(page.getByTestId('credential-email-verified')).toHaveAttribute('data-state', 'issued');
+  assert.deepEqual(seen.account, ['status', 'connect']);
+  assert.deepEqual(seen.failures, []);
+});
+
+test('a Home that does not offer it, or not to this person, shows no such item', async t => {
+  const { page, seen, show } = await open(t, { estate: () => ready({ member: MEMBER, email: EMAIL }), federation: () => ({ json: journey }) });
+  await show({ token: 'none', signInEmail: 'person@example.test' });
+  await expect(page.getByTestId('credential-list')).toBeVisible();
+  await expect.poll(() => seen.account.length).toBe(1);
+  await expect(page.getByTestId('credential-account-email')).toHaveCount(0);
   assert.deepEqual(seen.failures, []);
 });

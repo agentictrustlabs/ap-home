@@ -46,7 +46,7 @@ function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknow
   const resources = grantState === 'stale' ? REQUIRED_SCOPES.slice(1) : [...REQUIRED_SCOPES];
   const groups = [{server:'demo-mcp', resources, ops:['read','write']}];
   if (grantState !== 'legacy') groups.push({server:grantState === 'other' ? 'wrong-server' : 'demo-mcp',
-    resources:['vault:' + FEDERATED_HOME, 'vault:credential.membership:home', ...(grantState === 'email' ? ['vault:credential.estate-email:home'] : [])], ops:grantState === 'read' ? ['read'] : ['read','write']});
+    resources:['vault:' + FEDERATED_HOME, 'vault:credential.membership:home', ...(grantState === 'email' ? ['vault:credential.estate-email:home', 'vault:credential.received:*'] : [])], ops:grantState === 'read' ? ['read'] : ['read','write']});
   const cav = buildVaultRecordScopeCaveat(groups as never);
   const grant = { delegator: PERSON, delegate: '0x4444444444444444444444444444444444444444', authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: cav.enforcer, terms: cav.terms, args: '0x' }], salt: '0', signature: `0x${'ab'.repeat(65)}` };
   const m = new Map<string, unknown>([['state', grantState === 'absent' ? {} : {grant}]]);
@@ -372,4 +372,26 @@ it('saves the next revision without reading back its own last save, and reads ag
     expect((await save(first + 8)).ok).toBe(true);
     vi.useRealTimers();
   }
+});
+
+// Account-only Email Verified: its own record beside the two above, under a scope the Home's present grant carries.
+it('keeps the account-only email credential under its own record and flag, and never touches the web-issued one', async () => {
+  const recordType = 'credential.received:account-email', web = 'credential.estate-email:home';
+  const record = { type: 'ap.home-account-email.v1', subject: 'did:pkh:eip155:84532:' + PERSON, revision: 1, credential: { a: 1 }, anchorSalt: '0x' + 'a'.repeat(64), agreement: { b: 1 } };
+  const older = world('current');
+  expect(await older.op('internal.coordination.vaultRead', { recordType, accountEmail: true })).toMatchObject({ ok: false, recordType, needsEnable: true });
+  expect((await older.op('internal.coordination.vaultWrite', { recordType, accountEmail: true, record })).ok).not.toBe(true);
+  expect(older.records.size).toBe(0);
+  const w = world('email');
+  const write = (over: object = {}, flags: object = { accountEmail: true }) => w.op('internal.coordination.vaultWrite', { recordType, ...flags, record: { ...record, ...over } });
+  await w.op('internal.coordination.vaultWrite', { recordType: web, estateEmail: true, record: { type: 'ap.home-estate-email.v1', subject: 'eip155:84532:' + PERSON, estate: 'test-estate', origin: 'https://home.example', revision: 0 } });
+  const kept = structuredClone(w.records.get(web));
+  expect((await w.op('internal.coordination.vaultRead', { recordType, accountEmail: true })).data).toBeNull();
+  expect((await Promise.all([write(), write()])).filter((r) => r.ok)).toHaveLength(1);
+  expect((await w.op('internal.coordination.vaultRead', { recordType, accountEmail: true })).data).toEqual(record);
+  for (const refused of [write({ revision: 1 }), write({ revision: 3 }), write({ revision: 2, subject: 'did:pkh:eip155:84532:0x' + '9'.repeat(40) }), write({ revision: 2, type: 'ap.credential-received.v1' }), write({ revision: 2, extra: 1 }),
+    write({ revision: 2 }, {}), write({ revision: 2 }, { estateEmail: true }), w.op('internal.coordination.vaultRead', { recordType }), w.op('internal.coordination.vaultRead', { recordType, estateEmail: true }), w.op('internal.coordination.vaultRead', { recordTypes: [recordType], accountEmail: true })])
+    expect((await refused).ok).not.toBe(true);
+  expect(w.records.get(recordType)).toEqual(record);
+  expect(w.records.get(web)).toEqual(kept);
 });

@@ -34,6 +34,8 @@ import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../../agent-run
 import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate-publication-broker.js';
 import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
 import type { DemoVault } from './vault.js';
+import { ACCOUNT_EMAIL_STEPS, createAccountEmailStore, type AccountEmailStep } from './account-email-store.js';
+import { parseAccountEmailSettings } from '../../agent-runtime/src/account-email/settings.js';
 
 type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix' | 'page'> & Partial<Pick<DemoVault, 'remove'>> & KeyAhead;
 type Verdict = NonNullable<Awaited<ReturnType<VerdictCache['get']>>>;
@@ -43,6 +45,8 @@ export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
   // `MAILBOX_RECEIPT_JWK` · `MAILBOX_RECEIPT_ESTATE` · `MAILBOX_RECEIPT_ORIGIN` · `MAILBOX_RECEIPT_AUDIENCE`: the mailbox
   // challenge service's PUBLIC key and the three values a receipt must name (Ring 0 spec 465 §6.3 rule 2). All four
   // unset: this host does not issue Email Verified. Some set, or naming another estate or Home: the host stops.
+  /** Account-only Email Verified (apps/agent-runtime/src/account-email/settings.ts, JSON). Unset, its steps are refused. */
+  ACCOUNT_EMAIL?: string;
   /** The installation's public pins (`EstateIssuerPins`, JSON). */
   ESTATE_ISSUER_HOST?: string;
   /** `open` while the operator enrols this issuer: the clock then runs the enrolment act until head 1 is final. A
@@ -421,6 +425,19 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
           let status = 0;
           try { const reply = await issuer.endpoint(request); status = reply.status; return reply; }
           finally { console.log(JSON.stringify({ kind: 'issuer_request', step, status, ms: Date.now() - started, spans: report })); }
+        }
+        // Account-only Email Verified: the issuer's record of it, for the runtime under its own caller token.
+        const accountStep = /^\/v1\/account-email\/([a-z]+)$/.exec(url.pathname)?.[1] as AccountEmailStep | undefined;
+        if (accountStep) {
+          const text = await request.text();
+          if (!env.ACCOUNT_EMAIL || !ACCOUNT_EMAIL_STEPS.includes(accountStep) || text.length > 20_000 || ['cookie', 'origin', 'sec-fetch-site'].some((h) => request.headers.has(h)) ||
+              !await tokenMatches(/^Bearer ([\w-]{43,128})$/.exec(request.headers.get('authorization') ?? '')?.[1], pins.callerSha256)) return refused();
+          const settings = parseAccountEmailSettings(env.ACCOUNT_EMAIL);
+          if (settings.issuer !== pins.issuer || settings.chainId !== pins.chainId || settings.estate !== pins.estate || settings.homeOrigin !== pins.homeOrigin) return refused();
+          const ports = estateIssuerPorts(env, open, { get: async () => null, put: async () => undefined });
+          const store = createAccountEmailStore({ settings, vault: ports.vault, now: () => Math.floor(Date.now() / 1000), receipts: issuer.host.service.receipts,
+            mailbox: ports.mailbox && { ...ports.mailbox, origin: pins.homeOrigin } });
+          return json({ answer: await store[accountStep](JSON.parse(text)) });
         }
         // The approver's read, for `kept` below when it is handed to the placed handler.
         if (url.pathname === '/v1/estate-approval/kept') {

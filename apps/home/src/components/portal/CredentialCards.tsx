@@ -55,7 +55,7 @@ function Card({ card, busy, children }: { card: CredentialCard; busy?: boolean; 
 const actions = { display: 'flex', flexWrap: 'wrap', gap: '.5rem', alignItems: 'center', marginTop: 'var(--sp-3)' } as const;
 
 /** The estate's own code for a person who is already signed in: one address, one six-digit code, then the request. */
-function VerifyMyEmail({ token, suggested, onVerified }: { token: string; suggested: string; onVerified: () => Promise<boolean> }) {
+export function VerifyMyEmail({ token, suggested, onVerified }: { token: string; suggested: string; onVerified: () => Promise<boolean> }) {
   const [step, setStep] = useState<'closed' | 'address' | 'code' | 'verified'>('closed');
   const [email, setEmail] = useState(suggested);
   const [code, setCode] = useState('');

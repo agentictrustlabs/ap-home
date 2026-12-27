@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import {
   DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, SIGNER_SECRETS, jwkThumbprint, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState,
-  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow,
+  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, accountEmailBinding, withReleaseRow,
   type SignerFacts, type SignerKmsState,
 } from './estate-direct-signing.mts';
 import { defaultMailboxAudience, issuanceWorkerConfigs, parseIssuanceRecord, routeAuthorityConfig, stationAuthorityOf, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts } from './estate-issuance-steps.mts';
@@ -344,4 +344,10 @@ test('the operator’s pins take the direct block, and a direct estate needs no 
   const noVpc = parseOperatorIssuerPins(JSON.stringify({ ...operatorJson, publication, issuance }));
   assert.throws(() => issuerHostPlan({ ...hostFacts, operator: noVpc }), /not on the direct arrangement/);
   assert.equal((issuerHostPlan({ ...hostFacts, operator: noVpc, signerService: 'hope-issuance-signer' }).vault.publisher as { signerService: string }).signerService, 'hope-issuance-signer');
+});
+
+test('the signer has the account-only email binding only when the estate\'s record says so', () => {
+  assert.equal(accountEmailBinding(undefined), '');
+  assert.match(accountEmailBinding('hope-runtime'), /^\n\[\[services\]\]\nbinding = "ACCOUNT_EMAIL_KEY"\nservice = "hope-runtime"\nentrypoint = "AccountEmailKeyHolder"\n$/);
+  assert.throws(() => accountEmailBinding('Not A Worker'));
 });

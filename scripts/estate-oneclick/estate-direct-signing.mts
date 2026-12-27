@@ -319,12 +319,20 @@ export function releaseRowOf(f: SignerFacts, releaseTokenSha256: string, signedT
     issuance: { subject: a.subject, issuerKeyId: a.keyId, credentialTypes: [...signedTypes] },
     revision: { tenantId: f.tenantId, keyId: p.keyId, publicationKeyId: p.publicationKeyId, issuer: p.issuer } };
 }
-export function signerWorkerConfig(f: { estate: string; template: string; config: ReturnType<typeof signerConfigOf>; townFinalityService: string; releaseVpcServiceId: string; townEpoch: string; publicFetch: boolean }): string {
+/** `[[services]]` to the runtime's `AccountEmailKeyHolder` (apps/agent-runtime/src/account-email/key-worker.ts), or nothing. */
+export function accountEmailBinding(runtime: string | undefined): string {
+  if (runtime === undefined) return '';
+  need(SERVICE.test(runtime), 'the account-only email key names a Worker');
+  return `\n[[services]]\nbinding = "ACCOUNT_EMAIL_KEY"\nservice = "${runtime}"\nentrypoint = "AccountEmailKeyHolder"\n`;
+}
+export function signerWorkerConfig(f: { estate: string; template: string; config: ReturnType<typeof signerConfigOf>; townFinalityService: string; releaseVpcServiceId: string; townEpoch: string; publicFetch: boolean;
+  /** Account-only Email Verified (docs/runbooks/account-only-email.md): the runtime Worker whose key entrypoint this signer may ask. Absent: no such binding. */
+  accountEmailRuntime?: string }): string {
   const n = signerNames(f.estate);
   need(SERVICE.test(f.townFinalityService) && UUID.test(f.releaseVpcServiceId) && n.worker !== f.townFinalityService && !!f.townEpoch && f.townEpoch.length <= 128, 'the signer\'s bindings are malformed');
   return header(`issuance-signer for ${f.estate}`, 'The estate\'s signer: src/evidence/estate-signer-worker.ts. Private: no route, no workers.dev host.') +
     fill(f.template, { 'replace-estate-signer': n.worker, 'replace-town-finality': f.townFinalityService, 'replace-release-vpc-service': f.releaseVpcServiceId },
-      { SIGNER_CONFIG: JSON.stringify(f.config), TOWN_EPOCH: f.townEpoch }, f.publicFetch);
+      { SIGNER_CONFIG: JSON.stringify(f.config), TOWN_EPOCH: f.townEpoch }, f.publicFetch) + accountEmailBinding(f.accountEmailRuntime);
 }
 
 // ── the route ─────────────────────────────────────────────────────────────────────────────────────────────

@@ -196,6 +196,8 @@ export { MyOrgWalletIssuance } from "./myorgwallet-issuance.js";
 // The issuer agent's sender (Ring 0 spec 465 §6.2.3): a private entrypoint the estate's vault Worker binds as
 // ISSUER_SENDER. It sends one call shape only, derived from this Worker's own pins (issuer-sender.ts).
 export { IssuerSender } from './issuer-sender-worker.js';
+// ACCOUNT_EMAIL_KEY. The issuer account's signature over one account-only Email Verified, for the signer Worker only (account-email/key.ts).
+export { AccountEmailKeyHolder } from './account-email/key-worker.js';
 import { verifyWorkspaceCredential, type WorkspaceCredential } from '@ap-home/shared/myorgwallet-issuer';
 import { personPublication, publicationMessage } from './myorgwallet-publication.js';
 import { personalAssertion, publicationAbi, publicationRegistry, type Publication } from '@ap-home/shared/myorgwallet-publication';
@@ -376,6 +378,13 @@ import { estateCredentialActions, estateRecordReads, membershipExpectation, memb
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
+import { ACCOUNT_EMAIL_HOLDER_FLAG, ACCOUNT_EMAIL_HOLDER_RECORD, type AccountEmailRecord } from '@ap-home/shared/account-email';
+import { accountEmailCeremony, accountEmailVerifier, verifierClient } from './account-email/home.js';
+import { accountEmailKey } from './account-email/key-worker.js';
+import { accountEmailStatusRequest, accountEmailStore, askAccountEmailAuthority } from './account-email/relay.js';
+import { parseAccountEmailSettings, residentDigest } from './account-email/settings.js';
+import { issuerSenderPins } from './issuer-sender.js';
+import { finalitySource, jsonRpc, pinnedChainPort } from '@ap-home/shared/verified-chain';
 import { createMembershipIssuer, membershipHarness, type MembershipHarness } from './estate-membership-issuer.js';
 import { issuerKeyReadingPorts, requestIssuerKeyReadings, type IssuerKeyReadingEnv } from './issuer-key-reading.js';
 import { signApprovedEstateBadge } from './estate-badge-issue.js';
@@ -655,6 +664,8 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
   /** The issuer agent's sender (issuer-sender-worker.ts): its pins (`IssuerSenderPins`, JSON) and the town chain's
    *  finality service, as a service binding (`verifiedHead()`) or its HTTP form. Unset: the sender refuses every call. */
   ISSUER_SENDER?: string;
+  /** Account-only Email Verified (account-email/settings.ts, JSON). Unset, the path does not exist on this estate. */
+  ACCOUNT_EMAIL?: string;
   TOWN_FINALITY?: import('@ap-home/shared/verified-chain').Finality;
   TOWN_FINALITY_URL?: string;
   DELEGATION_MANAGER: string;
@@ -1303,6 +1314,8 @@ app.use('*', async (c, next) => {
   // Spec 465: the operator's two issuer commands (status, enrol). Server to server under the operator token, which the
   // issuer host checks against its pins; no browser, no cookie, nothing for CSRF to defend.
   if (c.req.path === '/ops/estate-issuer/status' || c.req.path === '/ops/estate-issuer/enrol') return next();
+  // The operator's status act on an account-only credential, under its own token (account-email/relay.ts); it refuses a browser.
+  if (c.req.path === '/ops/account-email/status') return next();
   if (c.req.path === '/custody/youversion/store-token') return next();
   if (c.req.path.startsWith('/custody/connector/')) return next(); // spec 400 W4 — bridge-authenticated, server-to-server
   if (c.req.path === '/custody/youversion/fetch') return next();
@@ -1816,6 +1829,58 @@ app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/s
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
 }));
+// ACCOUNT-ONLY EMAIL VERIFIED (account-email/; docs/runbooks/account-only-email.md): its own route, its own approval, its
+// own record. The session, origin and custody checks are the ones above. Off, and 404, unless `ACCOUNT_EMAIL` is set.
+//   { action: 'status' } | { action: 'connect', receipt?: '<jws>' }      Reply: AccountEmailView
+app.post('/session/estate-account-email', (c) => logCallTimes('estate-connect', '/session/estate-account-email', async () => {
+  c.header('cache-control', 'private, no-store');
+  const env = c.env, origin = c.req.header('origin');
+  if (!env.ACCOUNT_EMAIL) return c.json({ error: 'not_configured' }, 404);
+  const session = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!session || !origin || !buildAllowedOriginMatcher(env)(origin)) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(session, env);
+  if (!who.ok && who.status === 503) return c.json({ error: 'holder_session_unavailable' }, 503);
+  if (!who.ok || who.principal.role !== 'custody-grade' || who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase()) return c.json({ error: 'custody_required' }, 403);
+  const text = await c.req.text();
+  const command = await Promise.resolve().then(() => JSON.parse(text.length <= 2560 ? text : '') as { action?: unknown; receipt?: unknown }).catch(() => null);
+  if (!command || typeof command !== 'object' || Object.keys(command).some((k) => k !== 'action' && k !== 'receipt') || (command.action !== 'status' && command.action !== 'connect') ||
+      (command.receipt !== undefined && (command.action !== 'connect' || typeof command.receipt !== 'string'))) return c.json({ error: 'invalid_action' }, 400);
+  try {
+    const s = parseAccountEmailSettings(env.ACCOUNT_EMAIL), member = who.sa.toLowerCase();
+    if (origin !== s.homeOrigin) return c.json({ error: 'canonical_home_required', home: s.homeOrigin }, 409);
+    // A person who is not on the list sees a Home without this credential.
+    if (!s.residents.digests.includes(residentDigest(s.estate, member))) return c.json({ error: 'not_configured' }, 404);
+    const actor = await actorOfSession(env, who, session);
+    if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential)) return c.json({ error: 'custody_required' }, 403);
+    const pins = issuerSenderPins(env.ISSUER_SENDER), rpc = jsonRpc(env.RPC_URL!.trim());
+    const port = pinnedChainPort({ chainId: s.chainId, epoch: pins.townEpoch, rpc, finality: finalitySource({ binding: env.TOWN_FINALITY, url: env.TOWN_FINALITY_URL }) });
+    const now = () => Math.floor(Date.now() / 1000);
+    const receipt = await relayableMailboxReceipt(mailboxEvidencePorts(env as unknown as MailboxReceiptPinEnv), command.receipt as string | undefined,
+      { estate: s.estate, origin: s.homeOrigin, agent: 'eip155:' + s.chainId + ':' + member, now: now() });
+    const own = { recordType: ACCOUNT_EMAIL_HOLDER_RECORD, [ACCOUNT_EMAIL_HOLDER_FLAG]: true };
+    const work = accountEmailCeremony(s, member, { action: command.action, ...(receipt ? { receipt } : {}) }, {
+      now, store: accountEmailStore(env as never), issue: (order) => askAccountEmailAuthority(env as never, order),
+      anchor: (credential, salt) => accountEmailKey(env).anchor(credential, salt), verify: accountEmailVerifier(s, verifierClient(port, rpc), now),
+      read: () => credentialStep('credential_vault_unavailable', async () => {
+        const out = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', own);
+        if (out.ok !== true || out.data === undefined) throw Error('vault_read_failed');
+        return out.data as AccountEmailRecord | null;
+      }),
+      write: (record) => credentialStep('credential_vault_unavailable', async () => {
+        if ((await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { ...own, record })).ok !== true) throw Error('vault_write_failed');
+      }),
+    });
+    // Finished even if the browser leaves the page: what was signed is recorded.
+    try { c.executionCtx.waitUntil(work.then(() => undefined, () => undefined)); } catch { /* no execution context (a test) */ }
+    return c.json(await work);
+  } catch (e) {
+    if (e instanceof CredentialFailure) return c.json({ error: e.code }, e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required' ? 409 : 503);
+    console.warn(JSON.stringify({ kind: 'account_email_not_issued', ...(e instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(e.message) ? { error: e.message } : {}) }));
+    return c.json({ error: 'credential_action_unavailable' }, 409);
+  }
+}));
+// The operator suspends, reinstates or revokes a listed resident's account-only credential, under its own token.
+app.post('/ops/account-email/status', async (c) => accountEmailStatusRequest(c.env as never, c.req.raw, () => accountEmailKey(c.env)));
 // A signed-in person may check the two estate services. Caller data cannot select
 // the target, question, person, audience, transport or vault record.
 app.post('/session/pairwise-status', async (c) => {
@@ -7857,6 +7922,7 @@ const estateRecordCall = (recordType: unknown, payload: unknown): boolean => {
   const key = estateCredentialTypeOfRecord(recordType);
   const sent = payload as Record<string, unknown> | null;
   // One record under its own flag, or the one read of every record of the estate's table (spec 466 V4).
+  if (recordType === ACCOUNT_EMAIL_HOLDER_RECORD) return sent?.[ACCOUNT_EMAIL_HOLDER_FLAG] === true;
   return !!key && (sent?.[ESTATE_CREDENTIAL_TYPE_NAMES[key].holderFlag] === true || sent?.estateCredentials === true);
 };
 export async function callInteractionsInternal(env: Env, principal: string, op: string, payload: unknown): Promise<Record<string, unknown>> {
