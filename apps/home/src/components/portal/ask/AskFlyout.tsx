@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { useRouter } from 'next/navigation';
+import { UnsettledRuns } from '../runs/UnsettledRuns';
 import { useSession } from '../../../context/session';
 import { playbookBehind } from '../../../home/playbook-behind';
 import { RunInspector } from '../runs/RunInspector';
@@ -154,7 +155,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
   useEffect(() => {
     if (!resumeRun || !session) return;
     onResumeUsed?.();
-    void turn({ message: '', addressee, runRef: resumeRun, presented: null, supplied: [], resumable: true }, 'Picking up what the assistant asked…');
+    void turn({ message: '', addressee, runRef: resumeRun, presented: null, supplied: [], resumable: true }, 'Picking it up…');
   }, [resumeRun, session]);
   // Spec 361 I4 — a SCREEN'S COMMAND: run exactly as the command picker runs one (a supplied plan on a fresh
   // run), so a button and a sentence reach the same boundary and the same ceremony. The screen named the act;
@@ -275,6 +276,9 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
   const via = resolveVia(profile?.credential, session?.via);
   const signAs = async (sa: Address) => signHashFor(via, sa, { token: session!.token });
 
+  /** Continue an earlier ask that may already have acted, from the reply that was refused over it. */
+  const settle = session ? { token: session.token, onContinue: (runRef: string) => void turn({ message: '', addressee, runRef, presented: null, supplied: [], resumable: true }, 'Picking it up…') } : {};
+
   /** One turn: send what we have, render what came back, and answer anything WE can answer (the
    *  connected credential) without troubling the person. */
   const turn = async (state: AskTurnState, label: string) => {
@@ -338,6 +342,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
       // SOMEBODY IS WAITING ON THEM. Said once per turn, after the answer — never instead of it, and
       // never as a card that has to be dismissed before they can carry on with what they came to do.
       if (waiting) setWaiting(waiting);
+      if (reply.kind === 'refused' && reply.unsettled?.length) return; // nothing ran: what was unfinished still is
       setUnfinished(unfinishedRuns ?? []);
       setUnfinishedTotal(total ?? unfinishedRuns?.length ?? 0);
       void refreshRemembered();
@@ -800,7 +805,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
           if (!last || !('reply' in last) || ['done', 'authority_required', 'prompt'].includes(last.reply.kind)) return null;
           // A failure in an app's window, said plainly: nothing changed, try again (the window asks afresh); the
           // machine's reason is there for whoever needs it, folded away.
-          if (last.reply.kind === 'refused' && last.reply.outcome !== 'denied')
+          if (last.reply.kind === 'refused' && last.reply.outcome !== 'denied' && !last.reply.unsettled?.length)
             return (
               <div data-testid="ask-focused-failed">
                 <p style={{ fontSize: 16, fontWeight: 600 }}>We couldn’t save that just now.</p>
@@ -815,7 +820,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
             );
           return (
             <div data-testid="ask-focused-answer">
-              <div className="ask-msg agent"><ReplyView reply={last.reply} realm={realm} addressee={addressee} onNext={() => undefined} /></div>
+              <div className="ask-msg agent"><ReplyView reply={last.reply} realm={realm} addressee={addressee} {...settle} onNext={() => undefined} /></div>
               <button type="button" className="btn" style={{ marginTop: 12 }} onClick={() => window.close()}>Close</button>
             </div>
           );
@@ -833,7 +838,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
         )}
         {!focused && thread.map((e, i) => ('reply' in e && (e.reply.kind === 'authority_required' || e.reply.kind === 'prompt')) ? null : (   /* those render as the pending card, not as an empty bubble */
           <div key={i} className={e.role === 'you' ? 'ask-msg you' : 'ask-msg agent'}>
-            {'text' in e ? <span>{e.text}</span> : <ReplyView reply={e.reply} realm={realm} addressee={addressee} onNext={(n) => void doCommand({ id: n.capability, label: n.words } as AskVocabularyEntry, n.args)} />}
+            {'text' in e ? <span>{e.text}</span> : <ReplyView reply={e.reply} realm={realm} addressee={addressee} {...settle} onNext={(n) => void doCommand({ id: n.capability, label: n.words } as AskVocabularyEntry, n.args)} />}
           </div>
         ))}
         {/* Somebody is waiting on a decision only they can make. A line, with the place to make it — not
@@ -873,14 +878,15 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
                 >
                   “{r.message}”
                 </button>
-                {r.awaiting && <span style={{ opacity: 0.75 }}> — waiting on {r.awaiting.kind === 'signature' ? 'your signature' : r.awaiting.kind === 'confirmation' ? 'your confirmation' : 'an answer'}</span>}
+                {r.effectUncertain && <span style={{ opacity: 0.75 }}> — may already have happened; continue it or cancel it</span>}
+                {!r.effectUncertain && r.awaiting && <span style={{ opacity: 0.75 }}> — waiting on {r.awaiting.kind === 'signature' ? 'your signature' : r.awaiting.kind === 'confirmation' ? 'your confirmation' : 'an answer'}</span>}
                 {/* Spec 361 I5 — the draft is the checkpoint, made a surface: open this run's plan in the form. */}
-                <button type="button" className="btn ghost" data-testid={`ask-unfinished-edit-${r.runRef}`} style={{ fontSize: 10, padding: '0 6px', minHeight: 0, marginLeft: 6 }} onClick={() => void editDraft(r)}>Edit in form</button>
+                {!r.effectUncertain && <button type="button" className="btn ghost" data-testid={`ask-unfinished-edit-${r.runRef}`} style={{ fontSize: 10, padding: '0 6px', minHeight: 0, marginLeft: 6 }} onClick={() => void editDraft(r)}>Edit in form</button>}
               </div>
             ))}
             {showUnfinished && unfinishedTotal > unfinished.length && (
               <div style={{ marginTop: 4, opacity: 0.7 }}>
-                …and {unfinishedTotal - unfinished.length} more. Unfinished asks expire after a day.
+                …and {unfinishedTotal - unfinished.length} more. Unfinished asks expire after a day, except one that may already have happened.
               </div>
             )}
           </div>
@@ -1266,7 +1272,7 @@ function PlannerTraceView({ trace, totalMs }: { trace: PlannerTrace; /** the who
 }
 
 /** What the agent said, in the shape it said it. */
-function ReplyView({ reply, realm, addressee, onNext }: { reply: AskReply; realm?: { kind?: 'person' | 'org' | 'service' }; addressee?: `0x${string}` | null; onNext?: (next: { capability: string; args: Record<string, unknown>; words: string; why?: string }) => void }) {
+function ReplyView({ reply, realm, addressee, onNext, token, onContinue }: { reply: AskReply; /** To settle an earlier ask this one was refused over. */ token?: string; onContinue?: (runRef: string) => void; realm?: { kind?: 'person' | 'org' | 'service' }; addressee?: `0x${string}` | null; onNext?: (next: { capability: string; args: Record<string, unknown>; words: string; why?: string }) => void }) {
   if (reply.kind === 'answer') {
     // Spec 380 W2 — WHAT EACH MEMBER SAID, in their own words: an answer, a decline WITH ITS REASON, or "not
     // asked" and why. The composed sentence above it may summarise; this is the evidence, per member.
@@ -1407,6 +1413,7 @@ function ReplyView({ reply, realm, addressee, onNext }: { reply: AskReply; realm
       <div>
         <div>{reply.outcome === 'denied' ? 'Refused — the authority does not cover this.' : 'That did not go through.'}</div>
         <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>{plainReason(reply.error)}</div>
+        {reply.unsettled?.length && token && addressee && onContinue ? <UnsettledRuns runs={reply.unsettled} token={token} addressee={addressee} onContinue={onContinue} /> : null}
       </div>
     );
   }

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { readRelatedOrgs, peekRelatedOrgs } from '../../../connect-client';
 import { peekSnapshot, keepSnapshot } from '../../../lib/snapshot';
 import type { Address } from '@agenticprimitives/types';
+import { fetchParkedRuns, type ParkedRun } from '../../../home/ask';
 import { useSession, type Session } from '../../../context/session';
 import { activateInteractionsIfNeeded, resolveVia } from '../../../home/onboarding';
 import { ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS } from '../../../lib/delegation';
@@ -213,6 +214,8 @@ export interface OrgWorkBundle {
   myRequests: EndeavorRequestRow[];
   /** The org's visible endeavors — used to resolve adopted requests to their endeavor. */
   endeavors: EndeavorRow[];
+  /** Runs of the organization's own agent that stopped part way and may already have acted. Read for its stewards only. */
+  unsettled?: ParkedRun[];
 }
 
 /** An org whose interactions grant predates the vault:coordination.* scopes (the serving
@@ -281,8 +284,10 @@ export function useMyWork(session: Session | null, agentAddress: string | null |
             .filter((d) => d.status === 'pending')
             .map((d) => projectDecisionCard(o.orgAgent, d))
             .filter((c) => validateHomeDecisionCard(c).length === 0);
+          const unsettled = r.steward === true
+            ? await fetchParkedRuns({ token: session.token }, o.orgAgent as Address).then((rs) => rs.filter((x) => x.effectUncertain && x.state !== 'running'), () => { failedReads++; return []; }) : [];
           const myRequests = (r.requests ?? []).filter((q) => q.requester.toLowerCase() === agentAddress.toLowerCase());
-          return { org: o.orgAgent, ...(o.orgName ? { orgName: o.orgName } : {}), allocations, taken: allocations.filter((a) => a.taken), entries, decisions, myRequests, endeavors: r.endeavors ?? [] };
+          return { org: o.orgAgent, ...(o.orgName ? { orgName: o.orgName } : {}), allocations, taken: allocations.filter((a) => a.taken), entries, decisions, myRequests, endeavors: r.endeavors ?? [], ...(unsettled.length ? { unsettled } : {}) };
         } catch { failedReads++; return null; }
       });
       const next = results.filter((b): b is OrgWorkBundle => b !== null);

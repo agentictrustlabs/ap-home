@@ -22,7 +22,12 @@ export interface TodayItem {
   at?: number;
   /** An unfinished run of the agent Today is about — the card carries its cancel control (398 §5.3). */
   runRef?: string;
+  /** This run may already have acted, and its last turn is over: the card offers Continue beside Cancel. */
+  unsettled?: true;
 }
+
+/** What a run that stopped part way asks of her, in the words every surface uses. */
+export const UNSETTLED_DETAIL = 'This stopped part way and may already have happened. Continue it or cancel it.';
 
 export interface Today {
   /** Spec 398 §5.4 — what the last N days COST this agent's storage (396 numbers on the records), or null when no record carries a bill. */
@@ -58,7 +63,7 @@ const saOf = (caip: string): string => caip.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.to
 const defaultWorkHref = (org: string, endeavorId: string): string => `/org/${saOf(org)}/work/${encodeURIComponent(endeavorId)}`;
 
 const parkedState = (r: ParkedRun & { state?: RunStateV1 }): ProjectedRunStateV1 =>
-  r.state ? { state: r.state, effectUncertain: false } : stateOf({ kind: 'suspended', awaiting: r.awaiting?.kind as AwaitingKind | undefined, expired: false });
+  r.state ? { state: r.state, effectUncertain: r.effectUncertain === true && r.state !== 'running' } : stateOf({ kind: 'suspended', awaiting: r.awaiting?.kind as AwaitingKind | undefined, expired: false });
 
 export function assembleToday(input: TodayInputs): Today {
   const workHref = input.workHref ?? defaultWorkHref;
@@ -75,12 +80,23 @@ export function assembleToday(input: TodayInputs): Today {
       askSeed: r.message,
       ...(r.awaiting?.prompt ? { detail: r.awaiting.prompt } : {}),
       ...(r.origin?.endeavorId && r.origin.principal ? { href: workHref(r.origin.principal, r.origin.endeavorId) } : {}),
+      ...(st.effectUncertain ? { unsettled: true as const, ...(r.awaiting?.prompt ? {} : { detail: UNSETTLED_DETAIL }) } : {}),
     };
-    if (st.state === 'awaiting-approval') decisions.push(item);
+    // One that may already have acted is hers to settle, whatever it waits for: until then the agent does nothing new for her.
+    if (st.effectUncertain || st.state === 'awaiting-approval') decisions.push(item);
     else if (st.state === 'expired' || st.state === 'canceled') continue;
     else active.push(item);
   }
+  const listed = new Set(input.parked.map((r) => r.runRef));
   for (const b of input.bundles ?? []) {
+    // A run of an organization she stewards (a routine, say) that stopped part way: settled on that organization's Today.
+    for (const r of b.unsettled ?? []) {
+      if (listed.has(r.runRef)) continue;
+      decisions.push({
+        id: `run:${r.runRef}`, title: r.message, detail: [b.orgName, UNSETTLED_DETAIL].filter(Boolean).join(' · '),
+        href: `/org/${saOf(b.org)}/overview`, state: parkedState(r as ParkedRun & { state?: RunStateV1 }), at: r.updatedAt, unsettled: true,
+      });
+    }
     for (const c of b.decisions) {
       decisions.push({
         id: `decision:${c.decisionId}`, title: c.title,

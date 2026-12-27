@@ -113,10 +113,6 @@ export interface StandardMountDeps {
     reply: { kind: string; text?: string; prompt?: { kind: string; prompt: string; stepRef: string }; error?: string };
     spoken: string; result?: { plan: unknown }; events?: RunEvent[];
   } | { refused: string }>;
-  /** Spec 372 N1 — an outsider's act or question PARKS, open to the addressee's stewards, exactly as a
-   *  trigger's does (P5): listed among their unfinished runs, finished by one of them under their own
-   *  session and their own mandate. The A2A task is the runtime's handle; this is the stewards'. */
-  parkRun?: (input: { runRef: string; ask: string; addressee: Address; asker: Address; reply: { kind: string; prompt?: { kind: string; prompt: string; stepRef: string } }; result?: { plan: unknown } }) => Promise<void>;
   /** Spec 374 §4 — THE DEBTOR'S ANSWER ARRIVES: a routed act this agent's run was waiting on finished at
    *  the subject's agent. Finds the run on THIS agent's object that suspended on exactly that commitment
    *  (debtor = the caller, id = `inResponseTo.operationId`) and resumes it with the delivered outcome.
@@ -376,10 +372,10 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
           // WHAT THE OUTSIDER CANNOT FINISH, A STEWARD CAN (spec 372 N1). The task parks for the caller; the
           // same run parks open to the addressee's stewards, who see it where they see every other
           // unfinished run and finish it with their own signature — the runtime never holds that pen.
-          // A prompt the CALLER can answer is also open to the caller (W3): the checkpoint names it as the outsider.
+          // A prompt the CALLER can answer is also open to the caller (W3): the checkpoint names it as the outsider. `askAsAgent`
+          // wrote that checkpoint, in the turn that ran.
           if (asked.reply.kind === 'prompt' || asked.reply.kind === 'authority_required') {
             ctx.task.metadata = { ...(ctx.task.metadata ?? {}), runRef, openToStewards: true, hasProvenance: hasProvenanceRef(agent, runRef) };
-            if (!parkedRef) await deps.parkRun?.({ runRef, ask: message, addressee: agent, asker: caller, reply: asked.reply, ...(asked.result ? { result: asked.result } : {}) }).catch((e: unknown) => console.warn('[standard-a2a] park failed:', e instanceof Error ? e.message : String(e)));
           }
           if (asked.reply.kind === 'prompt') { await ctx.inputRequired([{ text: asked.reply.prompt?.prompt ?? words }, { data: asked.reply.prompt ?? {} }]); return; }
           if (asked.reply.kind === 'authority_required') {

@@ -59,7 +59,7 @@ function AttentionRow({ item, token, addressee, onCanceled, renderCaseActions, o
         {item.caseId && renderCaseActions(item.caseId)}
         {item.caseId && <Button size="sm" variant="ghost" onClick={() => onOpenCase(item.caseId!)}>Thread</Button>}
         {item.dmKey && <Button size="sm" variant="ghost" onClick={() => onOpenDm(item.dmKey!)}>Open</Button>}
-        {item.runRef && <RunControls token={token} addressee={addressee} runRef={item.runRef} compact onCanceled={() => onCanceled(item.runRef!)} />}
+        {item.runRef && <RunControls token={token} addressee={addressee} runRef={item.runRef} compact {...(item.unsettled ? { unsettled: true } : {})} onCanceled={() => onCanceled(item.runRef!)} />}
       </div>
     </div>
   );
