@@ -30,6 +30,12 @@ describe('the checkpoint says the run\'s taint (audit H-5, spec 448 rule 5)', ()
     expect(executedOf({ plan, steps: [], receipts: [] }, {})).not.toHaveProperty('obligations');
     expect(executedOf({ plan, steps: [], receipts: [] }, { obligations: [{ stepRef: 's0' }] })).toHaveProperty('obligations');
   });
+  it('the step a run may have performed is kept unchanged, through JSON as the task object stores it; a run that holds none says nothing', () => {
+    const uncertain = { stepRef: 's1', index: 0, step: plan.steps[0], args: { to: 'bob' }, presentedRef: '0xm', planDigest: '0xp', prompt: { kind: 'effect-uncertain', uncertainty: 'u' }, digest: 'd' };
+    const kept = JSON.parse(JSON.stringify(executedOf({ plan, steps: [], receipts: [] }, { uncertain })));
+    expect(kept.uncertain).toEqual(uncertain);
+    expect(executedOf({ plan, steps: [], receipts: [] }, {})).not.toHaveProperty('uncertain');
+  });
   it('NEGATIVE TWIN: a clean run resumed from a row without the field parks its outbound step; from executedOf it sends', async () => {
     const onlySend = plan;
     const old = await resume({ plan: onlySend, completed: [] });
