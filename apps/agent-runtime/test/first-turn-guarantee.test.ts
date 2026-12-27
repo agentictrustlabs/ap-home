@@ -178,6 +178,20 @@ describe('the Ask', () => {
     expect(e.rows(PERSON)).toEqual([]);
   });
 
+  it('a caller that goes away does not end the turn: it is held by the platform until it is recorded', async () => {
+    const e = estate(); world(e);
+    let go: () => void = () => undefined; const gate = new Promise<void>((r) => { go = r; }); let wrote = 0;
+    Object.assign(w.deps, { writeSubjectRecord: async (_s: string, k: string) => { if (k === 'memory.facts') { await gate; wrote++; } return { ok: true }; } });
+    const waits: Promise<unknown>[] = [];
+    const csrf = ((await (await app.fetch(new Request('https://a2a.example.test/auth/csrf', { headers: { origin: ISS } }), e.env as never)).json()) as { token: string }).token;
+    void app.fetch(markInWorker(new Request('https://a2a.example.test/harness/ask', { method: 'POST', headers: { 'content-type': 'application/json', origin: ISS, 'x-csrf-token': csrf, 'x-ap-internal': MARKER }, body: JSON.stringify({ session, addressee: PERSON, message: 'Remember that my test word is alder', plan: { steps: [{ id: 's0', toolId: 'person.memory.remember', args: { fact: 'my test word is alder' } }] } }) })), e.env as never, { waitUntil: (p: Promise<unknown>) => { waits.push(p); }, passThroughOnException: () => undefined } as never);
+    while (!waits.length) await new Promise((r) => setTimeout(r, 1));
+    expect(wrote).toBe(0); // handed over before it acted, not when it answered
+    go(); await waits[0];
+    expect(wrote).toBe(1);
+    expect(e.rows(PERSON)).toEqual([]);
+  });
+
   it('cancel clears the way too, and says it may already have happened', async () => {
     const e = estate(), out = world(e);
     const first = await asks(e);
