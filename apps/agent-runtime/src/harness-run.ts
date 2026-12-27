@@ -6134,6 +6134,11 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
       principals.set(principalKey(req), await authorityPartyFor(req.step.capability, input.addressee ?? input.person, deps.resolveName).catch(() => null));
       return chainVerifier.verify(req);
     },
+    // THE SLOT (spec 448 rule 4). A verifier with no `begin` tells the loop that nobody counts its steps: a lost response is
+    // then a plain failure, re-planned and sent again. The ledger's hooks are the chain verifier's own, unchanged.
+    begin: (req) => chainVerifier.begin!(req),
+    complete: (req) => chainVerifier.complete!(req),
+    release: (req) => chainVerifier.release!(req),
   } satisfies MandateVerifier);
   const policy = riskLadderPolicy({ discharge: STEP_APPROVAL_DISCHARGE });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
