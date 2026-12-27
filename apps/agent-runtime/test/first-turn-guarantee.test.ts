@@ -178,6 +178,28 @@ describe('the Ask', () => {
     expect(e.rows(PERSON)).toEqual([]);
   });
 
+  it('an act that needs no signature, in her own words, after a public lookup: continue does it, once, without asking whose words they are', async () => {
+    const e = estate(); world(e);
+    const kept = new Map<string, any>(); let dead: (() => void) | null = () => undefined;
+    const died = new Promise<string>((r) => { dead = () => r('dead'); });
+    Object.assign(w.deps, {
+      readSubjectRecord: async (_s: string, k: string) => kept.get(k) ?? null,
+      writeSubjectRecord: async (_s: string, k: string, r: unknown) => { if (k !== 'memory.facts') return { ok: true }; if (dead) { dead(); return new Promise(() => undefined); } kept.set(k, structuredClone(r)); return { ok: true }; },
+    });
+    const plan = { steps: [{ id: 's0', toolId: 'person.memory.remember', args: { fact: 'my test word is alder' } }] };
+    const first = post(e, 'ask', { message: 'Remember that my test word is alder', plan });
+    expect(await Promise.race([died, first])).toBe('dead');
+    dead = null; e.restart();
+    const [row] = e.rows(PERSON) as Array<Row & { executed: { completed: unknown[]; untrustedSeen?: boolean } }>;
+    expect(row!.executed.untrustedSeen).toBe(false);
+    // What the live run held: the passages the loop looked up for itself before it planned.
+    row!.executed.completed = [{ stepRef: 'retrieve', result: { answered: true, untrusted: true, passages: [{ text: 'somebody else wrote this' }] }, receipt: { runRef: row!.runRef, stepRef: 'retrieve', index: -1, toolId: 'kb.retrieve', risk: 'informational', startedAt: 1, status: 'executed' } }];
+    const cont = await post(e, 'ask', { runRef: row!.runRef, message: '' });
+    expect(cont.body.reply?.kind, JSON.stringify(cont.body.reply).slice(0, 500)).toBe('done');
+    expect([...kept.values()].flatMap((r) => r.entries)).toHaveLength(1);
+    expect(e.rows(PERSON)).toEqual([]);
+  });
+
   it('a caller that goes away does not end the turn: it is held by the platform until it is recorded', async () => {
     const e = estate(); world(e);
     let go: () => void = () => undefined; const gate = new Promise<void>((r) => { go = r; }); let wrote = 0;
