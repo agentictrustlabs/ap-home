@@ -185,7 +185,35 @@ export function pinnedChainPort(options: PinnedChainOptions) {
       return { number: quantity(b.number), hash: b.hash, stateRoot: b.stateRoot, timestamp: quantity(b.timestamp) };
     },
   };
-  const verified = verifiedBlockReader(finality, numbered, epoch);
+  // SENT WITH THE HEAD (spec 466 L49). A read at the head was sent only after this reader had confirmed it holds that
+  // block, though its question was complete the moment the finality service named the hash. Both now travel together:
+  // one crossing instead of two. The same read, pinned to the same hash. Its answer is given to nobody until the block
+  // is confirmed (`at` refuses a height that is not), and an answer at a fixed block cannot change, so it is asked once.
+  type Read = { address: Address; abi: Abi | readonly unknown[]; functionName: string; args?: readonly unknown[] };
+  const answers = new Map<string, Promise<ViemHex>>();
+  const standing: Read[] = [];
+  const paramsOf = (input: Read) => ({ abi: input.abi as Abi, functionName: input.functionName, args: input.args ?? [] });
+  const ask = (input: Read, pin: { blockHash: Hex; requireCanonical: boolean }): Promise<ViemHex> => {
+    const question = encodeFunctionData(paramsOf(input));
+    const key = [pin.blockHash, input.address.toLowerCase(), question].join(':');
+    let answer = answers.get(key);
+    if (!answer) {
+      answer = rpc('eth_call', [{ to: input.address, data: question }, pin]).then(data);
+      answers.set(key, answer);
+      // A failed read is met by whoever asked for it, and is never kept.
+      answer.catch(() => { answers.delete(key); });
+      while (answers.size > 32) answers.delete(answers.keys().next().value!);
+    }
+    return answer;
+  };
+  let named: Promise<Checkpoint | null> | null = null;
+  const verified = verifiedBlockReader({
+    verifiedHead() {
+      const point = named = finality.verifiedHead();
+      point.then((p) => { if (p && hash32(p.hash)) for (const read of standing) void ask(read, { blockHash: p.hash, requireCanonical: true }).catch(() => undefined); }).catch(() => undefined);
+      return point;
+    },
+  }, numbered, epoch);
   const at = (blockNumber: bigint) => {
     const blockHash = pinned.get(blockNumber);
     if (!blockHash) throw Error('unpinned_read');
@@ -212,9 +240,8 @@ export function pinnedChainPort(options: PinnedChainOptions) {
   // `any`: the callers' ports each name their own ABI and result type; the decoded value is theirs to check.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async function call(input: { address: Address; abi: Abi | readonly unknown[]; functionName: string; args?: readonly unknown[]; blockNumber: bigint }): Promise<any> {
-    const params = { abi: input.abi as Abi, functionName: input.functionName, args: input.args ?? [] };
-    const out = data(await rpc('eth_call', [{ to: input.address, data: encodeFunctionData(params) }, at(input.blockNumber)]));
-    return decodeFunctionResult({ ...params, data: out });
+    const out = await ask(input, at(input.blockNumber));
+    return decodeFunctionResult({ ...paramsOf(input), data: out });
   }
   return {
     async getChainId(): Promise<number> {
@@ -227,6 +254,8 @@ export function pinnedChainPort(options: PinnedChainOptions) {
       return 'blockNumber' in input ? numbered.getBlock(input) : head();
     },
     readContract: call,
+    /** A read this port's owner makes at every head: sent beside the head from now on. It decides nothing. */
+    ahead(read: Read): void { if (standing.length < 8) standing.push(read); },
     async getCode(input: { address: Address; blockNumber: bigint }): Promise<ViemHex | undefined> {
       const code = data(await rpc('eth_getCode', [input.address, at(input.blockNumber)]));
       return code === '0x' ? undefined : code;
@@ -237,7 +266,9 @@ export function pinnedChainPort(options: PinnedChainOptions) {
      * this reader must still hold that block at that height.
      */
     async readAtHead<T = unknown>(input: { address: Address; abi: Abi | readonly unknown[]; functionName: string; args?: readonly unknown[] }): Promise<T> {
-      const block = await head();
+      const taking = head();
+      void named?.then((p) => p && hash32(p.hash) ? ask(input, { blockHash: p.hash, requireCanonical: true }) : undefined).catch(() => undefined);
+      const block = await taking;
       const out = await call({ ...input, blockNumber: block.number });
       if ((await numbered.getBlock({ blockNumber: block.number })).hash !== block.hash) throw Error('head_not_canonical');
       return out as T;

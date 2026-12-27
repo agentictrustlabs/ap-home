@@ -9810,6 +9810,9 @@ app.post('/custody/oidc/bootstrap', async (c) => {
 
   const gate = await verifyCustodySession(body.session, gateCfg);
   if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status as 400);
+  // The estate's credentials are asked for the moment this answers, and every step of that needs the town's verified
+  // head. Have it ready by then (spec 466 L49). The answer is not used here and its failure changes nothing.
+  try { c.executionCtx.waitUntil(Promise.resolve(c.env.TOWN_FINALITY?.verifiedHead()).catch(() => undefined)); } catch { /* no execution context (a test) */ }
 
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {

@@ -57,24 +57,23 @@ export interface ProfileReader {
     Promise<{number:bigint;hash:Hex32;timestamp:bigint}>;
   readContract(input:{address:Address;abi:typeof profile;functionName:'getBytes32Property';
     args:readonly [Address,Hex32];blockNumber:bigint}):Promise<Hex32>;
+  /** A read made at every head, sent beside the head (verified-chain.ts). Optional: a reader without it asks after. */
+  ahead?(read:{address:Address;abi:typeof profile;functionName:'getBytes32Property';args:readonly [Address,Hex32]}):void;
 }
 
 /** Read the latest and finalized state through the installation's approved
  * RPC. An unfinalized change, stale block, reorg or absent finality stops use. */
 /**
- * One reading of the chain at a verified head. The reading is consistent or it is refused: the head it started at is
- * still the head when it ends, and the commitment is the same at both.
- *
- * A block that arrives DURING a reading is `publication_not_final` too. The town's blocks come on a period, and a
- * publication makes many readings over tens of seconds, so one of them crosses a block boundary on almost every act.
- * That reading says nothing against the publication: the same reading is therefore made again, at most `readings`
- * times in all. Each is the whole check from the start; nothing from a refused reading is kept, and a state that is
- * not final is refused every time.
+ * One reading of the chain at a verified head. The reading is consistent or it is refused: the block it started at is
+ * still canonical when it ends, and the commitment is the same at the head it ended on, whichever block that is.
+ * A reading that was refused is made again, at most `readings` times in all. Each is the whole check from the start;
+ * nothing from a refused reading is kept, and a state that is not final is refused every time.
  */
 export function createStatusFinalityReader(config:StatusProfile, client:ProfileReader, now:()=>number, readings=3) {
   const pin = Object.freeze({...config});
   validate(pin);
   if (!Number.isSafeInteger(readings) || readings < 1 || readings > 5) throw Error('invalid_status_profile');
+  client.ahead?.({address:pin.resolver,abi:profile,functionName:'getBytes32Property',args:[pin.issuer,pin.predicate]});
   const once = async (): Promise<Snapshot> => {
     // The chain id is asked beside the head and checked before anything is read at it.
     const [chainId,block,tip] = await Promise.all([client.getChainId(),client.getBlock({blockTag:'finalized'}),client.getBlock({blockTag:'latest'})]);

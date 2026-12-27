@@ -459,8 +459,8 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       const opened = await w.post('/v1/estate-membership/open',
         { member, custody: { kind: 'eoa', address: eoa }, operation: hex('a', 64), observedAt: at, expiresAt: at + 300 }, tokens.caller);
       expect(await opened.json()).toMatchObject({ state: 'open' });
-      // One reading is the commitment at the final block and at the tip: two calls. One request, one reading.
-      expect(commitments() - reads0).toBe(2);
+      // The final block and the tip are one block here, so the commitment is asked for once. One request, one reading.
+      expect(commitments() - reads0).toBe(1);
       expect(w.out.accreditation - asks0).toBe(1);
       // A reservation reads no credential's history: the unique slot record is the claim (spec 466 L15).
       expect(w.out.opens.filter((o) => o === 'read vault:credential.status:*').length).toBe(replays0);
@@ -469,7 +469,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       const again = await w.post('/v1/estate-membership/open',
         { member: hex('4'), custody: { kind: 'eoa', address: eoa }, operation: hex('b', 64), observedAt: at, expiresAt: at + 300 }, tokens.caller);
       expect(again.status).toBe(200);
-      expect(commitments() - reads1).toBe(2);
+      expect(commitments() - reads1).toBe(1);
       expect(w.out.accreditation - asks1).toBe(1);
       // The operator's line: the step, the status, numbers by fixed name, and nothing about the person.
       const line = lines.find((l) => l.kind === 'issuer_request')!;
