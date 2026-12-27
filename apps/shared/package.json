@@ -33,6 +33,10 @@
       "types": "./src/near-authority.ts",
       "import": "./src/near-authority.ts"
     },
+    "./call-times": {
+      "types": "./src/call-times.ts",
+      "import": "./src/call-times.ts"
+    },
     "./authority-observations": {
       "types": "./src/authority-observations.ts",
       "import": "./src/authority-observations.ts"

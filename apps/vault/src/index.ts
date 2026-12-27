@@ -11,6 +11,7 @@ import { reservedIssuerResource } from './credential-status-store.js';
 import { commitCatalog, getStoredCatalogRecords, readVaultRecordData, writeVaultRecord } from './catalog-store.js';
 import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
 import { Hono } from 'hono';
+import { logCallTimes, timeCall, timedDb } from '@ap-home/shared/call-times';
 import { gatewaySecrets, scrubResponse } from './secret-scrub.js';
 import { withPosture, withPostureScope, noteObservation, fromEvidence, postureHealth } from './audit-posture.js';
 import {
@@ -663,8 +664,8 @@ function nearChainReaders(env: NearAuthorityEnv): VaultChainReaders {
   const at = (subject: string) => nearAuthority(env, subject) as NonNullable<ReturnType<typeof nearAuthority>>;
   return vaultChainReaders({
     reader: {
-      isDelegationRevoked: (hash) => at(hash).revoked(scope, hash),
-      isSessionDelegationAccepted: (principal, hash) => at(principal).accepted(scope, principal, hash),
+      isDelegationRevoked: (hash) => timeCall('chain revoked', () => at(hash).revoked(scope, hash)),
+      isSessionDelegationAccepted: (principal, hash) => timeCall('chain accepted', () => at(principal).accepted(scope, principal, hash)),
     },
     cache: { verifySignature: (input) => nearReads(env, 'private-read').verifySignature(input) },
   });
@@ -2559,7 +2560,12 @@ export async function pruneExpiredJtis(db: D1Database, batches = 40, batch = 2_5
 }
 
 export default {
-  fetch: app.fetch,
+  // Ring 0 spec 466 L38: a tool call says where its time went (names and milliseconds only).
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    const { pathname } = new URL(request.url);
+    if (!pathname.startsWith('/tools/')) return app.fetch(request, env, ctx);
+    return logCallTimes('vault-call', pathname, async () => app.fetch(request, env.DB ? { ...env, DB: timedDb(env.DB) } : env, ctx));
+  },
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Two steps, IN SEQUENCE on the one D1 (concurrent big deletes drew "D1 DB is overloaded"); a failure in one never
     // blocks the other.

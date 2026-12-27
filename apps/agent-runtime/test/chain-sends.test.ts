@@ -69,7 +69,7 @@ describe('the chain-writing routes run beside the chain (spec 466 L35)', () => {
     expect(lines).toHaveLength(1);
     const said = JSON.parse(lines[0]!);
     expect(said.route).toBe('/account/submit-call-userop');
-    expect(said.calls.map((c: unknown[]) => c[0]).sort()).toEqual(['eth_getCode', 'kms.example']);
+    expect(said.calls.map((c: unknown[]) => c[0]).sort()).toEqual(['eth_getCode', 'kms.example/sign']);
     expect(lines[0]).not.toMatch(/secret|0xabc|0x12|\/v1/);
   });
   it('never sends twice: the object failing is the answer', async () => {
