@@ -7623,7 +7623,7 @@ export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): 
   // signature — the Home's ceremonies included: their ops are built here and only signed in the browser. Unset, the
   // builders are untouched. A setting this code cannot honour throws here, before anything is built.
   // An op a person signs in the browser can sit longer than the gateway's default ten minutes, so it asks for an hour.
-  return withPaymasterService(client, { setting: paymasterServiceOf(env), rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), entryPoint: env.ENTRY_POINT as Address, ...(o.signedInBrowser ? { context: BROWSER_SIGNED_CONTEXT } : {}) });
+  return withPaymasterService(client, { setting: paymasterServiceOf(env), rpcUrl: env.RPC_URL, ...(o.signedInBrowser ? { context: BROWSER_SIGNED_CONTEXT } : {}) });
 }
 
 /**

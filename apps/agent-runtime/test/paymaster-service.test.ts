@@ -8,11 +8,11 @@
 // against the hash of the op AS BUILT, which is what the contract recovers.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { AgentAccountClient, entryPointAbi, packGasLimits, type PackedUserOperation } from '@agenticprimitives/agent-account';
-import { concat, encodeAbiParameters, keccak256, recoverMessageAddress, toFunctionSelector, type Address, type Hex } from 'viem';
+import { concat, encodeAbiParameters, encodeFunctionData, keccak256, recoverMessageAddress, toFunctionSelector, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   BROWSER_SIGNED_CONTEXT, BROWSER_SIGNED_VALIDITY_S, PaymasterServiceConfigError, PaymasterServiceError, erc7677PaymasterSource, paymasterServiceOf, redactUrl,
-  sponsorUserOperation, withPaymasterService, type PaymasterDataSource,
+  withPaymasterService, type PaymasterDataSource,
 } from '@ap-home/shared/paymaster-service';
 import app, { accountClient, paymasterSignaturesOf } from '../src/index.js';
 import { rpcProxyCheck } from '../src/rpc-proxy.js';
@@ -126,15 +126,16 @@ describe('the runtime\'s one build path (accountClient) under each setting', () 
     const built = await accountClient(runtimeEnv({ PAYMASTER_SERVICE: 'chain-gateway' })).buildCallUserOp({ sender: SENDER, callData: '0x1234', paymaster: PAYMASTER, callGasLimit: 100_000n });
     expect(await townSigned(built.userOp)).toBe(true);
     expect(pmCalls()).toEqual([{ url: RPC, method: 'pm_getPaymasterData' }]); // the RPC URL, token and all: no new secret
-    expect(built.userOpHash).toBe(hashed.at(-1)); // re-hashed after the paymaster data went in
-    expect(hashed).toHaveLength(2);
+    expect(built.userOpHash).toBe(hashed.at(-1));
+    expect(hashed).toHaveLength(1); // hashed once, with the paymaster data in it: never unsponsored first
+    expect(hashed[0]).toBe(keccak256(encodeFunctionData({ abi: entryPointAbi, functionName: 'getUserOpHash', args: [built.userOp] } as never)));
     expect(built.userOp.signature).toBe('0x');
   });
   it('chain-gateway: a deploy op sends the factory and its data as ERC-7677 asks, and is town-signed', async () => {
     const built = await accountClient(runtimeEnv({ PAYMASTER_SERVICE: 'chain-gateway' })).buildDeployUserOpForAgentAccount({ spec: { custodians: [TOWN_KEY.address], salt: 0n }, paymaster: PAYMASTER });
     expect(built.userOp.initCode.toLowerCase().startsWith(FACTORY)).toBe(true);
     expect(await townSigned(built.userOp)).toBe(true);
-    expect(built.userOpHash).toBe(hashed.at(-1));
+    expect(hashed).toEqual([built.userOpHash]);
   });
   it('unset: the builders are the package\'s own — no paymaster service is asked, the op names the paymaster only', async () => {
     const client = accountClient(runtimeEnv());
@@ -205,50 +206,36 @@ describe('the browser cannot borrow the runtime\'s token for a sponsorship', () 
   });
 });
 
-describe('sponsorUserOperation / withPaymasterService (the bridge until agent-account carries it)', () => {
-  const op = (pmd: Hex = concat([PAYMASTER, ('0x' + (50_000).toString(16).padStart(32, '0')) as Hex, ('0x' + '0'.repeat(32)) as Hex])): PackedUserOperation => ({
-    sender: SENDER, nonce: 7n, initCode: '0x', callData: '0xabcd', accountGasLimits: packGasLimits(500_000n, 100_000n), preVerificationGas: 60_000n,
-    gasFees: packGasLimits(100_000_000n, 1_200_000_000n), paymasterAndData: pmd, signature: '0x',
-  });
-  const source = (answer: (p: unknown[]) => Promise<Record<string, unknown>>): PaymasterDataSource => erc7677PaymasterSource('https://gw.example.test/?k=t0k3n', (async (_u: unknown, init?: RequestInit) => {
-    const m = JSON.parse(String(init?.body)); return new Response(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: await answer(m.params) }), { headers: { 'content-type': 'application/json' } });
-  }) as typeof fetch);
-  const o = { chainId: CHAIN, entryPoint: ENTRY_POINT, paymaster: PAYMASTER };
-
-  it('asks for exactly the op (v0.7 fields, the gas limits it names) and packs the answer', async () => {
-    let asked: Record<string, string> = {};
-    const out = await sponsorUserOperation(op(), { ...o, source: source(async (p) => { asked = p[0] as Record<string, string>; return gatewayAnswer(p); }) });
-    expect(asked).toMatchObject({ sender: SENDER, nonce: '0x7', callData: '0xabcd', verificationGasLimit: '0x7a120', callGasLimit: '0x186a0', preVerificationGas: '0xea60', maxPriorityFeePerGas: '0x5f5e100', maxFeePerGas: '0x47868c00', paymasterVerificationGasLimit: '0xc350', paymasterPostOpGasLimit: '0x0' });
-    expect(asked.factory).toBeUndefined();
-    expect(await townSigned(out)).toBe(true);
-  });
-  it('refuses an answer for another paymaster, a v0.6 answer, and an op already carrying paymaster data or naming another paymaster', async () => {
-    const other = ('0x' + '4'.repeat(40)) as Address;
-    await expect(sponsorUserOperation(op(), { ...o, source: source((p) => gatewayAnswer(p, { paymaster: other })) })).rejects.toThrow(/answered for/);
-    await expect(sponsorUserOperation(op(), { ...o, source: source(async () => ({ paymasterAndData: '0x' + '11'.repeat(20) })) })).rejects.toThrow(/v0.6/);
-    await expect(sponsorUserOperation(op(concat([op().paymasterAndData, '0x' + 'ab'.repeat(77) as Hex])), { ...o, source: source(gatewayAnswer) })).rejects.toThrow(/no paymaster data yet/);
-    await expect(sponsorUserOperation(op(concat([other, ('0x' + '0'.repeat(64)) as Hex])), { ...o, source: source(gatewayAnswer) })).rejects.toThrow(/another paymaster/);
+describe('withPaymasterService', () => {
+  it('refuses an answer for another paymaster, and a v0.6 answer; nothing is hashed', async () => {
+    const env = runtimeEnv({ PAYMASTER_SERVICE: 'chain-gateway' });
+    const build = () => accountClient(env).buildCallUserOp({ sender: SENDER, callData: '0x1234', paymaster: PAYMASTER, callGasLimit: 100_000n });
+    gateway = (p) => gatewayAnswer(p, { paymaster: ('0x' + '4'.repeat(40)) as Address });
+    await expect(build()).rejects.toThrow(/answered for/);
+    gateway = async () => ({ paymasterAndData: '0x' + '11'.repeat(20) });
+    await expect(build()).rejects.toThrow(/v0.6/);
+    expect(hashed).toEqual([]);
   });
   it('the service\'s own gas limits are the ones packed (it signed over them)', async () => {
-    const out = await sponsorUserOperation(op(), { ...o, source: source(async (p) => ({ ...(await gatewayAnswer(p)), paymasterVerificationGasLimit: '0x1' })) });
-    expect(BigInt('0x' + out.paymasterAndData.slice(42, 74))).toBe(1n);
+    gateway = async (p) => ({ ...(await gatewayAnswer(p)), paymasterVerificationGasLimit: '0x1' });
+    const { userOp } = await accountClient(runtimeEnv({ PAYMASTER_SERVICE: 'chain-gateway' })).buildCallUserOp({ sender: SENDER, callData: '0x1234', paymaster: PAYMASTER, callGasLimit: 100_000n });
+    expect(BigInt('0x' + userOp.paymasterAndData.slice(42, 74))).toBe(1n);
   });
-  it('wraps both builders in place (buildUserOp too), refuses a second signer, and leaves a client alone when unset', async () => {
-    const calls: string[] = [];
+  it('hands both builders the service (buildUserOp too), refuses a second signer, and leaves a client alone when unset', async () => {
+    const calls: [string, unknown][] = [];
+    const built = { userOp: {} as PackedUserOperation, userOpHash: '0x' as Hex, sender: SENDER };
     const fake = {
-      async buildCallUserOp(_: Record<string, unknown>) { calls.push('call'); return { userOp: op(), userOpHash: '0xstale' as Hex, sender: SENDER }; },
-      async buildDeployUserOpForAgentAccount(_: Record<string, unknown>) { calls.push('deploy'); return { userOp: op(), userOpHash: '0xstale' as Hex, sender: SENDER }; },
+      async buildCallUserOp(o: Record<string, unknown>) { calls.push(['call', o.paymasterService]); return built; },
+      async buildDeployUserOpForAgentAccount(o: Record<string, unknown>) { calls.push(['deploy', o.paymasterService]); return built; },
       async buildUserOp(p: Record<string, unknown>) { return this.buildCallUserOp(p); },
     };
-    const same = withPaymasterService({ ...fake }, { setting: null, rpcUrl: RPC, chainId: CHAIN, entryPoint: ENTRY_POINT });
-    expect((await same.buildCallUserOp({ paymaster: PAYMASTER })).userOpHash).toBe('0xstale');
-    const c = withPaymasterService(fake, { setting: 'chain-gateway', rpcUrl: RPC, chainId: CHAIN, entryPoint: ENTRY_POINT, source: source(gatewayAnswer), hashOf: async () => '0xfresh' as Hex });
-    for (const b of [await c.buildCallUserOp({ paymaster: PAYMASTER }), await c.buildDeployUserOpForAgentAccount({ paymaster: PAYMASTER }), await c.buildUserOp({ paymaster: PAYMASTER })]) {
-      expect(b.userOpHash).toBe('0xfresh');
-      expect(await townSigned(b.userOp)).toBe(true);
-    }
+    await withPaymasterService({ ...fake }, { setting: null, rpcUrl: RPC }).buildCallUserOp({ paymaster: PAYMASTER });
+    const source: PaymasterDataSource = { getPaymasterData: async () => { throw new Error('not asked here'); } };
+    const c = withPaymasterService(fake, { setting: 'chain-gateway', rpcUrl: RPC, source, context: BROWSER_SIGNED_CONTEXT });
+    await c.buildCallUserOp({ paymaster: PAYMASTER }); await c.buildDeployUserOpForAgentAccount({ paymaster: PAYMASTER }); await c.buildUserOp({ paymaster: PAYMASTER });
     await expect(c.buildCallUserOp({ paymaster: PAYMASTER, verifyingPaymaster: { signFn: async () => '0x' } })).rejects.toThrow(PaymasterServiceConfigError);
-    expect(calls).toEqual(['call' /* the unset client's own */, 'call', 'deploy', 'call' /* buildUserOp → buildCallUserOp */]); // the refused one built nothing
+    const asked = { client: source, context: BROWSER_SIGNED_CONTEXT };
+    expect(calls).toEqual([['call', undefined], ['call', asked], ['deploy', asked], ['call', asked]]); // the refused one built nothing
   });
   it('redacts the gateway URL and any token from what an error says', () => {
     expect(redactUrl(`failed: https://gw.example.test/?k=t0k3n body`, 'https://gw.example.test/?k=t0k3n')).toBe('failed: <chain gateway> body');
