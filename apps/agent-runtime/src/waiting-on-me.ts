@@ -6,6 +6,7 @@
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import type { Address } from 'viem';
 import { isExpired, type SuspendedRunV1 } from './harness-runs.js';
+import { isUnsettled, stillWorking } from './run-turn.js';
 import { invitationsOf, type InvitationsDeps } from './invitations-received.js';
 
 export const WAITING_LIST_CAPABILITY = 'person.waiting.list' as const;
@@ -14,14 +15,14 @@ export const WAITING_LIST_TOOL: ToolSpec = {
   id: WAITING_LIST_CAPABILITY,
   answers: ["what's waiting on me", 'what is waiting on me', 'what do i need to do', 'anything for me to do', 'what needs me', 'my to do', 'what needs my signature', 'what needs my attention'],
   description:
-    'WHAT IS WAITING ON THE PERSON — her agent\'s runs parked on her (a signature, an answer, a confirmation) and the '
+    'WHAT IS WAITING ON THE PERSON — her agent\'s runs parked on her (a signature, an answer, a confirmation, or one that stopped part way and may already have happened) and the '
     + 'invitations she has not accepted, each with where it is done. Use it for "what\'s waiting on me", "what do I need to do", '
     + '"anything that needs me". Her own records only. Args: none.',
   inputSchema: { type: 'object', properties: {} },
   establishes: 'lookup',
 };
 
-export interface WaitingItemV1 { kind: 'signature' | 'input' | 'confirmation' | 'invitation'; title: string; detail?: string; where: string; at?: number }
+export interface WaitingItemV1 { kind: 'signature' | 'input' | 'confirmation' | 'unsettled' | 'invitation'; title: string; detail?: string; where: string; at?: number }
 
 const KIND: Record<string, WaitingItemV1['kind']> = { signature: 'signature', authority: 'signature', data: 'input', confirmation: 'confirmation' };
 
@@ -31,6 +32,11 @@ export function waitingItems(person: string, runs: readonly SuspendedRunV1[], in
   const me = person.toLowerCase();
   const out: WaitingItemV1[] = [];
   for (const r of runs) {
+    // One that may already have acted, hers or her agent's own (a routine that stopped part way): it holds up the next act.
+    if (isUnsettled(r) && !stillWorking(r, now) && (String(r.asker).toLowerCase() === me || r.openToStewards)) {
+      out.push({ kind: 'unsettled', title: r.message.slice(0, 140), detail: r.awaiting?.kind === 'effect-uncertain' ? r.awaiting.prompt.slice(0, 200) : 'This stopped part way and may already have happened. Continue it or cancel it.', where: 'Today on your Home, under what needs you', at: r.updatedAt });
+      continue;
+    }
     const kind = r.awaiting ? KIND[r.awaiting.kind] : undefined;
     if (!kind || String(r.asker).toLowerCase() !== me || isExpired(r, now)) continue;
     out.push({ kind, title: r.message.slice(0, 140), detail: r.awaiting!.prompt.slice(0, 200), where: 'the Ask on your Home (Today lists it)', at: r.updatedAt });

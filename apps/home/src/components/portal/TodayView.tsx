@@ -31,7 +31,7 @@ function ItemRow({ item, ctx, cta }: { item: TodayItem; ctx?: CardCtx; cta?: str
     <>
       {item.state && <StatePill state={item.state} {...(item.native ? { native: item.native } : {})} compact />}
       {item.at && <span className="ui-row-time" title={new Date(item.at).toLocaleString()}>{relativeLabel(item.at)}</span>}
-      {item.runRef && ctx && <RunControls token={ctx.token} addressee={ctx.addressee} runRef={item.runRef} compact onCanceled={() => ctx.onCanceled(item.runRef!)} />}
+      {item.runRef && ctx && <RunControls token={ctx.token} addressee={ctx.addressee} runRef={item.runRef} compact {...(item.unsettled ? { unsettled: true } : {})} onCanceled={() => ctx.onCanceled(item.runRef!)} />}
       {cta && href && !item.runRef && <a className="ui-btn ui-btn--secondary ui-btn--sm" href={href}>{cta}</a>}
     </>
   );

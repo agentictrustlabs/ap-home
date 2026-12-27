@@ -28,6 +28,8 @@ export const runStoreFor = (env: RunStoreEnv) => durableObjectRunStore(env.A2A_T
 export function executedOf(
   recorded: { plan: unknown; [k: string]: unknown },
   live: { untrustedSeen?: boolean; obligations?: unknown[]; unwinding?: unknown; uncertain?: NonNullable<Checkpoint['executed']>['uncertain'] },
+  /** An earlier turn of this run died after claiming it: kept until the run ends (step-lifecycle.md §4). */
+  interrupted = false,
 ): NonNullable<Checkpoint['executed']> {
   return {
     plan: recorded.plan as never,
@@ -38,6 +40,7 @@ export function executedOf(
     // THE STEP THIS RUN MAY HAVE PERFORMED (`RunResult.uncertain`, orchestration `docs/step-lifecycle.md` §4), handed back
     // unchanged: with it no resume ends the run over that step.
     ...(live.uncertain ? { uncertain: live.uncertain } : {}),
+    ...(interrupted ? { interrupted: true as const } : {}),
   };
 }
 
@@ -45,13 +48,12 @@ export function executedOf(
  * CLAIM THE RUN BEFORE A TURN RUNS ANYTHING (spec 448 rule 4, I4; REVIEW L-4) — the minimal fence. A turn that resumes a
  * parked run first writes the checkpoint it loaded as that run's NEXT generation; the task object accepts only the
  * immediate successor, so of two turns that loaded the same checkpoint (the Home and a connected client, a double click)
- * exactly one claims it and the other runs nothing — an uncounted step is not performed twice by two resumes. What it does
- * not do: the later park/finish writes of the claiming turn are unfenced (as before), and a turn that crashes after its
- * claim leaves the run claimed until the next resume claims the generation after it.
+ * exactly one claims it and the other runs nothing — an uncounted step is not performed twice by two resumes. The claiming
+ * turn's later writes are fenced to it and a turn that dies leaves the row in flight: `run-turn.ts` holds the whole of it.
  */
-export async function claimRunForTurn(store: { save(cp: Checkpoint): Promise<unknown> }, loaded: Checkpoint): Promise<boolean> {
+export async function claimRunForTurn(store: { save(cp: Checkpoint): Promise<unknown> }, loaded: Checkpoint, mark: { inFlight?: true } = {}): Promise<boolean> {
   try {
-    await store.save({ ...loaded, generation: (loaded.generation ?? 0) + 1 });
+    await store.save({ ...loaded, generation: (loaded.generation ?? 0) + 1, ...mark });
     return true;
   } catch (e) {
     if (/advanced or finished by another turn/.test(e instanceof Error ? e.message : String(e))) return false;

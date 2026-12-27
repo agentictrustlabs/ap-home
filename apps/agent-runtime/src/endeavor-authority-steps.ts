@@ -18,6 +18,7 @@
 // question; the mandate is the authorization; and when it completes, the step's evidence is the RECEIPT —
 // the run, the mandate and (when the effect was on chain) the transaction — instead of a note claiming
 // it happened. A reader of the endeavor can tell the difference, which is the whole point.
+import { isUnsettled } from '@agenticprimitives/service-host';
 import type { HarnessRunCheckpointV1 } from './harness-runs.js';
 import type { Address } from 'viem';
 import { selectedProviderClause, type SelectedOfferBindingV1 } from './engagement-campaign.js';
@@ -234,7 +235,7 @@ export function engagesProvider(step: WorkStep, capability: string, ownOffers: R
   return null;
 }
 
-type RunOwner = Pick<HarnessRunCheckpointV1, 'asker' | 'openToStewards' | 'supplied'>;
+type RunOwner = Pick<HarnessRunCheckpointV1, 'asker' | 'openToStewards' | 'supplied'> & Partial<Pick<HarnessRunCheckpointV1, 'addressee' | 'inFlight' | 'executed' | 'awaiting'>>;
 
 /** The verified principal is derived server-side for this request. A run drops out
  * of shared stewardship as soon as the first answer is stored. */
@@ -247,12 +248,22 @@ export function claimableBy(checkpoint: RunOwner, caller: Address, verifiedPrinc
 /** Memoize only within one request, independently for each principal on a listing. */
 export function runAccess(caller: Address, oversees: (principal: Address) => Promise<boolean>) {
   const checks = new Map<Address, Promise<boolean>>();
+  const holds = (principal: Address): Promise<boolean> => {
+    if (!checks.has(principal)) checks.set(principal, Promise.resolve().then(() => oversees(principal)).catch(() => false));
+    return checks.get(principal)!;
+  };
   return async (cp: RunOwner): Promise<boolean> => {
     if (claimableBy(cp, caller)) return true;
-    if (!cp.openToStewards || cp.supplied.length !== 0) return false;
+    if (!cp.openToStewards) return false;
     const principal = cp.asker.toLowerCase() as Address;
-    if (!checks.has(principal)) checks.set(principal, Promise.resolve().then(() => oversees(principal)).catch(() => false));
-    return await checks.get(principal) === true && claimableBy(cp, caller, principal);
+    // A RUN THAT MAY ALREADY HAVE ACTED stands in the way of the agent's next act until someone settles it, so whoever answers
+    // for the agent it ran on can: also one that was given an answer, and one another agent asked for.
+    if (isUnsettled(cp) && cp.addressee) {
+      const at = cp.addressee.toLowerCase() as Address;
+      return at === caller.toLowerCase() || await holds(at) === true;
+    }
+    if (cp.supplied.length !== 0) return false;
+    return await holds(principal) === true && claimableBy(cp, caller, principal);
   };
 }
 
