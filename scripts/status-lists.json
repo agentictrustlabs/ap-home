@@ -1,0 +1,18 @@
+{
+  "issuers": [
+    {
+      "name": "AP1 estate (Member, Email)",
+      "issuer": "did:web:ap1.agenticprimitives.net:a:0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799",
+      "base": "https://ap1.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aap1-estate-connect-1",
+      "maxAgeMinutes": 180,
+      "minHoursLeft": 24
+    },
+    {
+      "name": "AP Commons names",
+      "issuer": "did:web:names.agenticprimitives.net:a:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20",
+      "base": "https://names.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aname-registered-v1",
+      "maxAgeMinutes": 180,
+      "minHoursLeft": 24
+    }
+  ]
+}
