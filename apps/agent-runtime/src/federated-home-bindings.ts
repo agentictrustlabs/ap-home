@@ -193,11 +193,11 @@ export function federatedHome(
   if (nameHolderService && nameIssuerService) {
     enrolments = {
       digest: credentialDigestOf,
-      async locate(name, scope) {
+      async locate(name, scope, standBy) {
         // Public coordinates of a public registration. No session or proof.
         const res = await nameIssuerService.fetch(new Request('https://issuers.internal/locate-name', {
           method:'POST', redirect:'manual', signal:canceled, headers:{'content-type':'application/json'},
-          body:JSON.stringify({name, subject:scope.subject}),
+          body:JSON.stringify({name, subject:scope.subject, ...(standBy ? {standBy:true} : {})}),
         }));
         if (res.status === 404) { await res.body?.cancel(); return null; }
         if (res.status !== 200 || res.redirected) throw Error('credential_service_refused');

@@ -84,6 +84,9 @@ async function brokerKeys(jwksUrl: string): Promise<VerifyKey[]> {
   return keys;
 }
 
+/** Have the Home's public keys here before they are needed. A failure is met by the check that needs them. */
+export const custodyKeysReady = (jwksUrl: string): Promise<unknown> => brokerKeys(jwksUrl).catch(() => undefined);
+
 export type GateResult =
   | { ok: true; subject: OidcSubject; sessionSub: string; rotation: number }
   | { ok: false; status: number; error: string };

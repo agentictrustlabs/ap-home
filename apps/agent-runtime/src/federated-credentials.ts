@@ -63,7 +63,8 @@ export type Enrolled = { operationId: string; quoteDigest: string; name: string;
 export type Membership = { operationId: string; holder: string };
 export interface NameEnrolments<Proof> {
   /** Null when this subject does not own that name now. */
-  locate(name: string, scope: HomeScope): Promise<unknown | null>;
+  /** `standBy`: the name was paid for a moment ago, so wait a few seconds for it to arrive. */
+  locate(name: string, scope: HomeScope, standBy?: boolean): Promise<unknown | null>;
   enrol(proof: Proof, registration: RegistrationWire): Promise<{ state: 'enrolled' | 'refused' }>;
   digest(value: object): string;
 }
@@ -175,7 +176,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
   async function act(input: JourneyAction): Promise<JourneyView> {
     // A name is looked up while the vault is read: neither needs the other, and the answer is public.
     const locating = input.action === 'enrol' && enrolments && typeof input.name === 'string' && namePattern.test(input.name)
-      ? { name: input.name, found: enrolments.locate(input.name, scope) } : undefined;
+      ? { name: input.name, found: enrolments.locate(input.name, scope, input.justClaimed === true) } : undefined;
     locating?.found.catch(() => undefined);
     const record = await vault.read(FEDERATED_HOME) as RecordV1 | null;
     requireThat(record === null || (record.type === 'ap.home-federated-credentials.v1' && record.subject === subject &&
@@ -484,7 +485,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       case 'enrol': {
         // A name this person already owns (ap-federation spec 464). Each step
         // is saved before the next, so a retry resumes and never repeats one.
-        exact(input, ['action', 'name']);
+        exact(input, input.justClaimed === true ? ['action', 'justClaimed', 'name'] : ['action', 'name']);
         requireThat(enrolments && !purchase && typeof input.name === 'string' && namePattern.test(input.name));
         let e = data.enrolment;
         let unsaved = false;
@@ -492,7 +493,7 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
         requireThat(!e || e.name === input.name || (!data.NameRegistered && e.state !== 'enrolled'));
         if (data.NameRegistered) break;
         if (!e || e.name !== input.name || e.state === 'refused') {
-          const found = await (locating?.name === input.name ? locating.found : enrolments.locate(input.name, scope));
+          const found = await (locating?.name === input.name ? locating.found : enrolments.locate(input.name, scope, input.justClaimed === true));
           if (found === null) throw new Error('name_not_owned');
           const registration = registrationWire(found, input.name, subject);
           const ids = enrolmentIds(enrolments.digest, registration);

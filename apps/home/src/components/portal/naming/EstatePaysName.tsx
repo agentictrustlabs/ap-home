@@ -20,6 +20,7 @@ import { readVerifiedEmails } from '../../../home/credentials';
 import { askEstateGate, buyNameEstatePays, buyNameWithAprim, commonsNameStateOf, loadEstateServices, readAprimBalance } from '../../../home/estate-services-client';
 import { APRIM_SYMBOL, aprim, coverageFrom, coverageLine, estateDisplayName, isBridged, type CommonsNameState, type Coverage, type EstateServicesPublic } from '../../../lib/estate-services';
 import { whitelabel } from '../../../whitelabel/config';
+import { chainReady } from '../../../lib/chain-ready';
 
 const OTHER = '__other__';
 /** How long the typing must rest before a name is asked about. */
@@ -33,16 +34,17 @@ interface NameProps {
   /** This chain's availability (the card's own check) — used only when Commons IS this chain. */
   available: boolean;
   onDone: (name: string) => void;
+  onPaid?: (name: string) => void;
 }
 
 export function EstatePaysName(props: NameProps) {
   const [cfg, setCfg] = useState<EstateServicesPublic | null>(null);
   useEffect(() => { void loadEstateServices().then(a => setCfg(a.enabled ? a : null)); }, []);
-  const { owner, tld, token, onDone } = props;
+  const { owner, tld, token, onDone, onPaid } = props;
   if (!cfg || !cfg.coin.commonsSubregistries[tld]) return null;
   const scope = [cfg.coin.chainId, cfg.coin.commonsChainId, cfg.coin.commonsSubregistries[tld], owner, tld].join(':').toLowerCase();
   if (!isBridged(cfg.coin)) return <NameOffer key={scope} {...props} cfg={cfg} />;
-  return <CommonsClaim key={scope} scope={scope} owner={owner} tld={tld} token={token} onDone={onDone}>
+  return <CommonsClaim key={scope} scope={scope} owner={owner} tld={tld} token={token} onDone={onDone} {...(onPaid ? { onPaid } : {})}>
     {submitted => <>{props.children}<NameOffer {...props} cfg={cfg} submitted={submitted} /></>}
   </CommonsClaim>;
 }
@@ -116,6 +118,7 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
     if (!cfg?.credits || cfg.protectedNaming || !token || label.length < 3) return;
     let live = true;
     const t = setTimeout(async () => {
+      chainReady(); // the claim that may follow writes to the chain
       const a = await askEstateGate(token, { kind: 'naming', preview: true, label, tld, ...(badgeEmail ? { email: badgeEmail } : {}) });
       // Before an email is named, the gate answers `badge_required / need: email`: the line asks for one.
       if (live) setAnswer({ about: asking, said: a });

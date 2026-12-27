@@ -118,6 +118,7 @@ import { buildSubregistryRegisterCall, buildSubregistryCommitCall, generateClaim
 import { AgentNamingClient } from './rooted-naming.js';
 import {
   verifyCustodySession,
+  custodyKeysReady,
   verifyHomeSession,
   verifyRelyingIdToken,
   verifyOwnRecordsSession,
@@ -13349,7 +13350,10 @@ async function resignIssuerStatusLists(env: Env): Promise<void> {
 }
 
 /** Spec 466 L35 — the chain-writing routes, run beside the chain where the estate places them. */
-export const ChainSends = chainSendsObject<Env>((request, env, ctx) => app.fetch(request, env, ctx));
+export const ChainSends = chainSendsObject<Env>((request, env, ctx) => app.fetch(request, env, ctx), (env) => Promise.allSettled([
+  ...(env.BROKER_JWKS_URL ? [custodyKeysReady(env.BROKER_JWKS_URL)] : []),
+  createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) }).getBlockNumber(),
+]));
 
 export default {
   fetch: withChainSends<Env>((request, env, ctx) => app.fetch(request, env, ctx)),

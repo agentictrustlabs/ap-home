@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('cloudflare:workers', () => ({ DurableObject: class { constructor(readonly ctx: unknown, readonly env: unknown) {} } }));
-import { CHAIN_SENDS, chainSendsObject, withChainSends } from '../src/chain-sends.js';
+import { CHAIN_READY, CHAIN_SENDS, chainSendsObject, withChainSends } from '../src/chain-sends.js';
 
 const post = (path: string) => new Request('https://a2a.example' + path, { method: 'POST', body: '{"session":"s"}', headers: { 'x-from': 'home' } });
 const ctx = { waitUntil() {} } as never;
@@ -49,6 +49,22 @@ describe('the chain-writing routes run beside the chain (spec 466 L35)', () => {
     await none.serve(post('/account/submit-call-userop'), none.env, ctx);
     expect(none.asked).toEqual([]);
     expect((await s.object.fetch(post('/custody/oidc/sign'))).status).toBe(404);
+  });
+  it('wakes every object beside the chain when someone is about to need one, and runs no route (L45)', async () => {
+    const s = site(), kept: Promise<unknown>[] = [];
+    const answer = await s.serve(new Request('https://a2a.example' + CHAIN_READY, { method: 'POST', body: 'x', headers: { authorization: 'Bearer s' } }),
+      s.env, { waitUntil: (p: Promise<unknown>) => kept.push(p) } as never);
+    expect([answer.status, await answer.text()]).toEqual([204, '']);
+    await Promise.all(kept);
+    expect(s.asked.map((a) => a.name)).toEqual([0, 1, 2, 3].map((n) => `chain-sends-${n}@wnam`));
+    expect(s.ran).toEqual([]);
+    const ready = vi.fn(async () => { throw new Error('keys unavailable'); });
+    const Woken = chainSendsObject<object>(async () => new Response('ran'), ready) as never as new (c: unknown, e: unknown) => { fetch(r: Request): Promise<Response> };
+    expect((await new Woken({}, s.env).fetch(post(CHAIN_READY))).status).toBe(204);
+    expect(ready).toHaveBeenCalledWith(s.env);
+    const none = site('');
+    expect((await none.serve(post(CHAIN_READY), none.env, ctx)).status).toBe(204);
+    expect(none.asked).toEqual([]);
   });
   it('says where the time went by name only', async () => {
     const real = globalThis.fetch, lines: string[] = [];

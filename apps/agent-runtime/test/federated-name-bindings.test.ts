@@ -105,6 +105,16 @@ it('enrols an owned name through the naming holder and issuer only', async () =>
   expect(f.unused).not.toHaveBeenCalled();
 });
 
+it('asks the issuer to stand by only for a name paid for a moment ago (L44)', async () => {
+  for (const justClaimed of [true, undefined] as const) {
+    const f = setup();
+    await f.home().act({ action: 'enrol', name: 'sample.me', ...(justClaimed ? { justClaimed } : {}) });
+    expect(f.issuerCalls.filter(c => c.path === '/locate-name').map(c => c.body)).toEqual([
+      { name: 'sample.me', subject: scope.subject, ...(justClaimed ? { standBy: true } : {}) }]);
+  }
+  await expect(setup().home().act({ action: 'enrol', name: 'sample.me', justClaimed: false } as never)).rejects.toThrow();
+});
+
 it('reports a name the person does not own, and a considered refusal, without guessing', async () => {
   let f = setup({ locate: Response.json({ state: 'unknown' }, { status: 404 }) });
   await expect(f.home().act({ action: 'enrol', name: 'sample.me' })).rejects.toThrow('name_not_owned');

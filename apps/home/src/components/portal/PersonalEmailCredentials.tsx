@@ -60,9 +60,9 @@ export function PersonalEmailCredentials({ onConnect = false, layout }: {
     }}
     readSignInEmail={readSignInEmail}
     {...(agentName ? { ownedName: agentName } : {})}
-    {...(!onConnect && !agentName && route === 'commons' ? { claimName: (claimed: (name: string) => void) =>
+    {...(!onConnect && !agentName && route === 'commons' ? { claimName: (claimed: (name: string) => void, paid: (name: string) => void) =>
       <CommonsNameCard owner={agentAddress} via={resolveVia(profile?.credential as string | undefined, session.via)}
-        token={session.token} tld={NEW_PERSON_TLD} onDone={name => { void refreshProfile?.(); claimed(name); }} /> } : {})}
+        token={session.token} tld={NEW_PERSON_TLD} onPaid={paid} onDone={name => { void refreshProfile?.(); claimed(name); }} /> } : {})}
     readSavedEmails={() => savedEmails(agentAddress)}
     confirmCustody={<ConfirmSession action="manage federation credentials" />} />;
 }
