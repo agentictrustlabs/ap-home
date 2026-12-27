@@ -64,6 +64,8 @@ test('a release binding is a closed list of public names and values', () => {
   assert.deepEqual(with_((r) => { r.home.vars.FEDERATED_PROTECTED_NAMING = 'true'; }), ['releaseBindings.home.vars.FEDERATED_PROTECTED_NAMING']);
   assert.deepEqual(with_((r) => { r.home.vars.ESTATE_EMAIL_CREDENTIAL = 'yes'; }), ['releaseBindings.home.vars.ESTATE_EMAIL_CREDENTIAL']);
   assert.deepEqual(with_((r) => { r.home.vars.ESTATE_EMAIL_CREDENTIAL = 'true'; }), []);
+  assert.deepEqual(with_((r) => { r.home.vars.ESTATE_ACCOUNT_EMAIL = 'yes'; }), ['releaseBindings.home.vars.ESTATE_ACCOUNT_EMAIL']);
+  assert.deepEqual(with_((r) => { r.home.vars.ESTATE_ACCOUNT_EMAIL = 'true'; }), []);
   assert.deepEqual(with_((r) => { r.vault = {}; }), ['releaseBindings.']);
   assert.deepEqual(releaseBindingFindings({ ...decl, homeProvider: 'vercel' }).map((f) => f.what), ['releaseBindings.home.vars.FEDERATED_PROTECTED_NAMING']);
   assert.deepEqual(releaseBindingFindings({ ...decl, extras: { FEDERATED_HOME_ORIGIN: 'https://home.hope.example' } }).map((f) => f.what), ['releaseBindings.runtime.vars.FEDERATED_HOME_ORIGIN']);

@@ -111,7 +111,7 @@ export type EstateDeclaration = {
 export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string> } };
 export const RELEASE_RUNTIME_VAR = /^FEDERATED_(HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/;
 export const RELEASE_RUNTIME_SERVICE = /^(FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|NAME_HOLDER|NAME_ISSUERS)|HOLDER_HOME_AUTH)$/;
-export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL)$/;
+export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL|ESTATE_ACCOUNT_EMAIL)$/;
 const secretShaped = (text: string) => /"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
 /** What is wrong with a declaration's release bindings. Empty when it declares none. */
 export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): { what: string; detail: string }[] => {
@@ -149,6 +149,8 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
   if (origin !== undefined && origin !== `https://${d.homeHost}`) bad('runtime.vars.FEDERATED_HOME_ORIGIN', `must be this estate's Home, https://${d.homeHost}`);
   const email = r.home?.vars?.ESTATE_EMAIL_CREDENTIAL;
   if (email !== undefined && email !== 'true' && email !== 'false') bad('home.vars.ESTATE_EMAIL_CREDENTIAL', 'is true or false');
+  const accountEmail = r.home?.vars?.ESTATE_ACCOUNT_EMAIL;   // docs/runbooks/account-only-email.md
+  if (accountEmail !== undefined && accountEmail !== 'true' && accountEmail !== 'false') bad('home.vars.ESTATE_ACCOUNT_EMAIL', 'is true or false');
   return out;
 };
 /** One env's `[[env.<name>.services]]` bindings out of a wrangler.toml: binding name to `service` or `service#entrypoint`. */
