@@ -273,6 +273,9 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     let chainId: number;
     let ticketForName: ClaimTicketV1 | null = null;
     let ticketSig: Hex | null = null;
+    // The paid path asks Commons whether this person's claim is unused while the estate's own chain is read below
+    // (Ring 0 spec 466 L27). It is judged first, and nothing is signed before both pass.
+    let unused: ReturnType<typeof claimRefusal> | null = null;
     if (kind === 'naming') {
       service = coin.desk; chainId = coin.commonsChainId;
       if (body.preview && !body.ticket) {
@@ -300,9 +303,8 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
         if (t.expiry * 1000n <= BigInt(deps.now().getTime())) return json({ error: 'bad_ticket', detail: 'That ticket has expired; ask for a new one.' }, 400);
         // Recheck after validating the signed ticket. Eligibility may have
         // changed since the preview or since the ticket was issued.
-        const refused = await claimRefusal({ owner: person, tld, subregistry: sub,
+        unused = claimRefusal({ owner: person, tld, subregistry: sub,
           commonsChainId: coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL }, deps.commonsClaim);
-        if (refused) return json({ error: refused.error, detail: refused.detail }, refused.status);
         amount = t.price;
         bind = nameBind(t.parentNode, t.label);
         ticketForName = t; ticketSig = sig;
@@ -316,12 +318,19 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     // THE CHAIN: configured with this gate, the service listed, and what the rule may still pay for this person.
     const ch = deps.chain(e);
     let onChain: EstateOnChain; let left: bigint; let listed: boolean;
+    // The treasury is the one this Home declares when it declares one; a different one on chain is refused below.
+    const declaredFunds = credits.treasury ? ch.funds(coin.coin, credits.treasury as Address, coin.credits) : null;
+    declaredFunds?.catch(() => undefined);
+    const facts = Promise.all([
+      ch.estate(coin.credits, credits.estateId),
+      ch.left(coin.credits, credits.estateId, rule.ruleHash, person, rule.limit),
+      ch.listed(coin.credits, chainId, service, kindHash(kind)),
+    ]);
+    facts.catch(() => undefined);
+    const refusedClaim = await unused;
+    if (refusedClaim) return json({ error: refusedClaim.error, detail: refusedClaim.detail }, refusedClaim.status);
     try {
-      [onChain, left, listed] = await Promise.all([
-        ch.estate(coin.credits, credits.estateId),
-        ch.left(coin.credits, credits.estateId, rule.ruleHash, person, rule.limit),
-        ch.listed(coin.credits, chainId, service, kindHash(kind)),
-      ]);
+      [onChain, left, listed] = await facts;
     } catch { return json({ error: 'chain_unreadable', detail: 'The estate’s payments could not be read from the chain just now; try again in a moment.' }, 503); }
     if (onChain.treasury.toLowerCase() === ZERO || onChain.gate.toLowerCase() !== gate.address.toLowerCase()) {
       return json({ error: 'estate_not_configured', detail: 'The estate has not turned on paying for services with this Home’s gate yet.' }, 409);
@@ -337,7 +346,7 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     // either short the person's operation reverts at estimation. So it is refused here, in one sentence, and the
     // preview never says "covers". A read that fails refuses too: cover is never assumed.
     let funds: { allowance: bigint; balance: bigint };
-    try { funds = await ch.funds(coin.coin, onChain.treasury, coin.credits); }
+    try { funds = await (declaredFunds ?? ch.funds(coin.coin, onChain.treasury, coin.credits)); }
     catch { return json({ error: 'chain_unreadable', detail: 'The estate’s payments could not be read from the chain just now; try again in a moment.' }, 503); }
     const payable = funds.allowance < funds.balance ? funds.allowance : funds.balance;
     if (amount > payable) {

@@ -164,6 +164,19 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // persona's session names its seeded custodian EOA), never one in the body (audit 2026-12-02 H-15) — and the
   // question is asked for the session's OWN agent too: a login-grade session names no custody credential, and a
   // credential since removed from the account custodies nothing now (H-15 review).
+  // The questions below do not wait for each other's answer, so they are asked together (Ring 0 spec 466 L27). Each is
+  // public and is judged in the order written: the first refusal is the one given, and nothing is signed before all pass.
+  const name = `${label}.${tld}`;
+  const localRpc = (env as { RPC_URL?: string }).RPC_URL;
+  const childPreview = body.preview === true && body.child === true;
+  const rule = domainRule(e as { NAMING_DOMAIN_RULE?: string });
+  const asked = {
+    claim: body.desk === true && !childPreview ? claimRefusal({ owner, tld, subregistry, commonsChainId: chainId, chainId: CHAIN_ID, localRpc }) : null,
+    type: childPreview ? null : readOwnerType({ RPC_URL: localRpc }, owner),
+    price: body.desk === true ? commonsPriceOf({ subregistry, label, commonsChainId: chainId, chainId: CHAIN_ID, localRpc }) : null,
+    domain: rule === 'exact' ? exactDomainCheck(name, owner) : null,
+  };
+  for (const answer of Object.values(asked)) answer?.catch(() => undefined); // each is awaited, and its failure met, where it is judged
   const yours = await sessionCustodies(env as never, v.session, token, resolveOrigin(request, env), owner);
   if (!yours) return json({ error: 'not_yours', detail: 'A name is claimed by its agent’s custodian. This session’s credential does not custody that agent.' }, 403);
 
@@ -174,15 +187,13 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // custodying person as owner — the domain rule is proven by that person either way. The person's own type says
   // nothing about the child's, so it is not compared; the preview signs nothing, and the real ticket, asked for the
   // chartered child, meets the type rule in full. Only a preview may say `child`.
-  const childPreview = body.preview === true && body.child === true;
   let undeclared = false;
   if (body.desk === true && !childPreview) {
-    const refused = await claimRefusal({ owner, tld, subregistry, commonsChainId: chainId, chainId: CHAIN_ID,
-      localRpc: (env as { RPC_URL?: string }).RPC_URL });
+    const refused = await asked.claim;
     if (refused) return json({ error: refused.error, detail: refused.detail }, refused.status);
   }
   if (!childPreview) {
-    const typed = await readOwnerType(env as { RPC_URL?: string }, owner);
+    const typed = await asked.type;
     if (!typed) return json({ error: 'type_unreadable', detail: 'This agent’s type could not be read from the chain just now; try again in a moment.' }, 503);
     const violations = validateTypedClaim({ name: `${label}.${tld}`, subject: { agentType: typed.agentType, serviceRole: typed.serviceRole, agentSubtype: typed.agentSubtype } });
     undeclared = typed.agentType === null;
@@ -204,7 +215,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   let price: number;
   let priceUnits: bigint;
   if (body.desk === true) {
-    try { priceUnits = await commonsPriceOf({ subregistry, label, commonsChainId: chainId, chainId: CHAIN_ID, localRpc: (env as { RPC_URL?: string }).RPC_URL }); }
+    try { priceUnits = (await asked.price)!; }
     catch (err) { return json({ error: 'price_unreadable', detail: `AP Commons' price for ${label}.${tld} could not be read just now: ${String((err as Error).message).slice(0, 160)}` }, 503); }
     price = Number(priceUnits) / 1e6;
   } else {
@@ -222,9 +233,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     return !!p && p.handle.toLowerCase() === label && owner === person;
   })();
   // The domain rule.
-  const rule = domainRule(e as { NAMING_DOMAIN_RULE?: string });
   if (rule === 'exact' && !ownHandle) {
-    const x = await exactDomainCheck(`${label}.${tld}`, owner);
+    const x = (await asked.domain)!;
     if (x.unknown) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.' }, 503);
     if (x.registered && !x.proven) return json(domainTakenBody(`${label}.${tld}`, owner), 403);
   }
