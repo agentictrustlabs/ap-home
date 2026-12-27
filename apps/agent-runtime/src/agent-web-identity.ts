@@ -139,15 +139,15 @@ export async function webChainView(client: ChainReader, names: ChainReader, i: {
 
 // ── the person's own control ──
 export type WebIdentityAnswer = { status: 200 | 400 | 409; body: Record<string, unknown> };
-/** `status` · `publish` with her agent's signed statement · `withdraw`. The caller has proved her session and custody. */
+/** `status` (with the name her Home has for her, or none) · `publish` with her agent's signed statement · `withdraw`. The caller has proved her session and custody. */
 export async function webIdentityAction(input: unknown, p: WebIdentityPorts & {
   person: Address; chainId: number; nameRegistry: string;
-  /** The person's own name, as the chain has it. */
+  /** The name the chain lists for her account, if it lists one. */
   nameOf(agent: Address): Promise<string | null>;
   current(): Promise<WebIdentityRecord | null>;
   write(w: WebIdentityWrite): Promise<WebIdentityWritten>;
 }): Promise<WebIdentityAnswer> {
-  const c = input as { action?: unknown; statement?: unknown } | null, keys = Object.keys(c ?? {}).sort().join();
+  const c = input as { action?: unknown; statement?: unknown; name?: unknown } | null, keys = Object.keys(c ?? {}).sort().join();
   const subject = `eip155:${p.chainId}:${p.person}`;
   const no = (status: 400 | 409, error: string): WebIdentityAnswer => ({ status, body: { error } });
   if (c?.action === 'withdraw' && keys === 'action') {
@@ -155,16 +155,22 @@ export async function webIdentityAction(input: unknown, p: WebIdentityPorts & {
     return 'refused' in w ? no(409, w.refused) : { status: 200, body: { state: 'withdrawn', recorded: w.recorded } };
   }
   const publishing = c?.action === 'publish' && keys === 'action,statement';
-  if (!publishing && !(c?.action === 'status' && keys === 'action')) return no(400, 'invalid_action');
-  const name = await p.nameOf(p.person), label = name?.split('.')[0] ?? '';
-  const holder = name ? await p.holderOf(label) : null;
-  const mine = holder && holder.name === name && holder.agent.toLowerCase() === p.person ? holder : null, host = `${label}.${p.zone}`;
+  const offered = c?.action === 'status' && keys === 'action,name' && typeof c.name === 'string' && c.name.length <= 253 ? c.name : null;
+  if (!publishing && !offered && !(c?.action === 'status' && keys === 'action')) return no(400, 'invalid_action');
+  // The same reading of the statement a stranger's resolver makes: closed shape, then judged.
+  let statement: SignedAgentWebBindingV1 | null = null;
   if (publishing) {
-    if (!mine) return no(409, 'name_required');
-    // The same reading of the statement a stranger's resolver makes: closed shape, then judged.
-    let statement: SignedAgentWebBindingV1 | null = null;
     try { statement = agentWebBindingOf(buildAgentWebDidDocument(c!.statement as SignedAgentWebBindingV1)); } catch { /* said below */ }
     if (!statement) return no(400, 'statement_invalid');
+  }
+  // Which name: the one she signed, else the one her Home offers, else the one the chain lists for her account. A name
+  // claimed at a shared root has no such listing. None of the three is believed: it is hers when the chain says her
+  // account holds it.
+  const name = statement?.binding.agentName ?? offered ?? await p.nameOf(p.person), label = name?.split('.')[0] ?? '';
+  const holder = name && webLabel(`${label}.${p.zone}`, p.zone) ? await p.holderOf(label) : null;
+  const mine = holder && holder.name === name && holder.agent.toLowerCase() === p.person ? holder : null, host = `${label}.${p.zone}`;
+  if (statement) {
+    if (!mine) return no(409, 'name_required');
     const { sequence } = statement.binding;
     const judged = await judge(statement, host, mine, sequence, p);
     if ('refused' in judged) return no(409, judged.refused!);

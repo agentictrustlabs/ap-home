@@ -21,18 +21,28 @@ export interface WebIdentityStatus {
 }
 export type WebIdentityOutcome = 'done' | 'changed' | 'name_required' | 'storage_not_enabled' | 'failed';
 
-async function call(token: string, body: object, retry = true): Promise<{ status: number; body: Record<string, unknown> }> {
-  const r = await fetch('/a2a/session/agent-web-identity', { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
+async function call(token: string, body: object, at = 'agent-web-identity', retry = true): Promise<{ status: number; body: Record<string, unknown> }> {
+  const r = await fetch('/a2a/session/' + at, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'X-CSRF-Token': await ensureCsrfToken() }, body: JSON.stringify(body) });
   const out = await r.json().catch(() => ({})) as Record<string, unknown>;
-  if (r.status === 403 && out.error === 'csrf invalid' && retry) { resetCsrf(); return call(token, body, false); }
+  if (r.status === 403 && out.error === 'csrf invalid' && retry) { resetCsrf(); return call(token, body, at, false); }
   return { status: r.status, body: out };
 }
 const outcome = (r: { status: number; body: Record<string, unknown> }): WebIdentityOutcome => r.status === 200 ? 'done'
   : (['changed', 'name_required', 'storage_not_enabled'] as const).find((e) => e === r.body.error) ?? 'failed';
 
-export async function readWebIdentity(token: string): Promise<WebIdentityStatus | null> {
-  const r = await call(token, { action: 'status' });
+/** The name her agent claimed at the issuer, as her credentials say it. Only an offer: the runtime asks the chain who holds it. */
+async function claimedName(token: string): Promise<string | null> {
+  const r = await call(token, { action: 'status' }, 'federated-credentials');
+  const v = r.status === 200 ? r.body as { purchase?: { quote?: { name?: unknown } }; enrolment?: { name?: unknown } } : {};
+  const name = v.purchase?.quote?.name ?? v.enrolment?.name;
+  return typeof name === 'string' ? name : null;
+}
+/** `name` is the one this Home already shows for her. A name claimed at a shared root has no account-to-name record there,
+ *  so without one the runtime cannot find it by itself. */
+export async function readWebIdentity(token: string, name: string | null): Promise<WebIdentityStatus | null> {
+  const offered = name ?? await claimedName(token);
+  const r = await call(token, { action: 'status', ...(offered ? { name: offered } : {}) });
   return r.status === 200 && typeof r.body.state === 'string' ? r.body as unknown as WebIdentityStatus : null;
 }
 export const withdrawWebIdentity = async (token: string): Promise<WebIdentityOutcome> => outcome(await call(token, { action: 'withdraw' }));
