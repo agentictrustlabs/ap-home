@@ -1188,6 +1188,8 @@ const steps: Record<string, Step> = {
         NEXT_PUBLIC_TOWN_NAMING_ORIGIN: TOWN.naming, NEXT_PUBLIC_TOWN_AGENT_ORIGIN: TOWN.townOrigin, NEXT_PUBLIC_AGENT_NAME_PARENTS: TOWN.nameRoots.join(','),
         // runbook §5 ⚠ — every other default is the first estate's; this one strands a person on sign-out if left.
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',
+        // Ring 0 spec 469 §4 — the runtime and the Home answer for people's own web addresses together, or neither does.
+        ...(d.extras?.AGENT_WEB_ZONE ? { NEXT_PUBLIC_AGENT_WEB_ZONE: d.extras.AGENT_WEB_ZONE } : {}),
         // Google refuses a Home it has not been told about, so a new Home offers email only until Google is set up
         // (then delete this setting on the Vercel project). NEXT_PUBLIC_ENABLE_DEMO_PEOPLE is set by demo-people.mts.
         NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',

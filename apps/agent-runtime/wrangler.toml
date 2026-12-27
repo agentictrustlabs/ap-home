@@ -1936,6 +1936,8 @@ binding = "AI"
 [env.ap1-estate.vars]
 AUTHORITY_READS_NEAR = "wnam:5,6,9,10"
 CHAIN_SENDS_NEAR = "wnam:4,5,7,8"
+# Ring 0 spec 469 §4: a person who chooses to may have her agent answer at <label>.<zone>. Nobody is published by this setting.
+AGENT_WEB_ZONE = "ap1.agenticprimitives.net"
 # Credential requests from other agents (Ring 0 spec 467): the key that signs what a person approved. Public values; made by
 # scripts/estate-oneclick/presenter.mts. It works with the CREDENTIAL_PRESENTER service and its token, and only with both.
 CREDENTIAL_PRESENTATION = '{"actor":"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"poarbMMzedhNAaod5wf8-6mHc-ng5NI6uq92R1K3mPM","y":"B_Yj7545jutd4-cM_H6_-oC7vnrUYxnKJqS0H6b9c70"}}'

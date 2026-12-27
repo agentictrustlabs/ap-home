@@ -38,6 +38,7 @@ import { createPublicClient, http, decodeAbiParameters, type Address, type Hex }
 import { chainFor, chainIdOf } from './chain';
 import { isInteractionsOp } from './interactions-op.js';
 import { waitingRequests, type WaitingCall } from './credential-requests.js';
+import { WEB_IDENTITY_RECORD, currentWebIdentity, servedWebIdentity, writeWebIdentity, type WebIdentityRecord, type WebIdentityWrite } from './agent-web-identity.js';
 import { kinTermFor, householdRoleFor } from '@agenticprimitives/ontology';
 import { hashDelegation, decodeTimestampTerms, decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, SESSION_AUDIENCE_ENFORCER, decodeSessionAudienceTerms, type Delegation, type VaultRecordScopeGrant, currentWireOf, LINEAGE_RECORD_PREFIX, type DelegationLineageV1 } from '@agenticprimitives/delegation';
 import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
@@ -3077,6 +3078,20 @@ export class InteractionsDO {
       if (!isInternalCall(request, this.env) || request.method !== 'POST') return json({ ok: false, error: 'Private holder service' }, 403);
       return this.serialize(async () => json({ ok: true, ...await waitingRequests(this.state.storage, body as unknown as WaitingCall, Math.floor(Date.now() / 1000)) }))
         .catch(() => json({ ok: false, error: 'Private holder service' }, 403));
+    }
+    // The person's choice to answer at her own web address (Ring 0 spec 469 §4): her vault holds it, this object serves a copy.
+    if (op === 'internal.web-identity.read' || op === 'internal.web-identity.write') {
+      if (!isInternalCall(request, this.env) || request.method !== 'POST') return json({ ok: false, error: 'Private web identity service' }, 403);
+      if (op === 'internal.web-identity.read' && body.served === true) return json({ ok: true, record: await servedWebIdentity(this.state.storage) });
+      return this.serializeRecord(WEB_IDENTITY_RECORD, async () => {
+        const g = (((await this.state.storage.get('state')) ?? {}) as StoredState).grant;
+        const vault = g && g.delegator.toLowerCase() === principal && this.grantIsCurrent(g) ? {
+          read: () => this.readDoc<WebIdentityRecord | null>(g, WEB_IDENTITY_RECORD, null),
+          write: (r: WebIdentityRecord) => this.writeDoc(g, WEB_IDENTITY_RECORD, r),
+        } : null;
+        return json({ ok: true, ...(op === 'internal.web-identity.read' ? { record: await currentWebIdentity(this.state.storage, vault) }
+          : await writeWebIdentity(this.state.storage, vault, body as unknown as WebIdentityWrite)) });
+      }).catch(() => json({ ok: false, error: 'Web identity storage unavailable' }, 503));
     }
     if (op === 'internal.holder.mailbox' || op === 'internal.holder.grant') {
       if (!isInternalCall(request, this.env) || request.method !== 'POST' ||

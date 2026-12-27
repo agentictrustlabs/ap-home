@@ -30,7 +30,7 @@
     "@agenticprimitives/rate-control-cloudflare": "0.0.0-alpha.6",
     "@agenticprimitives/surface-catalog": "0.0.0-alpha.6",
     "@agenticprimitives/tool-policy": "1.0.0-alpha.50",
-    "@agenticprimitives/types": "1.0.0-alpha.50",
+    "@agenticprimitives/types": "1.0.0-alpha.56",
     "@agenticprimitives/vault": "0.0.0-alpha.6",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
