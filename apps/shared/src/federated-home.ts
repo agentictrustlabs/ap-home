@@ -19,6 +19,8 @@ export type JourneyAction =
   /** Ask for a credential about a `.me` name this person already owns. */
   | { action: 'enrol'; name: string; /** Paid for a moment ago: wait a few seconds for it to arrive. */ justClaimed?: true }
   | { action: 'purchase'; operationId: string; consent: true };
+/** A credential given to its holder, at their own request. */
+export type HeldCredential = { format: 'vc+jwt'; mediaType: 'application/vc+jwt'; credential: string };
 export type Purchase = { quote: Quote; state: 'quoted' | 'pending' | 'settled' | 'disputed' };
 export type Display = Standing | 'offered' | 'none' | 'declined';
 export interface JourneyView {

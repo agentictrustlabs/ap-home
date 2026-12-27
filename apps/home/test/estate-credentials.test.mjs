@@ -126,6 +126,7 @@ test('three cards in order, each with what it says, who issued it, when it expir
 
   const email = page.getByTestId('credential-email-verified');
   await expect(email).toHaveAttribute('data-state', 'issued');
+  await expect(email.getByRole('button', { name: 'Download credential' })).toBeVisible();
   await expect(email).toContainText('You control an email address. The credential does not contain the address.');
   await expect(page.getByTestId('credential-email-verified-issuer')).toHaveText('Issued by Hope Estate');
   await expect(page.getByTestId('credential-email-verified-expires')).toHaveText('Expires January 24, 2027');
@@ -136,6 +137,7 @@ test('three cards in order, each with what it says, who issued it, when it expir
   const name = page.getByTestId('credential-name-registered');
   await expect(name).toHaveAttribute('data-state', 'issued');
   await expect(name).toContainText('Your agent owns sample.me on AP Commons.');
+  await expect(name.getByRole('button', { name: 'Download credential' })).toBeVisible();
   await expect(page.getByTestId('credential-name-registered-issuer')).toHaveText('Issued by AP Commons naming');
   await expect(page.getByTestId('credential-name-registered-expires')).toHaveText('Expires June 1, 2027');
 
