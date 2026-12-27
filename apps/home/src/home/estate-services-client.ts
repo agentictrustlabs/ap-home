@@ -26,12 +26,12 @@ type Challenge = {
   payment: PaymentWire; credits: Address; nonce: Hex; expiry: number;
 };
 export type GateAnswer =
-  | { ok: true; preview?: boolean; challenge?: Challenge; rule: string; badge?: BadgeId; eligibility?: 'development-member'; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
+  | { ok: true; preview?: boolean; /** the person's agent has not declared its type: do it in this operation */ declare?: true; challenge?: Challenge; rule: string; badge?: BadgeId; eligibility?: 'development-member'; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
   | { ok: false; error: string; detail?: string; left?: string; badge?: BadgeId; need?: 'email' | 'verify' | 'demo' };
 
 /** Ask the estate's payment gate. A preview signs nothing. */
-export async function askEstateGate(token: string, body: Record<string, unknown>): Promise<GateAnswer> {
-  const res = await fetch('/connect/estate-pay', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+export async function askEstateGate(token: string, body: Record<string, unknown>, at = '/connect/estate-pay'): Promise<GateAnswer> {
+  const res = await fetch(at, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   const b = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (res.ok && b.ok) return b as GateAnswer;
   return { ok: false, error: String(b.error ?? `HTTP ${res.status}`), ...(b.detail ? { detail: String(b.detail) } : {}), ...(b.left != null ? { left: String(b.left) } : {}), ...(b.badge ? { badge: b.badge as BadgeId } : {}), ...(b.need ? { need: b.need as 'email' | 'verify' | 'demo' } : {}) };
@@ -107,17 +107,38 @@ async function presentIfLocal(cfg: EstateServicesPublic, person: Address, signOw
   return p.ok;
 }
 
-/** The estate pays for the person's own name: ticket → gate → `EstateCredits.pay` from the person's agent. */
-export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email?: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
-  const { cfg, token, person, label, tld, email, signOwner, onStep } = input;
-  onStep?.('Asking your Home for a ticket…');
-  const t = await deskTicket(token, person, label, tld, input.domainEmail);
-  if (!t.ok) return { ok: false, error: t.error };
+/**
+ * The estate's payment for the person's own name, asked for once they press Claim. This Home signs the ticket and the
+ * payment for it in one request (`/connect/naming-claim`). An accredited badge keeps the two steps: the person reads
+ * and approves the payment's terms between them.
+ */
+async function payForName(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email?: string; domainEmail?: string; onStep?: (s: string) => void }): Promise<{ g: GateAnswer; first: ReturnType<typeof declareTypeCalls> }> {
+  const { cfg, token, person, label, tld, email, domainEmail, onStep } = input;
+  const rule = cfg.credits?.rules.find((r) => r.kinds.includes('naming'));
+  if (rule?.badge === 'accredited') {
+    onStep?.('Asking your Home for a ticket…');
+    const t = await deskTicket(token, person, label, tld, domainEmail);
+    if (!t.ok) return { g: { ok: false, error: t.error }, first: Promise.resolve([]) };
+    onStep?.('Asking the estate to pay…');
+    return { g: await authorizedPayment(cfg, token, person, 'naming', email, { ticket: ticketWire(t.ticket), ticketSignature: t.signature }), first: t.first };
+  }
   onStep?.('Asking the estate to pay…');
-  const g = await authorizedPayment(cfg, token, person, 'naming', email, { ticket: ticketWire(t.ticket), ticketSignature: t.signature });
+  // Two emails, two questions: the domain rule's goes to the ticket, the badge's to the payment, and only when its rule asks.
+  const g = await askEstateGate(token, {
+    label, tld, owner: person, declares: true, ...(domainEmail ? { email: domainEmail } : {}),
+    ...(rule?.badge === 'email-verified' && email?.trim() ? { badgeEmail: email.trim() } : {}),
+  }, '/connect/naming-claim');
+  return { g, first: g.ok && g.declare ? declareTypeCalls(person, tld) : Promise.resolve([]) };
+}
+
+/** The estate pays for the person's own name: ticket and gate → `EstateCredits.pay` from the person's agent. */
+export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email?: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
+  const { cfg, person, label, tld, signOwner, onStep } = input;
+  const { g, first } = await payForName(input);
+  first.catch(() => undefined); // met where the calls are used
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
   onStep?.(`Claiming ${label}.${tld} — the estate pays…`);
-  const r = await personCalls(person, signOwner, [...await t.first, buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)], { singleSubmission: isBridged(cfg.coin) });
+  const r = await personCalls(person, signOwner, [...await first, buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)], { singleSubmission: isBridged(cfg.coin) });
   if (!r.ok) return r;
   return { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: await presentIfLocal(cfg, person, signOwner, label, tld, onStep) };
 }

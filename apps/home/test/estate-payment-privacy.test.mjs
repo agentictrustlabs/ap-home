@@ -18,7 +18,6 @@ test('only the selected email rule reads or submits email for naming, AI or KMS'
       import {loadEstateServices, buyNameEstatePays, prepayService} from './src/home/estate-services-client';
       const person = '0x'+'1'.repeat(40), token='test', via='email';
       window.reads = 0;
-      window.tickets = [];
       window.exerciseClient = async () => {
         const cfg = await loadEstateServices();
         const args = { cfg, token, person, email:'stale@example.invalid' };
@@ -40,12 +39,8 @@ test('only the selected email rule reads or submits email for naming, AI or KMS'
         export const whitelabel={brand:{name:'Test estate'}};
         export const readVerifiedEmails=async()=>{window.reads++;return ['saved@example.invalid'];};
         export const signHashFor=async()=>()=>{throw Error('unexpected signature')};
-        export const requestClaimTicket=async(token,input)=>{
-          window.tickets.push(input);
-          return {ok:true,ticket:{price:1n,expiry:2n},signature:'0x00'};
-        };
         const unused=()=>{throw Error('unexpected transaction')};
-        export {unused as declareTypeCalls,unused as executeCalls,unused as presentRegisteredName};
+        export {unused as requestClaimTicket,unused as declareTypeCalls,unused as executeCalls,unused as presentRegisteredName};
       `}));
     }}],
   });
@@ -54,7 +49,7 @@ test('only the selected email rule reads or submits email for naming, AI or KMS'
   for (const badge of ['member','email-verified']) {
     const page = await browser.newPage({serviceWorkers:'block'});
     page.setDefaultTimeout(4500);
-    const posts = [], failures = [];
+    const posts = [], claims = [], failures = [];
     const kinds = ['naming','ai-tokens','kms'];
     const addr = '0x'+'2'.repeat(40);
     const origin = 'https://estate.example.invalid';
@@ -72,6 +67,13 @@ test('only the selected email rule reads or submits email for naming, AI or KMS'
         posts.push(body);
         return route.fulfill({json:body.preview ? {ok:true,left:'100000000'} : {ok:false,error:'stop at gate'}});
       }
+      // One request asks for the ticket and the payment: `email` is the ticket's, `badgeEmail` the payment's.
+      if (r.url()===origin+'/connect/naming-claim') {
+        const body = r.postDataJSON();
+        claims.push(body);
+        posts.push({kind:'naming',...(Object.hasOwn(body,'badgeEmail')?{email:body.badgeEmail}:{})});
+        return route.fulfill({json:{ok:false,error:'stop at gate'}});
+      }
       // A hint with nothing in it: no name, address or session (Ring 0 spec 466 L45).
       if (r.url()===origin+'/a2a/custody/ready' && r.method()==='POST' && !r.postData() && !r.headers().authorization) return route.fulfill({status:204});
       failures.push('unexpected request');
@@ -88,9 +90,8 @@ test('only the selected email rule reads or submits email for naming, AI or KMS'
     await expect.poll(()=>posts.filter(p=>!p.preview).length).toBe(3);
     const boundary = posts.length;
     await page.evaluate(()=>window.exerciseClient());
-    const tickets = await page.evaluate(()=>window.tickets);
-    assert.equal(Object.hasOwn(tickets[0],'email'),false);
-    assert.equal(tickets[1].email,'owner@domain.invalid');
+    assert.equal(Object.hasOwn(claims[0],'email'),false);
+    assert.equal(claims[1].email,'owner@domain.invalid');
     assert.equal(posts.length,boundary+3);
     for(const [i,p] of posts.entries()){
       assert.equal(Object.hasOwn(p,'email'),requiresEmail);
