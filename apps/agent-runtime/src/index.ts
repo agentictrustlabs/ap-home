@@ -5847,6 +5847,16 @@ app.get('/harness/run', async (c) => {
   });
 });
 
+// A CLOSED TAB DOES NOT STOP HER AGENT. When the caller goes away the platform cancels the request where it stands, and a run
+// that was acting is left part way: unsettled, and in the way of the next act until she continues or cancels it. The turn is
+// handed to `waitUntil`, so it goes on to its end (the platform's limit after a disconnect is 30 s) and is recorded.
+app.on('POST', ['/harness/ask', '/harness/run'], async (c, next) => {
+  const turn = next();
+  let held: { waitUntil(p: Promise<unknown>): void } | null = null;
+  try { held = c.executionCtx; } catch { /* Hono throws when the call was made without one: no platform, nothing to cancel it */ }
+  held?.waitUntil(turn.catch(() => undefined));
+  await turn;
+});
 app.post('/harness/ask', async (c) => {
   const receivedAt = Date.now(); // Spec 390 W3 — the request's arrival, on the record: what came before the loop is one honest span
   const marks = runMarks(); // — and, itemised, what the runtime awaited before and after it (record.marks → child spans)
