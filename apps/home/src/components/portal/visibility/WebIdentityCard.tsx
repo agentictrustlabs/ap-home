@@ -17,12 +17,12 @@ const SAID: Record<Exclude<WebIdentityOutcome, 'done'>, string> = {
 const day = (s: number) => new Date(s * 1000).toLocaleDateString(undefined, { dateStyle: 'long' });
 
 export function WebIdentityCard() {
-  const { session, agentAddress, agentDeployed, profile } = useSession();
+  const { session, agentAddress, agentDeployed, agentName, profile } = useSession();
   const token = AGENT_WEB_ZONE && session && agentAddress && agentDeployed ? session.token : null;
   const [now, setNow] = useState<WebIdentityStatus | null | 'unread'>(null);
   const [busy, setBusy] = useState<'publish' | 'withdraw' | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const read = useCallback(async () => { if (token) setNow(await readWebIdentity(token).catch(() => null) ?? 'unread'); }, [token]);
+  const read = useCallback(async () => { if (token) setNow(await readWebIdentity(token, agentName).catch(() => null) ?? 'unread'); }, [token, agentName]);
   useEffect(() => { setNow(null); void read(); }, [read]);
   if (!token) return null;
   const act = async (what: 'publish' | 'withdraw') => {

@@ -1467,7 +1467,7 @@ app.post('/session/credential-requests', async (c) => {
 
 // Ring 0 spec 469 §4 — THE PERSON'S OWN CHOICE about her agent's web address: see it, publish it with her agent's
 // signature, withdraw it. The same door as above: her own Home session, and live custody of her agent.
-//   { action: 'status' } · { action: 'publish', statement } · { action: 'withdraw' }
+//   { action: 'status', name? } · { action: 'publish', statement } · { action: 'withdraw' }
 app.post('/session/agent-web-identity', async (c) => {
   c.header('cache-control', 'private, no-store');
   const env = c.env, ports = webIdentityPorts(env);

@@ -230,7 +230,7 @@ describe('what is refused at publication', () => {
   it('another host, chain, account, registry, name, epoch, end date, number or signer', async () => {
     const now = Math.floor(Date.now() / 1000), cases: [Partial<AgentWebBindingV1>, string][] = [
       [{ did: `did:web:someone.${ZONE}` }, 'did_mismatch'], [{ canonicalAgentId: `eip155:1:${PERSON}` }, 'chain_mismatch'], [{ canonicalAgentId: `eip155:${CHAIN}:${OTHER}` }, 'account_mismatch'],
-      [{ nameRegistry: `eip155:${CHAIN}:${REGISTRY}` }, 'name_not_held'], [{ agentName: 'someone.me' }, 'name_mismatch'], [{ nameEpoch: 2 }, 'name_epoch_changed'], [{ custodyEpoch: 1 }, 'stale_custody_epoch'],
+      [{ nameRegistry: `eip155:${CHAIN}:${REGISTRY}` }, 'name_not_held'], [{ agentName: 'someone.me' }, 'name_required'], [{ nameEpoch: 2 }, 'name_epoch_changed'], [{ custodyEpoch: 1 }, 'stale_custody_epoch'],
       [{ notBefore: now - 100, notAfter: now - 10 }, 'expired'], [{ sequence: 9 }, 'changed']];
     for (const [change, error] of cases) expect(await publish(change)).toEqual({ status: 409, body: { error } });
     expect(await publish({}, privateKeyToAccount(generatePrivateKey()) as typeof KEY)).toEqual({ status: 409, body: { error: 'signature_invalid' } });
@@ -240,11 +240,27 @@ describe('what is refused at publication', () => {
     expect(object(PERSON).vault.size).toBe(0);
     expect(await all()).toEqual([NONE, NONE, NONE]);
   });
+  it('a name claimed at a shared root, which lists no name for her account: her Home offers it, the chain says it is hers', async () => {
+    primary.delete(PERSON);
+    expect((await act({ action: 'status' })).body).toMatchObject({ state: 'off', host: null, name: null });
+    const offered = (await act({ action: 'status', name: 'reviewer.me' })).body as never as Parameters<typeof webIdentityBinding>[0]['status'];
+    expect(offered).toMatchObject({ state: 'off', host: HOST, name: 'reviewer.me' });
+    const binding = webIdentityBinding({ owner: PERSON, status: offered, zone: ZONE, nameRegistry: `eip155:${NAMES}:${REGISTRY}`, now: Math.floor(Date.now() / 1000),
+      chain: { holder: PERSON, live: true, nameEpoch: 3, custodyEpoch: 2 } })!;
+    expect((await act({ action: 'publish', statement: { binding, signature: await KEY.sign({ hash: agentWebBindingDigest(binding) }) } })).status).toBe(200);
+    expect(await checkAgentWeb(HOST, trusted)).toEqual([]);
+    expect((await act({ action: 'status' })).body).toMatchObject({ state: 'published', publishedHost: HOST });
+  });
+  it("an offered name that is somebody else's, unknown or malformed is not hers, whatever the chain lists for her", async () => {
+    for (const name of ['someone.me', 'nobody.me', 'reviewer.other', 'REVIEWER.me', '.me', 'a b.me'])
+      expect([name, (await act({ action: 'status', name })).body]).toEqual([name, expect.objectContaining({ host: null, name: null })]);
+    for (const name of [7, '', null, 'x'.repeat(300)]) expect((await act({ action: 'status', name })).status).toBe(400);
+  });
   it('a vault that has no grant yet, and a person with no name of her own at the zone', async () => {
     object(PERSON).enabled = false;
     expect((await publish()).body).toEqual({ error: 'storage_not_enabled' });
     object(PERSON).enabled = true;
-    const s = await statement(); primary.delete(PERSON);
+    const s = await statement(); primary.delete(PERSON); names.set('reviewer.me', { holder: OTHER, epoch: 3n, live: true });
     expect((await act({ action: 'status' })).body).toMatchObject({ state: 'off', host: null, name: null });
     expect((await act({ action: 'publish', statement: s })).body).toEqual({ error: 'name_required' });
   });
