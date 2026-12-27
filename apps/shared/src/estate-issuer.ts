@@ -122,13 +122,13 @@ export type FacetLiveness = { keyId: string; live: true; facet: IssuerKeyFacetV1
  * Then its validity window. Fail-closed: a read that fails is `live: false` with the reason, never live.
  */
 export async function facetLiveness(issuer: EstateIssuerV1, deps: { client: AttestationReadClient; signatures: HashVerifier; nowMs: number }): Promise<FacetLiveness[]> {
-  const out: FacetLiveness[] = [];
-  for (const f of issuer.facets) {
+  // Each facet is judged by itself and in its own place, so they are read together.
+  return Promise.all(issuer.facets.map(async (f): Promise<FacetLiveness> => {
     const keyId = f.document.facet.keyId;
     try {
       const digest = facetDigestOf(await computeFacetHash(f.document.facet));
       const anchor = facetAnchor({ agent: issuer.agent, facetDigest: digest, chainId: issuer.chainId, attestationRegistry: issuer.attestationRegistry });
-      if (anchor.uid.toLowerCase() !== f.attestation.toLowerCase()) { out.push({ keyId, live: false, reason: 'the anchor UID is not the facet\'s' }); continue; }
+      if (anchor.uid.toLowerCase() !== f.attestation.toLowerCase()) return { keyId, live: false, reason: 'the anchor UID is not the facet\'s' };
       const bound = await verifyIssuerKeyBinding(f.document, {
         verifySaSignature: ({ signer, facetHash, signature }) => deps.signatures.verifyHash({ address: signer as Address, hash: facetDigestOf(facetHash), signature }),
         checkAttestation: async () => {
@@ -136,14 +136,13 @@ export async function facetLiveness(issuer: EstateIssuerV1, deps: { client: Atte
           return r.ok;
         },
       });
-      if (!bound.ok) { out.push({ keyId, live: false, reason: bound.reason }); continue; }
-      if (!issuerKeyFacetValidAt(bound.facet, Math.floor(deps.nowMs / 1000))) { out.push({ keyId, live: false, reason: 'issuer_key_not_valid' }); continue; }
-      out.push({ keyId, live: true, facet: bound.facet });
+      if (!bound.ok) return { keyId, live: false, reason: bound.reason };
+      if (!issuerKeyFacetValidAt(bound.facet, Math.floor(deps.nowMs / 1000))) return { keyId, live: false, reason: 'issuer_key_not_valid' };
+      return { keyId, live: true, facet: bound.facet };
     } catch (e) {
-      out.push({ keyId, live: false, reason: `unreadable: ${e instanceof Error ? e.message.slice(0, 160) : String(e)}` });
+      return { keyId, live: false, reason: `unreadable: ${e instanceof Error ? e.message.slice(0, 160) : String(e)}` };
     }
-  }
-  return out;
+  }));
 }
 
 /**

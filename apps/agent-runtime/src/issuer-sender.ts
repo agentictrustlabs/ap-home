@@ -139,9 +139,9 @@ export function createIssuerSender(ports: IssuerSenderPorts) {
   if (!Number.isSafeInteger(settle.tries) || settle.tries < 1 || settle.tries > 28) throw Error('issuer_sender_not_configured');
 
   /** The verified head, and the two values read at it by block hash: the commitment and the issuer's nonce. */
-  async function atHead() {
-    if (await chain.getChainId() !== pins.chainId) throw Error('wrong_chain');
-    const head = await chain.getBlock({ blockTag: 'finalized' });
+  async function atHead(known?: { number: bigint; hash: Hex32 }) {
+    const [chainId, head] = await Promise.all([chain.getChainId(), known ?? chain.getBlock({ blockTag: 'finalized' })]);
+    if (chainId !== pins.chainId) throw Error('wrong_chain');
     const [commitment, nonce] = await Promise.all([
       chain.readContract({ address: pins.resolver, abi: STATUS_PROFILE_ABI, functionName: 'getBytes32Property', args: [pins.issuer, pins.predicate], blockNumber: head.number }),
       chain.readContract({ address: pins.entryPoint, abi: ENTRY_POINT_NONCE, functionName: 'getNonce', args: [pins.issuer, 0n], blockNumber: head.number }),
@@ -161,13 +161,17 @@ export function createIssuerSender(ports: IssuerSenderPorts) {
       const call = allowedIssuerCall(pins, input);
 
       // 2. The chain at a verified head. With no verified head nothing is signed: the nonce below could be stale.
-      const before = await unavailable('head', atHead);
+      //    The operation is built beside that reading (it is only sized and sponsored, by reads): what the reading says
+      //    is judged first, as before, and nothing of the issuer's is signed until both are back and agree.
+      const building = unavailable('build', () => ports.build({ to: call.to, data: call.data }));
+      building.catch(() => undefined);
+      const before = await unavailable('head', () => atHead());
       if (before.commitment === call.commitment) return 'final';
       // The account has moved past the recorded nonce (or the record is ahead of the chain): this attempt is over.
       if (before.nonce !== call.nonce) throw Error('issuer_sender_nonce_moved');
 
       // 3. One operation carrying exactly that nonce. A builder that read a newer nonce is the same refusal.
-      const built = await unavailable('build', () => ports.build({ to: call.to, data: call.data }));
+      const built = await building;
       if (built.sender.toLowerCase() !== pins.issuer || !hash(built.userOpHash)) throw Error('issuer_sender_unavailable');
       if (built.nonce !== call.nonce) throw Error('issuer_sender_nonce_moved');
       const signature = await unavailable('sign', () => ports.sign(built.userOpHash));
@@ -185,10 +189,10 @@ export function createIssuerSender(ports: IssuerSenderPorts) {
         try {
           // Only the head is asked until it has reached the operation's block: a block a second, and the reads at the
           // head are worth nothing before that.
-          if ((await chain.getBlock({ blockTag: 'finalized' })).number < sent.blockNumber) continue;
-          const now = await atHead();
-          if (now.head.number < sent.blockNumber) continue;
-          if ((await chain.getBlock({ blockNumber: sent.blockNumber })).hash !== sent.blockHash) return 'pending';
+          const head = await chain.getBlock({ blockTag: 'finalized' });
+          if (head.number < sent.blockNumber) continue;
+          const [now, mined] = await Promise.all([atHead(head), chain.getBlock({ blockNumber: sent.blockNumber })]);
+          if (mined.hash !== sent.blockHash) return 'pending';
           return now.commitment === call.commitment ? 'final' : 'pending';
         } catch { /* no verified head now: ask again, then answer pending */ }
       }
