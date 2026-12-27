@@ -1,6 +1,6 @@
 import { afterEach,describe,expect,it,vi } from 'vitest';
 import { credentialDigestOf as digest, credentialStatusHead, type Hex32, type CredentialStatusCommand } from '@agenticprimitives/verifiable-credentials';
-import { createIssuerStatusActs,type IssuerActOptions } from '../src/credential-status-acts.js';
+import { createIssuerStatusActs,INVENTORY_PREFIX,type IssuerActOptions } from '../src/credential-status-acts.js';
 import { createPublicationJournal,statusCommitmentCall } from '../src/issuer-publication-journal.js';
 import { issuerStatusResources } from '../src/credential-status-store.js';
 import { writeVaultRecord } from '../src/catalog-store.js';
@@ -162,6 +162,37 @@ describe.runIf(sqliteAvailable)('Connect status acts with the encrypted issuer v
     expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({sequence:5,count:1});
     expect(await acts.defer(change('reinstate',3))).toEqual({outcome:'refused',reason:'revoked'});
     expect(await acts.defer(change('revoke',2))).toEqual({outcome:'duplicate',sequence:5});
+  });
+  it('keeps a head’s inventory whole, uses it only when it is that head’s, and replays the records otherwise',async()=>{
+    const {acts,options,vault,operation,origin,change,publish,submit}=await setup();
+    await acts.enqueue(operation,origin);
+    const {head}=await publish(1);
+    const [copy]=await vault.livePrefix(owner,INVENTORY_PREFIX);
+    expect(copy!.resource).toBe(INVENTORY_PREFIX+'2:'+head.inventoryDigest+':0000');
+    const count=vi.fn(), said=vi.fn(), read=vi.spyOn(vault,'page');
+    const fresh=()=>createIssuerStatusActs({...options,count,said});
+    const statusRows=()=>read.mock.calls.filter(c=>c[1]==='vault:credential.status:').length;
+    // A command and its urgent act start from the copy: no credential's records are enumerated.
+    const suspend=change('suspend',0), by=fresh();
+    expect(await by.defer(suspend)).toEqual({outcome:'queued',sequence:2});
+    const urgent=await by.publish(2,{urgent:true});
+    submit(urgent!.call.commitment);
+    await by.finalize(urgent!.operation,urgent!.head);
+    expect(statusRows()).toBe(0);
+    expect(count.mock.calls.flat()).toContain('inventory_kept');
+    expect((await fresh().keptRows(urgent!.head))?.[0]?.events).toHaveLength(1);
+    // A copy that is not this head's inventory is refused, and the records answer.
+    const name=INVENTORY_PREFIX+'3:'+urgent!.head.inventoryDigest+':0000';
+    const kept=await vault.readStored(owner,name), old=await vault.readStored(owner,copy!.resource);
+    await vault.writeGuarded(owner,name,old!.data,{expectRev:kept!.rev});
+    expect(await fresh().keptRows(urgent!.head)).toBeNull();
+    expect(said).toHaveBeenCalledWith('inventory_copy_refused');
+    expect(await fresh().defer(change('reinstate',1))).toEqual({outcome:'queued',sequence:3});
+    expect(statusRows()).toBe(1);
+    // The scheduled act never starts from a copy.
+    read.mockClear();
+    await publish(3,fresh());
+    expect(statusRows()).toBeGreaterThan(0);
   });
   it('applies a revocation kept in the same intake as its credential, and lets a revoke win a tie with a reinstatement',async()=>{
     const {acts,operation,origin,change,publish,authorizeStatus,vault}=await setup();

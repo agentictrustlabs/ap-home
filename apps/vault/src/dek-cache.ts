@@ -26,7 +26,8 @@ interface Entry {
 }
 const CACHE = new Map<string, Entry>();
 const TTL_MS = 60_000;
-const MAX = 512;
+/** Entries, not bytes: about 400 bytes each. One pass over an issuer's records opens two per credential. */
+const MAX = 4096;
 
 function b64(bytes: Uint8Array): string {
   let s = '';
@@ -53,7 +54,9 @@ export function cachingDekWrapper(inner: DekWrapper, running: Unwraps = new Map(
       running.set(key, asked);
       let dek: Uint8Array;
       try { dek = await asked; } finally { running.delete(key); }
-      if (CACHE.size >= MAX) CACHE.clear(); // bounded; per-isolate + short-TTL, so a hard clear is fine
+      // The oldest goes first. Emptying the whole cache here made a pass over more records than it holds throw away the
+      // keys it had just opened.
+      while (CACHE.size >= MAX) CACHE.delete(CACHE.keys().next().value!);
       CACHE.set(key, { dek: dek.slice(), exp: now + TTL_MS });
       return dek.slice();
     },

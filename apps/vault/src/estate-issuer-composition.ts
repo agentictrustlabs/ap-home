@@ -18,7 +18,7 @@ import {
   credentialDigestOf as digest, credentialStatusHead, restoreCredentialStatusSlots, type CredentialStatusCommand, type CredentialStatusHeadV1, type Hex32,
 } from '@agenticprimitives/verifiable-credentials';
 import type { Address, Hex } from 'viem';
-import { createIssuerStatusActs, type IssuerActOptions } from './credential-status-acts.js';
+import { INVENTORY_PREFIX, createIssuerStatusActs, type IssuerActOptions } from './credential-status-acts.js';
 import { issuerStatusStore, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import { VaultRevConflictError } from './db.js';
 import { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule, memberSettledAt, statusSubmission, type SendAsAgent } from './estate-membership-host.js';
@@ -363,7 +363,8 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // unchanged.
   const source = createVaultStatusSource({ vault, owner, chainId: pins.chainId, expectedLists: pins.facets, now,
     restoreSlots: restoreCredentialStatusSlots, readFinalizedHead: (account) => journal.readFinalizedHead(account),
-    authorizeRead: async (request) => request.issuer === caip && acting === 'clock' });
+    authorizeRead: async (request) => request.issuer === caip && acting === 'clock',
+    keptRows: (head) => createIssuerStatusActs(status).keptRows(head) });
   const authorizeRelease = async (requested: { issuer: string; sequence: number; count: number; inventoryDigest: string; freshUntilMs: number }) => {
     if (acting !== 'clock' || requested.issuer !== caip) return false;
     const active = await journal.readFinalizedHead(caip).catch(() => null);
@@ -485,6 +486,16 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
       span('receipts_removed', old.length);
     } catch { say('receipts_not_pruned'); }
   }
+  /** The kept inventory of a head that was replaced is of no use: only the two newest heads' copies stay (L53). */
+  async function pruneInventoryCopies(): Promise<void> {
+    if (acting !== 'clock' || !vault.remove) return;
+    try {
+      const copies = (await vault.livePrefix(owner, INVENTORY_PREFIX)).map((r) => ({ resource: r.resource, sequence: Number(r.resource.slice(INVENTORY_PREFIX.length).split(':')[0]) }));
+      const newest = [...new Set(copies.map((c) => c.sequence))].sort((a, b) => b - a)[1];
+      const old = newest === undefined ? [] : copies.filter((c) => c.sequence < newest).slice(0, RECEIPT_PRUNE_MAX);
+      await Promise.all(old.map((c) => vault.remove!(owner, c.resource)));
+    } catch { say('inventory_copies_not_pruned'); }
+  }
 
   return {
     host,
@@ -499,7 +510,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
       if (ports.proofKept) await createIssuerStatusActs(status).prove(ports.proofKept).catch(() => say('inventory_not_proven'));
       await as('clock', keepAccreditationCurrent);
       // Only after a tick that confirmed a reading: the journal then names a receipt written in this run.
-      if (reply.state === 'observed') await as('clock', pruneReceipts);
+      if (reply.state === 'observed') await as('clock', async () => { await Promise.all([pruneReceipts(), pruneInventoryCopies()]); });
       return reply;
     },
     /**
@@ -530,7 +541,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
      */
     async read() {
       const head = await journal.readFinalizedHead(caip).catch(() => null);
-      const inventory = (await store.histories().catch(() => [])).length;
+      const inventory = (await store.inventory().catch(() => [])).length;
       const waiting = head ? (await vault.livePrefix(owner, VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'intake:' + head.head.sequence + ':origin:').catch(() => [])).length : 0;
       return {
         enrolled: !!head, sequence: head?.head.sequence ?? null,

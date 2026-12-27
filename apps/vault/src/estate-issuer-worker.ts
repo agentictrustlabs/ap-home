@@ -192,6 +192,8 @@ function countedVault(vault: Vault, report: Record<string, number>): Vault {
 
 /** A retained observation receipt: the publication prefix and the receipt's digest, nothing between them. */
 const RECEIPT_RESOURCE = /^vault:credential\.publication:0x[0-9a-f]{64}$/;
+/** A kept copy of a past head's inventory (credential-status-acts.ts `INVENTORY_PREFIX`). The records it copies stay. */
+const INVENTORY_COPY = /^vault:credential\.publication:inventory:[1-9]\d{0,14}:0x[0-9a-f]{64}:\d{4}$/;
 const refused = () => Response.json({ error: 'membership_issue_refused' }, { status: 403, headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 const json = (value: unknown) => Response.json(value, { headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 
@@ -231,10 +233,10 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
       return vault!.page(a, r, opts);
     },
     async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write', keys)).writeGuarded(a, r, data, cond); },
-    // The one removal this harness makes: a receipt of a public observation, by its own name (spec 466 L17). Any other
-    // resource is refused here, whatever the caller. Authorized as a write of that exact record.
+    // The two removals this harness makes, each by its own name: a receipt of a public observation (spec 466 L17), and a
+    // copy of the inventory of a head that was replaced (L53). Any other resource is refused here, whatever the caller. Authorized as a write of that exact record.
     async remove(a, r) {
-      if (!RECEIPT_RESOURCE.test(r)) throw Error('issuer_vault_removal_refused');
+      if (!RECEIPT_RESOURCE.test(r) && !INVENTORY_COPY.test(r)) throw Error('issuer_vault_removal_refused');
       const opened = await open(env, a, r, 'write', keys);
       if (typeof opened.remove !== 'function') throw Error('issuer_vault_removal_refused');
       return opened.remove(a, r);

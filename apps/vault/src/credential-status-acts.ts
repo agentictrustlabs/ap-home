@@ -49,7 +49,7 @@ export interface IssuerActOptions extends JournalOptions {
   authorizeInventory(issuer:string): Promise<boolean>;
   authorizeStatus: CredentialStatusPorts['authorize'];
   /** Counts by fixed name, for the operator's log. */
-  count?(name:'inventory_replays'|'inventory_reused'|'inventory_shared'):void;
+  count?(name:'inventory_replays'|'inventory_reused'|'inventory_shared'|'inventory_kept'):void;
   /** The proofs the issuer's clock keeps (`ProvenPart`), for an isolate that has not proven this head itself. */
   proofs?:{ read(head:string,credentialDigest:Hex32,slots:readonly string[]):Promise<ProvenPart|null> };
   /** The clock only: a proof just made, to keep. */
@@ -77,8 +77,8 @@ export interface IssuanceToKeep {
  * sequence, count and digest it was just given. Any other digest is replayed from the vault.
  *
  * What the second replay did besides: notice that a row was damaged or removed AFTER the first one. That is not an
- * input to whether this credential reads "valid" in the lists published for this head, and every scheduled act, status
- * command and list publication still replays the rows. The delivered credential's OWN records are read live each time
+ * input to whether this credential reads "valid" in the lists published for this head, and every scheduled act still
+ * replays the rows. A status command and a list publication may start from the head's kept copy (`keptRows`). The delivered credential's OWN records are read live each time
  * (`covers`), and so is the open intake with every command that waits.
  *
  * Only a completed, verified result is kept. Two heads: the current one and the one it replaced.
@@ -111,6 +111,10 @@ function check(value:unknown): asserts value {
 const quiet=<T>(p:Promise<T>)=>{p.catch(()=>{});return p;};
 const hash=(h:unknown)=>typeof h==='string' && /^0x(?!0{64}$)[0-9a-f]{64}$/.test(h);
 const prefix=VAULT_RECORD_PREFIX+PUBLICATION_RECORD_PREFIX;
+/** Where the whole inventory of a head is kept: `<prefix><sequence>:<inventory digest>:<part>`. */
+export const INVENTORY_PREFIX=prefix+'inventory:';
+/** How many histories one kept part holds. A history is under 2 KB, so a part stays well inside one database row. */
+export const PART_ROWS=400;
 
 export function createIssuerStatusActs(options:IssuerActOptions) {
   const {vault,authorizeReservation,authorizeInventory,authorizeStatus}=options;
@@ -127,6 +131,44 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     // Core replays the untrusted data before any use as a head or inventory.
     return await store.histories() as unknown as CredentialStatusHistoryV1[];
   };
+  /**
+   * THE INVENTORY OF A HEAD, KEPT WHOLE (spec 466 L53). Opening every credential's records takes one key-service call per
+   * record: 6 s at 165 credentials, for every status command, every act and every list, and longer with each person.
+   * The act that makes a head keeps its histories together, sealed in the issuer's own vault, in parts of `PART_ROWS`.
+   *
+   * It is not trusted for being there. `restore` recomputes the head's inventory digest from these rows, and the head
+   * is the one the chain carries: rows that are not that head's inventory are refused, and then, as when none are
+   * kept, the records themselves are replayed. The scheduled act always replays the records, so a record damaged or
+   * removed on its own is still met there, once a period. A delivery never starts from this copy (`covers`).
+   */
+  const keptUnder=(h:CredentialStatusHeadV1)=>INVENTORY_PREFIX+h.sequence+':'+h.inventoryDigest+':';
+  async function keptRows(head:CredentialStatusHeadV1):Promise<readonly History[]|null> {
+    check(await authorizeInventory(issuer)===true);
+    try {
+      const parts=await sealedRecords(vault,owner,keptUnder(head));
+      if(!parts.length)return null;
+      const rows=(await eachInOrder(parts,async row=>(await row.open()).data as { rows:History[] })).flatMap(p=>p.rows);
+      restore(head,rows);
+      options.count?.('inventory_kept');
+      return rows;
+    } catch { options.said?.('inventory_copy_refused'); return null; }
+  }
+  /** Rows proven for this head: the kept ones, or the records replayed. */
+  async function rowsOf(head:CredentialStatusHeadV1):Promise<readonly History[]> {
+    const kept=await keptRows(head);
+    if(kept)return kept;
+    const rows=await histories();
+    restore(head,rows);
+    return rows;
+  }
+  /** Keep the rows `restore` just proved for this head. It is a copy: failing to keep it changes nothing. */
+  async function keepRows(head:CredentialStatusHeadV1,rows:readonly History[]) {
+    const parts=Array.from({length:Math.ceil(rows.length/PART_ROWS)},(_,i)=>rows.slice(i*PART_ROWS,(i+1)*PART_ROWS));
+    await Promise.all(parts.map((part,i)=>vault.writeGuarded(owner,keptUnder(head)+String(i).padStart(4,'0'),
+      {type:'IssuerInventoryCopyV1',rows:part},{expectRev:-1}))).catch(()=>options.said?.('inventory_copy_not_kept'));
+  }
+  /** What this act just wrote and read back, for its own `finalize`. */
+  let made:{ key:string; rows:readonly History[] }|undefined;
   /** The slots these rows prove for this head, or a throw. The proven result is kept for deliveries under this head. */
   function restore(head:CredentialStatusHeadV1,rows:readonly History[]):Inventory {
     const proven=restoreCredentialStatusSlots(head,rows);
@@ -363,8 +405,7 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     const current=await journal.readFinalizedHead(issuer);
     check(current && options.now()<current.freshUntilMs);
     const sequence=current.head.sequence;
-    const [rows,waiting]=await Promise.all([histories(),intake(sequence)]);
-    restore(current.head,rows);
+    const [rows,waiting]=await Promise.all([rowsOf(current.head),intake(sequence)]);
     const resource=intakePrefix(sequence)+'command:'+request.operationId;
     const data:Intake={type:'IssuerStatusIntakeV1',issuer,sequence,kind:'command',command:request};
     const queued=waiting.filter(item=>item.resource!==resource);
@@ -403,10 +444,15 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
    * THE SCHEDULED ACT. Replace head `sequence` by head `sequence + 1` holding everything offered since. The caller
    * is the operator's clock (or its explicit urgent path), never an issuance. Safe to repeat: the batch is fixed
    * before the journal is blocked, and only the exact same successor can resume or be read again once it is final.
+   *
+   * `urgent` is the operator's suspension, reinstatement or revocation, which somebody waits for. It starts from the
+   * inventory kept for the head it replaces, and reads back the records it changed. The scheduled act replays them all.
    */
-  async function publish(sequence:number) {
+  async function publish(sequence:number,{urgent=false}:{urgent?:boolean}={}) {
     check(Number.isSafeInteger(sequence) && sequence>=1);
-    const [previous,rows,held]=await Promise.all([journal.readFinalizedHead(issuer),histories(),readBatch(sequence)]);
+    const from=quiet(journal.readFinalizedHead(issuer));
+    const [previous,rows,held]=await Promise.all([from,
+      from.then(p=>urgent && p?.head.sequence===sequence ? rowsOf(p.head) : histories()),readBatch(sequence)]);
     let batch=held;
     // The items of this sequence, read once: every one is immutable, and each is compared with the batch's digest.
     let offered:Item[]|undefined;
@@ -459,7 +505,13 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     await journal.begin(operation,sequence,call.commitment);
     // Each credential has its own record and its own guarded writes; a retry brings the rest.
     await eachInOrder([...touched].sort(),id=>bring(state.get(id)!));
-    check(same(credentialStatusHead(issuer,sequence+1,await histories()),head));
+    const after=urgent ? await (async()=>{
+      const read=new Map((await eachInOrder([...touched].sort(),async id=>(await store.load(id as Hex32)).history as unknown as History))
+        .map(h=>[h.credentialDigest as string,h]));
+      return all.map(h=>read.get(h.credentialDigest)??h);
+    })() : await histories();
+    check(same(credentialStatusHead(issuer,sequence+1,after),head));
+    made={key:inventoryKey(head),rows:after};
     return result;
   }
 
@@ -530,10 +582,13 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
 
   return {
     reserve,enqueue,defer,publish,covers,prove,
+    /** The rows kept for this head, proven for it, or null. For the clock's lists. */
+    keptRows,
     async finalize(operation:Hex32,head:CredentialStatusHeadV1) {
       const proposed=structuredClone(head);
-      restore(proposed,await histories());
-      await journal.finalize(operation,proposed);
+      const rows=made?.key===inventoryKey(proposed) ? made.rows : await histories();
+      restore(proposed,rows);
+      await Promise.all([journal.finalize(operation,proposed),keepRows(proposed,rows)]);
     },
     confirm:journal.confirm,readConfirmedHead:journal.readConfirmedHead,
   };

@@ -15,6 +15,7 @@
 //   TOWN_FINALITY_URL   var         its HTTP form (`GET <url>/v1/head`). Exactly one.
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { buildExecuteCallData } from '@agenticprimitives/agent-account';
+import { logCallTimes } from '@ap-home/shared/call-times';
 import { finalitySource, jsonRpc, pinnedChainPort } from '@ap-home/shared/verified-chain';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { chainFor } from './chain.js';
@@ -89,7 +90,8 @@ export class IssuerSender extends WorkerEntrypoint<Env> {
   async send(input: IssuerSendInput): Promise<'final' | 'pending'> {
     let ports: IssuerSenderPorts;
     try { ports = issuerSenderPorts(this.env); } catch { throw Error('issuer_sender_not_configured'); }
-    try { return await createIssuerSender(ports).send(input); }
+    // Each outgoing call's name and milliseconds on one log line; no address, digest or answer.
+    try { return await logCallTimes('issuer-sender', 'send', () => createIssuerSender(ports).send(input)); }
     catch (e) {
       const word = e instanceof Error && /^issuer_sender_[a-z_]{3,30}$/.test(e.message) ? e.message : 'issuer_sender_unavailable';
       console.log(JSON.stringify({ issuerSender: word }));
