@@ -71,7 +71,7 @@ export async function estateTreasury(input: TreasuryInput): Promise<TreasuryOutc
 
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
   const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
-  const client = withPaymasterService(new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: input.paymasterService, rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT });
+  const client = withPaymasterService(new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: input.paymasterService, rpcUrl: input.rpcUrl });
 
   if (!input.custodian === !input.interactionsKey) throw new Error('estateTreasury: give the interactions key OR the vault custodian, exactly one');
   if (input.custodian && !input.addresses) throw new Error('estateTreasury: a vault custodian needs the estate\'s agent and treasury addresses');

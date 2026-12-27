@@ -43,7 +43,7 @@ export async function ensureRegistryAgent(input: RegistryAgentInput): Promise<{ 
   const PAYMASTER = DEP.smartAgentPaymaster as Address;
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
   const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
-  const client = withPaymasterService(new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: DEP.agentAccountFactory as Address }), { setting: input.paymasterService, rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT });
+  const client = withPaymasterService(new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: DEP.agentAccountFactory as Address }), { setting: input.paymasterService, rpcUrl: input.rpcUrl });
   const custodian = privateKeyToAccount(input.interactionsKey);
   const spec = { custodians: [custodian.address] as readonly Address[], salt: REGISTRY_AGENT_SALT };
   const registry = ((await client.getAddressForAgentAccount(spec)) as Address).toLowerCase() as Address;

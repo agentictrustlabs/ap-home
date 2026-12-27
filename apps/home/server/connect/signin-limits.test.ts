@@ -67,6 +67,26 @@ describe('sign-in rate limits', () => {
     expect(limitFor('sendTotalDay', emailSendLimits(env)).max).toBe(2000);
   });
 
+  it('reads the linked Home beside the custody lookup, and still opens the session only on a right code', async () => {
+    const email = 'both@example.org';
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    env.BROKER_PRIVATE_JWK = JSON.stringify({ ...(await crypto.subtle.exportKey('jwk', pair.privateKey)), kid: 'k1', alg: 'ES256' });
+    await newCode(email);
+    const code = sent.at(-1)!;
+    let asked!: () => void; const rotationAsked = new Promise<void>((r) => { asked = r; });
+    const read = env.AUTH_CODES.get; const seen: string[] = [];
+    env.AUTH_CODES.get = async (k: string) => {
+      seen.push(k);
+      if (/rotation/i.test(k)) asked();
+      if (/^(facet|link).*email/i.test(k)) await rotationAsked; // one after the other, this never answers
+      return read(k);
+    };
+    expect((await guess(email, code === '000000' ? '000001' : '000000')).status).toBe(400);
+    expect(seen.some((k) => /rotation/i.test(k))).toBe(false); // a wrong code looks nothing up
+    expect(await (await guess(email, code)).json()).toMatchObject({ status: 'bootstrap' });
+    expect(seen.filter((k) => /rotation|^(facet|link).*email/i.test(k))).toHaveLength(2);
+  });
+
   it('uses the latest active reset, with no made-up time when expiry is unavailable', async () => {
     env.SIGNIN_LIMIT_SEND_PER_ADDRESS_HOUR = '1';
     env.SIGNIN_LIMIT_SEND_PER_ADDRESS_DAY = '1';

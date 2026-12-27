@@ -130,7 +130,9 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
   const { signer } = await getServer(env);
   const custodyAud = env.DEMO_SSO_AUD ?? 'demo-sso';
 
-  let facet = await readEmailFacet(env.AUTH_CODES, email); // a prior email-home OR a linked device home
+  // Read beside the custody service's answer (Ring 0 spec 466): neither depends on the other, and both only read.
+  const linked = readEmailFacet(env.AUTH_CODES, email); // a prior email-home OR a linked device home
+  linked.catch(() => undefined); // met below
   // KMS custody is offered for the Personal-Home aud (+ socialCustody clients, spec 294); other auds stay
   // login-grade — their members onboard through the Personal Home.
   const custodyEligible = isSocialCustodyAud(aud, custodyAud);
@@ -138,6 +140,7 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
   let kms = custodyEligible
     ? await resolveKmsAgent(env, EMAIL_ISS, hash, rotation)
     : ({ ok: false, reason: 'aud not custody-eligible' } as const);
+  let facet = await linked;
   // A transient resolve failure must NOT silently demote a returning custody-grade user to a
   // login-grade session — that session later 403s at demo-a2a's custody sign gate mid-connect
   // ("session principal is not oidc"), a far worse failure than asking for the code again.

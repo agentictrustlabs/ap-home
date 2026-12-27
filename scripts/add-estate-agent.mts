@@ -79,7 +79,7 @@ const chain = { id: CHAIN_ID, name: 'estate-chain', nativeCurrency: { name: 'ETH
 const pc = createPublicClient({ chain, transport: http(RPC) });
 // PAYMASTER_SERVICE=chain-gateway (the build sets it from the town's record): the town's gateway signs each op's
 // paymaster data (ERC-7677), asked with this estate's own RPC token. Unset: as before.
-const client = withPaymasterService(new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: paymasterServiceOf(process.env), rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT });
+const client = withPaymasterService(new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: paymasterServiceOf(process.env), rpcUrl: RPC });
 
 const custodian = privateKeyToAccount(interactions).address;
 const spec = { custodians: [custodian] as readonly Address[], salt: 2n };
