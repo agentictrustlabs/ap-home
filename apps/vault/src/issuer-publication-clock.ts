@@ -100,6 +100,8 @@ const flying = (reply: ScheduledPublicationReply) => reply.state === 'pending' &
 const MAX_WORDS = 32;
 const WORD = /^[a-z][a-z0-9_]{0,63}$/;
 const KEY = 'clock';
+/** An urgent change asked for a tick now (`soon`). Kept in storage: the object may be built again before it runs. */
+const SOON = 'clock-soon';
 
 export function tickInterval(value: unknown): number {
   const everyMs = value === undefined || value === null || value === '' ? DEFAULT_TICK_MS : Number(value);
@@ -218,17 +220,30 @@ export function createPublicationClock(options: PublicationClockOptions) {
         running = (async () => {
           let at: number | null = null;
           try {
-            const due = (await kept().catch(() => null))?.retry;
+            // Asked for now: a whole tick, not the last one's confirmation. The mark is taken down first, so a request
+            // made while this run is in progress puts up its own and is answered by a run after this one.
+            const soon = await storage.get<boolean>(SOON) === true;
+            if (soon) await storage.put(SOON, false);
+            const due = soon ? undefined : (await kept().catch(() => null))?.retry;
             // A retry that is due before the tick after it. Past that time the tick runs and the retry is dropped.
             at = due && options.confirm && now() < due.nextTickAtMs ? await retry(due) : await once();
           }
           catch { /* the status could not be written; the next fixed time runs again */ }
           finally {
-            try { await storage.setAlarm(at ?? next()); } finally { running = null; }
+            try {
+              const again = await storage.get<boolean>(SOON).catch(() => false) === true;
+              await storage.setAlarm(again ? now() : at ?? next());
+            } finally { running = null; }
           }
         })();
       }
       return running;
+    },
+    /** An urgent change moved the head: run a tick now, so that its lists are published now and not at the next fixed
+     *  time. It decides nothing and publishes nothing itself. The fixed times stay as they are. */
+    async soon(): Promise<void> {
+      await storage.put(SOON, true);
+      await storage.setAlarm(now());
     },
     async read(): Promise<ClockStatus> {
       const { retry: _retry, open: _open, ...status } = await kept();

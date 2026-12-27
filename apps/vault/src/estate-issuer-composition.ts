@@ -356,7 +356,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // ── the public status set ───────────────────────────────────────────────────────────────────────────────
   // The projection of the issuer's private histories into list slots, and the check made at each release. Both
   // answer the clock only: an issuance or an operator call cannot enumerate the histories or have a list signed.
-  // (An urgent status command by the operator moves the chain at once; its lists follow at the next tick.)
+  // (An urgent status command by the operator moves the chain at once and then wakes the clock, which publishes its lists.)
   // There is no separate publisher agent in this composition, so no delegation and no ledger entitlement is consulted:
   // the vault opens these records for the issuer itself (its own key binding, per record), exactly as for the
   // journal. The external-host shape, where another agent publishes under a grant, is issuer-publication.ts and is
