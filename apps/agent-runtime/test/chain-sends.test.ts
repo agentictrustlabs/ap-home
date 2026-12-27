@@ -50,6 +50,28 @@ describe('the chain-writing routes run beside the chain (spec 466 L35)', () => {
     expect(none.asked).toEqual([]);
     expect((await s.object.fetch(post('/custody/oidc/sign'))).status).toBe(404);
   });
+  it('says where the time went by name only', async () => {
+    const real = globalThis.fetch, lines: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((l: string) => { lines.push(l); });
+    globalThis.fetch = (async () => new Response('{}')) as typeof fetch;
+    try {
+      const Near = chainSendsObject<object>(async () => {
+        await Promise.all([
+          fetch('https://rpc.example/secret-path', { method: 'POST', body: '{"jsonrpc":"2.0","method":"eth_getCode","params":["0xabc"]}' }),
+          fetch('https://kms.example/v1/keys/k1/sign', { method: 'POST', body: '{"digest":"0x12"}' }),
+        ]);
+        return new Response('ok');
+      });
+      const object = new (Near as never as new (c: unknown, e: unknown) => { fetch(r: Request): Promise<Response> })({ waitUntil() {} }, {});
+      await object.fetch(post('/account/submit-call-userop'));
+      await fetch('https://elsewhere.example/'); // outside a send: not reported
+    } finally { globalThis.fetch = real; log.mockRestore(); }
+    expect(lines).toHaveLength(1);
+    const said = JSON.parse(lines[0]!);
+    expect(said.route).toBe('/account/submit-call-userop');
+    expect(said.calls.map((c: unknown[]) => c[0]).sort()).toEqual(['eth_getCode', 'kms.example']);
+    expect(lines[0]).not.toMatch(/secret|0xabc|0x12|\/v1/);
+  });
   it('never sends twice: the object failing is the answer', async () => {
     const s = site();
     s.near.fail = true;
