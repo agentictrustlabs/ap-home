@@ -9071,6 +9071,9 @@ async function buildAccountCall(
   }
 
   try {
+    // Two questions with nothing between them (spec 466 L37): whose key sponsors, and how much gas the call needs.
+    const sized = sizeCallGas(c.env, body.sender, body.callData);
+    sized.catch(() => undefined); // judged below
     // Audit C2 verifying-paymaster mode (same as /session/deploy).
     let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
     if (c.env.PAYMASTER_VERIFYING_SIGNER) {
@@ -9090,7 +9093,7 @@ async function buildAccountCall(
     // computed from the LIMITS, so a blanket 2M would raise the deposit every op needs in order to fix a
     // few. If the estimate is unavailable the builder's default still applies — this sizes a call, it does
     // not decide whether one is allowed.
-    const { callGasLimit, gasBasis } = await sizeCallGas(c.env, body.sender, body.callData);
+    const { callGasLimit, gasBasis } = await sized;
 
     const { userOp, userOpHash, sender } = await accountClient(c.env, { signedInBrowser: true }).buildCallUserOp({
       sender: body.sender,

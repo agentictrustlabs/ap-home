@@ -557,7 +557,7 @@ region = "aws:us-east-1"
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.ap1-estate.vars]
-AUTHORITY_READS_NEAR = "wnam"
+AUTHORITY_READS_NEAR = "wnam:5,6,9,10"
 MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:ap1-estate"
 MAILBOX_RECEIPT_ORIGIN = "https://ap1.agenticprimitives.net"
 MAILBOX_RECEIPT_ESTATE = "ap1-estate"
