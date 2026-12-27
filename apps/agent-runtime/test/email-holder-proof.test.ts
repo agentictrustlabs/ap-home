@@ -29,3 +29,18 @@ it('refuses undelegated signing, token drift, wrong evidence, redirects and extr
     expect(state.count).toBe(0);
   }
 });
+it('opens the key service beside the approval, with one token, and asks for no evidence before the approval (spec 466 L34)',async()=>{
+  for(const grant of [true,false]){
+    const {env,state,request,now}=await fixture();
+    const seen:string[]=[];
+    const {authorizeSigning}=env.HOLDER_APPROVAL,{workload,evidence}=env.HOLDER_AUTHORITY,{fetch}=env.AKCS;
+    env.HOLDER_APPROVAL.authorizeSigning=async p=>{await new Promise(r=>setTimeout(r,40));seen.push('approval');state.granted=grant;return authorizeSigning(p);};
+    env.HOLDER_AUTHORITY.workload=async i=>{seen.push('token');return workload(i);};
+    env.HOLDER_AUTHORITY.evidence=async i=>{seen.push('evidence');return evidence(i);};
+    env.AKCS.fetch=async r=>{seen.push(new URL(r.url).pathname.split('/').pop()!);return fetch(r);};
+    if(grant)await signEmailProof(env,request,now);
+    else await expect(signEmailProof(env,request,now)).rejects.toThrow('holder_proof_unavailable');
+    expect(seen).toEqual(['token','public-key','approval',...(grant?['evidence','sign']:[])]);
+    expect(state.count).toBe(grant?1:0);
+  }
+});
