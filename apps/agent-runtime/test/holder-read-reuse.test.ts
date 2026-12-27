@@ -20,6 +20,25 @@ function world() {
   return { state, all, ports };
 }
 
+describe('the name proof reads custody under the same rule (spec 466 L32)', () => {
+  it('a consent is read live, its accesses share the answer, and a removed custodian is refused', async () => {
+    let at = 1_000_000, reads = 0, holds = true;
+    const reuse = new HolderReadReuse(() => at);
+    const ask = (action: Parameters<HolderReadReuse['custody']>[0], who = actor) => reuse.custody(action, who, async () => { reads++; return holds; });
+    for (const action of ['consent', 'redeem', 'custody', 'authorize', 'enrolment', 'sign', 'inspect'] as const) expect(await ask(action)).toBe(true);
+    expect(reads).toBe(1);
+    // Another credential of the same person never uses this answer.
+    await ask('redeem', { kind: 'passkey', digest: '0x1' } as never);
+    expect(reads).toBe(2);
+    holds = false;
+    expect(await ask('consent')).toBe(false); // a new consent is read live, and its refusal ends the kept answer
+    expect(await ask('inspect')).toBe(false);
+    holds = true; await ask('consent'); holds = false;
+    at += HOLDER_READ_REUSE_MS;
+    expect(await ask('inspect')).toBe(false);
+  });
+});
+
 describe('holder read reuse', () => {
   it('reuses positive answers inside one approval and reads again after the window', async () => {
     const { state, all } = world();

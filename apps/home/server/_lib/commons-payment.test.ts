@@ -82,6 +82,16 @@ function setup({ self=false, claim=false }={}) {
 }
 
 describe('Commons purchase receipt',()=>{
+  it('stands by for a payment on its way, and answers when it lands or when its time is up (spec 466 L33)',async()=>{
+    const s=setup({self:false}),req={...input,treasury};
+    s.spent=false;
+    setTimeout(()=>{s.spent=true;s.refundSpent=false;},250);
+    expect(await commonsPayment(req,3_000)).toEqual({state:'refunding'});
+    s.spent=false;
+    const at=Date.now();
+    expect(await commonsPayment(req,300)).toEqual({state:'pending'});
+    expect(Date.now()-at).toBeLessThan(1_500);
+  });
   it.each([true,false])('requires both mint and delivery to the exact refund recipient (self=%s)',async self=>{
     const s=setup({self});
     const req={...input,treasury:self?null:treasury};

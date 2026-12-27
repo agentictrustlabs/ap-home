@@ -32,6 +32,7 @@ function reader(url: string) {
   return createPublicClient({ transport: http(url, { timeout: 5_000, retryCount: 0, fetchOptions: { redirect: 'manual' } }) });
 }
 type Reader = ReturnType<typeof reader>;
+const LOOK_AGAIN_MS = 200;
 
 async function receipt(client: Reader, tx: Hex) {
   const r = await client.getTransactionReceipt({ hash: tx });
@@ -48,16 +49,23 @@ function logs(r: TransactionReceipt, address: Address) {
 // The configured bridge's sent/spent mappings bind each leg to a real
 // transfer. Restrict receipt searches to one indexed message and a fixed
 // recent window. Missing history must not turn into a pending payment.
-async function delivery(from: Reader, to: Reader, bridge: Address, id: Hex, src: bigint, recipient: Address, amount: bigint) {
+// `until`: a message not received yet is asked about again until then, so the
+// page hears when it lands and not at its next question (Ring 0 spec 466 L33).
+async function delivery(from: Reader, to: Reader, bridge: Address, id: Hex, src: bigint, recipient: Address, amount: bigint, until = 0) {
   check(hash(id));
-  const [sentHere, tip] = await Promise.all([
+  let [sentHere, tip] = await Promise.all([
     from.readContract({ address: bridge, abi: bridgeAbi, functionName: 'sent', args: [id] }),
     to.getBlockNumber({cacheTime:0}),
   ]);
   check(sentHere === true);
-  const spent = await to.readContract({ address: bridge, abi: bridgeAbi, functionName: 'spent', args: [id], blockNumber: tip });
-  if (spent === false) return null;
-  check(spent === true);
+  for (;;) {
+    const spent = await to.readContract({ address: bridge, abi: bridgeAbi, functionName: 'spent', args: [id], blockNumber: tip });
+    if (spent === true) break;
+    check(spent === false);
+    if (Date.now() >= until) return null;
+    await new Promise(r => setTimeout(r, LOOK_AGAIN_MS));
+    tip = await to.getBlockNumber({cacheTime:0});
+  }
   const first = tip >= 1024n ? tip - 1023n : 0n;
   const hit = one(await to.getLogs({ address: bridge, event: received, args: { hash: id },
     fromBlock: first, toBlock: tip, strict: true }));
@@ -79,7 +87,9 @@ function sends(r: TransactionReceipt, bridge: Address, src: bigint, dst: bigint,
   });
 }
 
-export async function commonsPayment(o: Request): Promise<{state:State}> {
+/** `waitMs`: how long to stand by for a payment that has left and not arrived. */
+export async function commonsPayment(o: Request, waitMs = 0): Promise<{state:State}> {
+  const until = Date.now() + waitMs;
   try {
     const { coin, treasury, owner, tld, label, localRpc } = o;
     const { bridge, desk, credits, chainId, commonsChainId } = coin;
@@ -87,8 +97,14 @@ export async function commonsPayment(o: Request): Promise<{state:State}> {
     check(sub && isAddress(sub) && /^[a-z0-9-]{1,63}$/.test(tld) && /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(label));
     check(hash(o.tx) && isAddress(owner) && owner !== zeroAddress && chainId !== commonsChainId && localRpc);
     const local = reader(localRpc);
-    check(await local.getChainId() === chainId);
-    const source = await receipt(local, o.tx.toLowerCase() as Hex);
+    // Four questions that do not depend on each other. Commons' own chain id is judged before anything of its is used.
+    const opening = commonsGateway((input, init) => fetch(input, { ...init, redirect: 'manual' })).then(async url => {
+      const client = reader(url);
+      return { client, id: await client.getChainId() };
+    });
+    opening.catch(() => undefined); // judged below
+    const [localId, source] = await Promise.all([local.getChainId(), receipt(local, o.tx.toLowerCase() as Hex)]);
+    check(localId === chainId);
     const src = BigInt(chainId), dst = BigInt(commonsChainId);
     const send = one(sends(source, bridge, src, dst, desk));
     const [t, signature, back] = decodeAbiParameters(ticket, send.message.data);
@@ -105,9 +121,9 @@ export async function commonsPayment(o: Request): Promise<{state:State}> {
         same(payment.service, desk) && payment.amount === t.price);
     } else check(same(send.from, owner) && same(back, zeroAddress));
 
-    const commons = reader(await commonsGateway((input, init) => fetch(input, { ...init, redirect: 'manual' })));
-    check(await commons.getChainId() === commonsChainId);
-    const result = await delivery(local, commons, bridge, send.hash, src, desk, t.price);
+    const { client: commons, id: commonsId } = await opening;
+    check(commonsId === commonsChainId);
+    const result = await delivery(local, commons, bridge, send.hash, src, desk, t.price, until);
     if (!result) return {state:'pending'};
     const decision = one(parseEventLogs({ abi:deskEvents, logs:logs(result, desk) }));
     check(decision.args.srcChain === src && same(decision.args.payer, payer));

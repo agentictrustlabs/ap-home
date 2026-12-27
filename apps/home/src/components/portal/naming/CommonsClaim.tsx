@@ -33,7 +33,9 @@ async function read(query: Record<string, string>, signal: AbortSignal, token?: 
 }
 
 async function readClaim(owner: string, tld: string, signal: AbortSignal): Promise<Claim> {
-  const { claim } = await read({ owner, tld }, signal);
+  return claimFrom((await read({ owner, tld }, signal)).claim, tld);
+}
+function claimFrom(claim: { state?: unknown; name?: unknown } | undefined, tld: string): Claim {
   if (claim?.state === 'unused' && claim.name === undefined) return { state: 'unused' };
   if (claim?.state !== 'claimed') return { state: 'unavailable' };
   const name = claim.name;
@@ -65,7 +67,10 @@ export function CommonsClaim({ owner, tld, scope, token, onDone, children }: {
     setAttempt(next);
   };
 
+  const answered = useRef(false);
   useEffect(() => {
+    // The answer about the payment brought the registrar's own, read after it.
+    if (answered.current) { answered.current = false; return; }
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
     void readClaim(owner, tld, signal).then(
@@ -81,19 +86,22 @@ export function CommonsClaim({ owner, tld, scope, token, onDone, children }: {
     if (!tx || !token) { setPayment('unavailable'); return; }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // The relay carries the payment as soon as it is made: the answer is a few seconds away, so ask every second.
+    // The relay carries the payment as soon as it is made, and the server stands by for it: one question usually does.
     const until = Date.now() + 180_000;
     const poll = async () => {
       let state: Payment = 'unavailable';
+      let owned: Claim | null = null;
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
         const body = await read({ owner, tld, label, tx }, signal, token);
         const result = body?.payment?.state;
         if (result === 'pending' || result === 'claimed' || result === 'refunding' || result === 'refunded') state = result;
+        if (state === 'claimed' && body.claim) owned = claimFrom(body.claim, tld);
       } catch { /* An interrupted read is never a reason to pay again. */ }
       if (controller.signal.aborted) return;
+      if (owned && payment !== state) { answered.current = true; setClaim(owned); }
       setPayment(state);
-      if ((state === 'pending' || state === 'refunding') && Date.now() < until) timer = setTimeout(poll, 1000);
+      if ((state === 'pending' || state === 'refunding') && Date.now() < until) timer = setTimeout(poll, 250);
     };
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
