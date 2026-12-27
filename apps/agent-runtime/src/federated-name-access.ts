@@ -1,5 +1,5 @@
 // Consent for a proof about a name the person already owns (ap-federation
-// spec 464). It runs inside the person's serialized owner object. There is no
+// spec 464). It runs inside the person's own object. There is no
 // mailbox and no stored delegation on this path: the authority is the actor's
 // live custody of the subject, checked on every access. Each consent comes
 // from one authenticated Home command and approves exactly one proof.
@@ -144,7 +144,10 @@ class NameConsent {
   }
 }
 
-// Only the owner's object calls this, under its serial writer. Tickets are
+// Only the owner's object calls this. Calls overlap: custody is the one wait,
+// and everything after it (the expiry, the state it must be in, the state it
+// moves to) is one uninterrupted step, so one ticket is still used once. Keep
+// it so: no `await` may stand between a state check and its change. Tickets are
 // random, short-lived and memory-only. Eviction requires a fresh Home check.
 export class NameAccess {
   private readonly tickets = new Map<string, Ticket>();
