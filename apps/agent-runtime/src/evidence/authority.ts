@@ -315,6 +315,13 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       // This judgement's one verified head is taken beside the approver's answer. The judgement after the signature
       // is another one, with its own head.
       const chain = ports.estateJudgement?.();
+      // After the signature the same wires are expected again, so their reads at THIS judgement's head start beside the
+      // approver's answer (spec 466 L56). Reads only: the checks run on what the approver answers now, and a wire or
+      // an approval that differs asks for its own.
+      if (chain && presentedChain) {
+        const { mandate, standing, approval } = presentedChain;
+        chain.ahead({ order: request, approval, mandate: wire.parse(mandate), standing: wire.parse(standing) });
+      }
       const receipt = z.strictObject({ wire: z.unknown(), standing: z.unknown(), approval: z.unknown() })
         .parse(await stages.time(`${pass}_grant`, () => ports.grant(proposalDigest, proposal)));
       // The badge is rebuilt from the estate's own current records and checked against this authority's pins.

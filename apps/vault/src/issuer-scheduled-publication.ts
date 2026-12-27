@@ -68,10 +68,15 @@ export interface ScheduledPublicationOptions {
   submit(publication: Publication): Promise<'final' | 'pending'>;
   /** The independent observer's retained receipt for this head, or null while there is none. */
   observe(head: CredentialStatusHeadV1): Promise<Hex32 | null>;
+  /** The pause between two looks at a publication another run is finishing. Default: a timer. */
+  wait?(ms: number): Promise<void>;
 }
+/** How long an urgent change waits for a publication already under way: at least twelve seconds, beside its own work. */
+const URGENT_TRIES = 25, URGENT_WAIT_MS = 500;
 
 export function createScheduledPublication(options: ScheduledPublicationOptions) {
   const { acts, vault, now, periodMs } = options;
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const owner = options.issuer.toLowerCase(), issuer = 'eip155:' + options.chainId + ':' + owner;
   if (!/^0x(?!0{40}$)[0-9a-f]{40}$/.test(owner) || !Number.isSafeInteger(options.chainId) || options.chainId < 1 ||
       !Number.isSafeInteger(periodMs) || periodMs < 1000) throw Error('invalid_scheduled_publication');
@@ -210,6 +215,16 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
      * now. The reply says whether the command was kept, and for an urgent one how far its publication got.
      */
     async change(command: CredentialStatusCommand, mode: { urgent?: boolean } = {}) {
+      // A PUBLICATION ALREADY UNDER WAY IS NOT A REFUSAL (L55). The hourly act and an urgent one can meet. While the
+      // journal is pending there is no head to apply a change to, so the urgent caller helps that act to its end (the
+      // same step the clock repeats; only the exact same successor can resume) and then applies its own.
+      if (mode.urgent === true) {
+        for (let tries = 0; !await options.finalizedHead(); tries++) {
+          if (tries >= URGENT_TRIES) return { outcome: 'refused' as const, reason: 'publication_in_progress' };
+          await confirm();
+          if (tries) await wait(URGENT_WAIT_MS);
+        }
+      }
       const kept = await acts.defer(command);
       if (kept.outcome !== 'queued' || mode.urgent !== true) return kept;
       return { ...kept, publication: await run(kept.sequence) };

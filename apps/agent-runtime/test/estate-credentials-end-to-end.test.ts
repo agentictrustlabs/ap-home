@@ -196,8 +196,7 @@ async function world(options: { mailbox?: boolean; town?: boolean; wait?: (hop: 
     ISSUANCE_STANDING: JSON.stringify(chain.built.standing), ISSUER: options.town ? await town.issuerDocument('pilot', a('8'), { 'es256-vc-jose': publicKeyJwk, 'es256-sd-jwt': { ...publicKeyJwk, x: 'C'.repeat(43) } }) : '',
     UNIVERSAL_SIGNATURE_VALIDATOR: options.town ? a('9') : '', ...reader('approver'),
     ACCREDITATION: JSON.stringify(accreditation), MEMBERSHIP_ACCREDITATION: { resolve },
-    ESTATE_MEMBERSHIP_HOST: { kept: async (operation: Hex, t: string) => (await hop('vault'), t === token) ? host.kept(operation) : null,
-      approvedBadge: async (operation: Hex, live: VcJwtIssuerFacet, t: string) => (await hop('vault'), t === token) ? host.approvedBadge(operation, live) : null },
+    ESTATE_MEMBERSHIP_HOST: { kept: async (operation: Hex, t: string) => (await hop('vault'), t === token) ? host.kept(operation) : null },
     ESTATE_MEMBERSHIP_HOST_TOKEN: token, APPROVER_STATE: objectOver(approverStore), ...mailboxPins,
   } as unknown as EstateApproverEnv;
   const signedByA = vi.fn(async (digest: Hex) => { await hop('approver-key'); return keyService.eip712('approver', 'approver-key', digest); });

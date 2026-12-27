@@ -65,17 +65,17 @@ export const membershipBadge = (s: MembershipIssuerSettings, connection: { membe
   estateCredential(ESTATE_CREDENTIAL_TYPES.member, s, connection, slots);
 
 /**
- * For the independent approver's `readApprovedBadge` (evidence/estate-approver.ts): the badge rebuilt from what the
- * issuer vault kept (its `approval(operation)` read) and the facet the approver resolved itself. Whether the member is
+ * For the independent approver (evidence/estate-approver-reads.ts): the badge rebuilt from what the issuer vault kept
+ * (its `approval(operation)` read). It has no facet: the approver puts in the one it resolved itself. Whether the member is
  * accepted and the custody session current is the approver's own check (`readConnection`), never answered here.
  */
+export type KeptEstateBadge = Omit<ApprovedEstateBadge, 'facet'>;
 export function approvedMembershipBadge(s: MembershipIssuerSettings,
-  kept: { type?: EstateCredentialTypeKey; connection: { member: string; operation: string; observedAt: number }; reservation: ApprovedEstateBadge['reservation'] },
-  facet: VcJwtIssuerFacet): ApprovedEstateBadge {
+  kept: { type?: EstateCredentialTypeKey; connection: { member: string; operation: string; observedAt: number }; reservation: ApprovedEstateBadge['reservation'] }): KeptEstateBadge {
   const row = estateCredentialType(kept.type ?? 'member');
   const { definition, policy } = row.profile(s.homeOrigin);
   if (kept.reservation.operation !== kept.connection.operation) throw new TypeError('The reservation is another connection’s');
-  return { credential: estateCredential(row, s, kept.connection, kept.reservation.slots), definition, policy, facet, reservation: kept.reservation };
+  return { credential: estateCredential(row, s, kept.connection, kept.reservation.slots), definition, policy, reservation: kept.reservation };
 }
 
 export interface MembershipIssuerPorts {

@@ -64,6 +64,18 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
     throw new Error('invalid_action');
   const { estate, expected, verify } = ports;
   const row = ports.row ?? ESTATE_CREDENTIAL_TYPES.member;
+  // The order a person with nothing held yet is issued from. Null when this is not a connect, or its evidence is missing.
+  const first = action === 'connect' && ports.issuer && ports.custody && estateEvidenceFor(row, ports)
+    ? row.key === 'member'
+      ? { member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId, operation: membershipOperation(estate, expected, 0, row) }
+      : { type: row.key, member: expected.member.toLowerCase(), custody: ports.custody, receipt: ports.receipt, chainId: expected.chainId, operation: membershipOperation(estate, expected, 0, row) }
+    : null;
+  // A NEW AGENT'S FIRST REQUEST does not wait for her vault to answer before the estate's part starts (spec 466 L56):
+  // that part never touches her vault, and at a birth the answer is "not ready" or "nothing held". It is the one
+  // issuance either way. If she turns out to hold something, the answer is left alone and her own record decides.
+  const begun = ports.hold && first ? ports.issuer!.issue(first) : undefined;
+  begun?.catch(() => undefined);
+  if (begun) ports.background?.(begun.then(() => undefined, () => undefined));
   let record: MembershipRecordV1 | null;
   try { record = await ports.read(); }
   catch (e) {
@@ -75,14 +87,9 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
     // one issuance, one mechanism. Nothing is delivered, kept or shown by this.
     // A person who has no vault can hold nothing, so there is no kept credential this could be asked over; a person
     // whose credential the issuer already delivered is handed that same one again, never a second.
-    const order = action === 'connect' && ports.issuer && ports.custody && ports.background && ports.vaultNotReady?.(e) === true && estateEvidenceFor(row, ports)
-      ? row.key === 'member'
-        ? { member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId, operation: membershipOperation(estate, expected, 0, row) }
-        : { type: row.key, member: expected.member.toLowerCase(), custody: ports.custody, receipt: ports.receipt, chainId: expected.chainId, operation: membershipOperation(estate, expected, 0, row) }
-      : null;
-    if (order) {
-      const work = ports.issuer!.issue(order).then(() => undefined, () => undefined);
-      ports.background!(work);
+    if (first && ports.background && ports.vaultNotReady?.(e) === true) {
+      const work = (begun ?? ports.issuer!.issue(first)).then(() => undefined, () => undefined);
+      if (!begun) ports.background(work);
       if (ports.hold) await work;
     }
     throw e;
@@ -107,7 +114,7 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
   // A row is asked for only with its own evidence in hand. No mailbox receipt, no request for Email Verified.
   if (!estateEvidenceFor(row, ports)) return view;
   const operation = membershipOperation(estate, expected, (record?.revision ?? -1) + 1, row);
-  const answer = await ports.issuer.issue(row.key === 'member'
+  const answer = begun && !record ? await begun : await ports.issuer.issue(row.key === 'member'
     ? { member: expected.member.toLowerCase(), custody: ports.custody, chainId: expected.chainId, operation }
     : { type: row.key, member: expected.member.toLowerCase(), custody: ports.custody, receipt: ports.receipt, chainId: expected.chainId, operation });
   if (!answer) return view;

@@ -36,7 +36,7 @@ async function setup(owner: `0x${string}` = OWNER) {
   let time = 1_800_000_000_000, block = 1n, commitment = hash('0');
   const calls: { to: string; data: string }[] = [];
   const mine = (value: Hex32) => { commitment = value; block++; };
-  const world = { accept: true, mined: true, observed: true, inventoryWrites: true, failing: null as string | null };
+  const world = { accept: true, mined: true, observed: true, inventoryWrites: true, failing: null as string | null, waited: undefined as undefined | (() => void) };
   const written: string[] = [];
   const observations = vi.fn();
   const counts = { inventory_replays: 0, inventory_reused: 0 };
@@ -99,7 +99,7 @@ async function setup(owner: `0x${string}` = OWNER) {
       listDigests: { revocation: sha('2'), suspension: sha('3'), token: sha('4') }, issuedAt: at() - 10, expiresAt: at() + 600, observedAtMs: time } : null;
   } });
   const publication = createScheduledPublication({ acts, finalizedHead: () => journal.readFinalizedHead(issuer), vault,
-    issuer: owner, chainId: 41, now: () => time, periodMs: PERIOD, submit, observe });
+    issuer: owner, chainId: 41, now: () => time, periodMs: PERIOD, submit, observe, wait: async () => { world.waited?.(); } });
 
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', keys.publicKey) as { kty: 'EC'; crv: 'P-256'; x: string; y: string };
@@ -530,6 +530,24 @@ describe.runIf(sqliteAvailable)('silent issuance (Ring 0 spec 465 §6.2.0)', () 
     expect(await vault.readStored(owner, 'vault:credential.publication:intake:1:origin:' + a.credentialDigest)).toBeNull();
     world.inventoryWrites = true;
     expect(await service.advance(hash('a'))).toEqual({ state: 'delivered', operation: hash('a'), credential: a.credential });
+  });
+  it('an urgent change that meets the hourly publication helps it to its end, then applies its own', async () => {
+    const { issue, publication, revoke, pass, world, journal } = await setup();
+    await publication.tick();
+    const a = await issue(), b = await issue(other, hash('c'));
+    pass(PERIOD);
+    world.mined = false;
+    expect(await publication.tick()).toEqual({ state: 'pending', inFlight: true });
+    // While the chain does not finish it, the change is refused by name and nothing of it is kept.
+    let waits = 0;
+    world.waited = () => { waits++; };
+    expect(await publication.change(revoke(a.credentialDigest), { urgent: true })).toEqual({ outcome: 'refused', reason: 'publication_in_progress' });
+    expect(waits).toBeGreaterThan(20);
+    // The chain finishes it during the wait: the hourly head first, then the urgent one, in the same call.
+    waits = 0;
+    world.waited = () => { if (++waits === 2) world.mined = true; };
+    expect(await publication.change(revoke(b.credentialDigest), { urgent: true })).toEqual({ outcome: 'queued', sequence: 2, publication: { state: 'published', sequence: 3 } });
+    expect((await journal.readFinalizedHead(issuer))?.head).toMatchObject({ sequence: 3, count: 2 });
   });
   it('applies a revocation at the next scheduled time, and at once on the urgent path', async () => {
     const { issue, publication, publicOutputs, revoke, pass, journal } = await setup();
