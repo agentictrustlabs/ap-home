@@ -9,6 +9,7 @@ import { credentialCustodies } from './stands-for.js';
 import { mayActForDeps } from './index.js';
 import { FEDERATED_HOME } from './federated-credentials';
 import { ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeOfRecord } from '@ap-home/shared/estate-credential-types';
+import { ACCOUNT_EMAIL_HOLDER_FLAG, ACCOUNT_EMAIL_HOLDER_RECORD, isAccountEmailRecord } from '@ap-home/shared/account-email';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
 // (idFromName = lowercase org/person SA): every board/directory mutation for that principal flows
@@ -400,11 +401,13 @@ const HOLDER_RECORD_REQUIREMENT = scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['
 // table (@ap-home/shared/estate-credential-types), each with its own additive grant scope and its own ceremony flag.
 const ESTATE_CREDENTIAL_RECORDS = ESTATE_CREDENTIAL_TYPE_KEYS.map((key) => ESTATE_CREDENTIAL_TYPE_NAMES[key]);
 /** Is this one of the estate's own held credential records (member, email, …)? */
-const estateCredentialRecord = (key: unknown): boolean => estateCredentialTypeOfRecord(String(key ?? '').trim()) !== null;
-const ESTATE_RECORD_REQUIREMENT: Record<string, readonly ScopeRequirement[]> = Object.fromEntries(
-  ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + row.holderRecord])]));
+const estateCredentialRecord = (key: unknown): boolean => estateCredentialTypeOfRecord(String(key ?? '').trim()) !== null || String(key ?? '').trim() === ACCOUNT_EMAIL_HOLDER_RECORD;
+const ESTATE_RECORD_REQUIREMENT: Record<string, readonly ScopeRequirement[]> = { ...Object.fromEntries(
+  ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + row.holderRecord])])),
+  // Account-only Email Verified: private like the rows above, under a scope the Home's present grant carries.
+  [ACCOUNT_EMAIL_HOLDER_RECORD]: scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:credential.received:*']) };
 /** The holder-private records, and the one flag each record's own ceremony sends. A request names exactly one. */
-const PRIVATE_HOLDER_FLAG: Record<string, string> = { [FEDERATED_HOME]: 'federatedHome',
+const PRIVATE_HOLDER_FLAG: Record<string, string> = { [FEDERATED_HOME]: 'federatedHome', [ACCOUNT_EMAIL_HOLDER_RECORD]: ACCOUNT_EMAIL_HOLDER_FLAG,
   ...Object.fromEntries(ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, row.holderFlag])) };
 const privateHolderRecord = (body: Record<string, unknown>): string | null => {
   const recordType = String(body.recordType ?? '').trim();
@@ -3768,6 +3771,17 @@ export class InteractionsDO {
             return this.serializeRecord(recordType, async () => {
               if (next.revision !== await this.revisionNow(g, recordType, -1) + 1)
                 return json({ ok: false, error: 'holder record changed' }, 409);
+              await this.writeRevision(g, recordType, next);
+              return json({ ok: true, recordType });
+            }).catch((e) => holderVaultFailure(e, recordType));
+          }
+          // Account-only Email Verified: its own record, its own ceremony, one revision at a time.
+          if (recordType === ACCOUNT_EMAIL_HOLDER_RECORD && body[ACCOUNT_EMAIL_HOLDER_FLAG] === true) {
+            if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
+            const next = body.record;
+            if (!isAccountEmailRecord(next, Number(this.env.CHAIN_ID), principal)) return json({ ok: false, error: 'invalid holder record' }, 400);
+            return this.serializeRecord(recordType, async () => {
+              if (next.revision !== await this.revisionNow(g, recordType, 0) + 1) return json({ ok: false, error: 'holder record changed' }, 409);
               await this.writeRevision(g, recordType, next);
               return json({ ok: true, recordType });
             }).catch((e) => holderVaultFailure(e, recordType));

@@ -87,19 +87,23 @@ export interface EstateIssuanceRecord {
   /** WHICH ARRANGEMENT signs for this estate. Absent: the estate station on the operator's host. `direct`: the
    *  signer Worker. Written only by `signing-route`; every step that stages a binding reads it. */
   signing?: 'direct';
+  /** Account-only Email Verified is installed (docs/runbooks/account-only-email.md): the signer Worker is given the
+   *  binding to the runtime's key entrypoint. Its approval, residents and tokens are never in this public record. */
+  accountEmail?: true;
 }
 export const issuanceRecordFile = (estate: string) => { need(ID.test(estate), 'invalid estate id'); return `estates/${estate}.issuance.json`; };
 export function parseIssuanceRecord(text: string | undefined, estate: string): EstateIssuanceRecord {
   if (text === undefined) return { type: 'ap.estate-issuance.v1', estate };
   let r: EstateIssuanceRecord;
   try { r = JSON.parse(text) as EstateIssuanceRecord; } catch { throw Error('the issuance record is not JSON'); }
-  need(r?.type === 'ap.estate-issuance.v1' && r.estate === estate && Object.keys(r).every((k) => ['type', 'estate', 'approver', 'callers', 'standing', 'mailbox', 'signer', 'signing'].includes(k)), 'the issuance record is for another estate or of another shape');
+  need(r?.type === 'ap.estate-issuance.v1' && r.estate === estate && Object.keys(r).every((k) => ['type', 'estate', 'approver', 'callers', 'standing', 'mailbox', 'signer', 'signing', 'accountEmail'].includes(k)), 'the issuance record is for another estate or of another shape');
   need(!r.approver || (UUID.test(r.approver.keyId) && ADDRESS.test(r.approver.address)), 'the issuance record\'s approver is malformed');
   need(!r.callers || (Number.isSafeInteger(r.callers.validFrom) && Number.isSafeInteger(r.callers.expiresAt) && r.callers.validFrom < r.callers.expiresAt), 'the issuance record\'s caller window is malformed');
   need(!r.standing || (HEX32.test(r.standing.standingHash) && ADDRESS.test(r.standing.approver) && Number.isSafeInteger(r.standing.validUntil) && !!r.standing.wire), 'the issuance record\'s standing wire is malformed');
   need(!r.mailbox || (point(r.mailbox.publicKeyJwk) && !!r.mailbox.audience && r.mailbox.signer === 'worker-key'), 'the issuance record\'s mailbox pins are malformed');
   need(!r.signer || (SERVICE.test(r.signer.worker) && /^[a-z][a-z0-9-]{1,62}$/.test(r.signer.tenantId) && UUID.test(r.signer.release) && !!r.signer.callers &&
     Object.values(r.signer.callers).every((c) => /^[a-z][a-z0-9-]{1,40}$/.test(c))), 'the issuance record\'s signer is malformed');
+  need(r.accountEmail === undefined || (r.accountEmail === true && r.signing === 'direct'), 'account-only email needs the estate\'s signer Worker');
   need(r.signing === undefined || (r.signing === 'direct' && !!r.signer), 'the issuance record names an arrangement this build does not know, or direct with no signer installed');
   need(!/"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text), 'the issuance record holds something shaped like a secret');
   return r;

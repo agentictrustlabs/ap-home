@@ -24,6 +24,7 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import type { Address } from 'viem';
 import { hashDelegation, type Delegation, type MethodAuthorizationChecks } from '@agenticprimitives/delegation';
 import { custodyEpochAbi, isRevokedAbi, universalSignatureValidatorAbi } from '@agenticprimitives/chain-state-viem';
+import { ACCOUNT_EMAIL_URLS, accountEmailIssue, type AccountEmailEnv } from '../account-email/workers.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../estate-mailbox-receipt.js';
 import type { EstateEvidencePorts, MembershipCustody } from '../estate-credential-types.js';
 import { privateCredentialJson } from '../private-credential-service.js';
@@ -38,7 +39,7 @@ import { stageClock } from './stage-clock.js';
 
 interface ObjectNamespace<T> { idFromName(name: string): unknown; get(id: unknown): T }
 
-export interface EstateAuthorityEnv extends OperatorChainEnv, MailboxReceiptPinEnv, Bridge {
+export interface EstateAuthorityEnv extends OperatorChainEnv, MailboxReceiptPinEnv, Bridge, AccountEmailEnv {
   /** This authority's configuration (JSON, `authorityConfig`): tenant, chain, evidence issuer and audience,
    *  enforcers, the estate facets with their badge AND standing pins, and the issuer caller. Data, not a secret. */
   AUTHORITY_CONFIG: string;
@@ -165,6 +166,9 @@ export class EstateAuthorityLedger extends DurableObject<EstateAuthorityEnv> {
 export default class EstateAuthority extends WorkerEntrypoint<EstateAuthorityEnv> {
   /** `POST https://credential-evidence.internal/v1/credential-evidence` with the runtime's issuer caller token. */
   override async fetch(request: Request): Promise<Response> {
+    // Account-only Email Verified (account-email/): another route, another standing approval, the same ledger object.
+    if (request.url === ACCOUNT_EMAIL_URLS.issue && this.env.ACCOUNT_EMAIL)
+      return accountEmailIssue(request, this.env, { state: () => this.env.AUTHORITY_LEDGER.get(this.env.AUTHORITY_LEDGER.idFromName('authority')) });
     return estateAuthorityRequest(request, () => estateAuthorityPorts(this.env));
   }
 }

@@ -93,6 +93,10 @@
       "types": "./src/estate-credential-types.ts",
       "import": "./src/estate-credential-types.ts"
     },
+    "./account-email": {
+      "types": "./src/account-email.ts",
+      "import": "./src/account-email.ts"
+    },
     "./estate-membership": {
       "types": "./src/estate-membership.ts",
       "import": "./src/estate-membership.ts"
@@ -121,8 +125,8 @@
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/agent-account": "1.0.0-alpha.56",
     "@agenticprimitives/attestations": "0.0.0-alpha.48",
-    "@agenticprimitives/chain-state": "0.0.0-alpha.6",
-    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
+    "@agenticprimitives/chain-state": "0.0.0-alpha.7",
+    "@agenticprimitives/chain-state-viem": "0.0.0-alpha.13",
     "@agenticprimitives/context": "0.0.0-alpha.40",
     "@agenticprimitives/delegation": "1.0.0-alpha.54",
     "@agenticprimitives/fabric": "0.0.0-alpha.51",

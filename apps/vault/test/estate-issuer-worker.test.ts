@@ -1175,3 +1175,35 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect(first.alarmAt()).not.toBeNull();
   });
 });
+
+describe.runIf(sqliteAvailable)('account-only Email Verified at the same entrypoint', () => {
+  const path = '/v1/account-email/current', body = { member };
+  it('does not exist until it is installed, and then answers the runtime’s token only', async () => {
+    const off = await world();
+    expect((await off.post(path, body, tokens.caller)).status).toBe(403);
+    // Installed for ANOTHER issuer than this vault's: refused, never served.
+    const { accountEmailWorld } = await import('../../agent-runtime/test/helpers/account-email-world.js'), { fakeAccountChain } = await import('../../agent-runtime/test/helpers/account-email-chain.js');
+    const chain = fakeAccountChain(T0 / 1000), other = await accountEmailWorld(chain);
+    const foreign = await world({ ACCOUNT_EMAIL: other.copies.vault });
+    expect((await foreign.post(path, body, tokens.caller)).status).toBe(403);
+    // Its own: this estate's name and Home.
+    const own = await world({ ACCOUNT_EMAIL: other.copies.vault, ...other.mailboxEnv });
+    own.pins.estate = 'pilot'; own.pins.homeOrigin = 'https://home.example';
+    own.env.ESTATE_ISSUER_HOST = JSON.stringify(own.pins);
+    const answer = await own.post(path, body, tokens.caller);
+    expect([answer.status, await answer.json()]).toEqual([200, { answer: null }]);
+    expect((await own.post(path, body, tokens.approver)).status).toBe(403);
+    expect((await own.post(path, body, tokens.caller, { origin: 'https://home.example' })).status).toBe(403);
+    expect((await own.post('/v1/account-email/anything', body, tokens.caller)).status).toBe(403);
+    const resident = hex('6'), receipt = other.code(resident);
+    const opened_ = await own.post('/v1/account-email/open', { member: resident, receipt }, tokens.caller);
+    expect(opened_.status).toBe(200);
+    expect(await opened_.json()).toMatchObject({ answer: { type: 'AccountEmailIssuanceV1', member: resident } });
+    // The code is spent in the ledger the web-issued email uses, and the record is under its own prefix.
+    const rows = own.store.sqlite.prepare('SELECT resource FROM vault_objects').all().map((r) => String((r as { resource: string }).resource));
+    expect(rows.filter((r) => /:receipt:0x/.test(r) && !r.includes('account-email'))).toHaveLength(1);
+    expect(rows.filter((r) => r.includes('account-email:'))).toHaveLength(2);
+    expect((await own.post('/v1/account-email/open', { member, receipt: other.code(member) }, tokens.caller)).status).toBe(403);   // not listed
+    await other.stop();
+  });
+});
