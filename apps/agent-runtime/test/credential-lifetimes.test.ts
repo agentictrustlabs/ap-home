@@ -36,6 +36,7 @@ describe('M4 — runtime-derived grants mint within their lifetime rows', () => 
   });
   it('a class that is not in the table is refused, never assumed', () => {
     expect(judgeLifetime('no-such-class', 60).ok).toBe(false);
+    for (const invalid of [0, -1, NaN, Infinity, 0.5]) expect(judgeLifetime('home-session', invalid).ok).toBe(false);
     expect(judgeLifetime('mandate', 60).ok).toBe(false); // single-use is never a timed bound
   });
   it('every row says how it is renewed or why it is over the profile', () => {
