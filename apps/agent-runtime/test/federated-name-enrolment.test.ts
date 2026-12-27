@@ -18,7 +18,7 @@ function fixture() {
   const offerRef = 'a' + crypto.randomUUID();
   const locate = vi.fn(async (): Promise<unknown | null> => structuredClone(registration));
   const enrol = vi.fn(async () => ({ state: 'enrolled' as 'enrolled' | 'refused' }));
-  const registered = vi.fn(async (): Promise<{ state: 'recorded'; offerRef: string } | { state: 'pending' | 'refused' }> => ({ state: 'recorded', offerRef }));
+  const registered = vi.fn(async (): Promise<{ state: 'recorded'; offerRef: string; delivered?: { credential: string } } | { state: 'pending' | 'refused' }> => ({ state: 'recorded', offerRef }));
   const proof = vi.fn(async (cmd, enrolled) => JSON.stringify({ cmd, enrolled }));
   const offer = vi.fn(async () => ({ type: 'NameRegistered' as const, format: 'vc+jwt' as const, credential: 'private.name.jwt' }));
   const verify = vi.fn(async () => 'valid' as const);
@@ -67,18 +67,58 @@ it('takes an owned name from location to a saved credential, one proof per issue
   expect(f.writes.length).toBe(written);
 });
 
-it('asks the issuer nothing before the step is saved, and nothing at all when the save fails', async () => {
+it('asks the issuer nothing before the registration is saved, and nothing at all when the save fails', async () => {
   const f = fixture(), write = f.opts.vault.write;
   const order: string[] = [];
   f.opts.vault.write = async (k, v) => { await new Promise(r => setTimeout(r, 5)); await write(k, v); order.push('saved'); };
   f.enrol.mockImplementation(async () => { order.push('enrol'); return { state: 'enrolled' }; });
   f.registered.mockImplementation(async () => { order.push('registered'); return { state: 'recorded', offerRef: f.offerRef }; });
   await f.act({ action: 'enrol', name: 'sample.me' });
-  expect(order).toEqual(['saved', 'enrol', 'saved', 'registered', 'saved', 'saved']);
+  // The first save is before anything is asked. `enrolled` is a note: it is saved while the issuer works, and the
+  // issuer's answer is not used before that save is done.
+  expect(order).toEqual(['saved', 'enrol', 'registered', 'saved', 'saved', 'saved']);
   const g = fixture();
   g.opts.vault.write = async () => { throw Error('vault down'); };
   await expect(g.act({ action: 'enrol', name: 'sample.me' })).rejects.toThrow('vault down');
   expect(g.enrol).not.toHaveBeenCalled();
+  expect(g.registered).not.toHaveBeenCalled();
+});
+
+it('keeps the credential the issuer returned with the registration, checked as a collected one is', async () => {
+  const f = fixture();
+  f.registered.mockResolvedValueOnce({ state: 'recorded', offerRef: f.offerRef, delivered: { credential: 'aa.bb.cc' } });
+  expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'valid' });
+  expect(f.offer).not.toHaveBeenCalled();
+  expect(f.proof).toHaveBeenCalledTimes(2);
+  expect(f.verify).toHaveBeenCalledWith(expect.objectContaining({ credential: 'aa.bb.cc' }),
+    expect.objectContaining({ type: 'NameRegistered', name: 'sample.me', offerRef: f.offerRef, subject }));
+  expect(f.record().NameRegistered.held.credential).toBe('aa.bb.cc');
+});
+
+it('never keeps a returned credential that does not verify, and refuses a malformed one', async () => {
+  const f = fixture();
+  f.registered.mockResolvedValueOnce({ state: 'recorded', offerRef: f.offerRef, delivered: { credential: 'aa.bb.cc' } });
+  f.verify.mockResolvedValue('unknown' as never);
+  expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'offered' });
+  expect(f.record().NameRegistered.held).toBeUndefined();
+  for (const delivered of [{ credential: 'nonsense' }, { credential: 'aa.bb.cc', extra: 1 }, null]) {
+    const g = fixture();
+    g.registered.mockResolvedValueOnce({ state: 'recorded', offerRef: g.offerRef, delivered } as never);
+    await expect(g.act({ action: 'enrol', name: 'sample.me' })).rejects.toThrow();
+    expect(g.record().NameRegistered).toBeUndefined();
+  }
+});
+
+it('enrols the same registration again when the note was lost, under the same holder', async () => {
+  const f = fixture(), write = f.opts.vault.write;
+  let n = 0;
+  f.opts.vault.write = async (k, v) => { if (++n === 2) throw Error('vault down'); await write(k, v); };
+  await expect(f.act({ action: 'enrol', name: 'sample.me' })).rejects.toThrow('vault down');
+  const { holder, state } = f.record().enrolment;
+  expect(state).toBe('located');
+  expect(await f.act({ action: 'enrol', name: 'sample.me' })).toMatchObject({ name: 'valid' });
+  expect(f.record().enrolment.holder).toBe(holder);
+  expect(f.enrol).toHaveBeenCalledTimes(2);
 });
 
 it('stays offered when the credential does not verify yet, and accept finishes it', async () => {
