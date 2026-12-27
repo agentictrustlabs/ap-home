@@ -39,6 +39,8 @@ export interface VaultStatusSourceOptions {
   /** Inject Core restoreCredentialStatusSlots inside the vault. It verifies
    * all transitions, bindings and the independent inventory commitment. */
   restoreSlots(head: Head, histories: readonly Inventory[number][]): readonly Projection[];
+  /** The issuer's kept copy of this head's inventory, or null. `restoreSlots` proves it like the records themselves. */
+  keptRows?(head: Head): Promise<readonly Inventory[number][] | null>;
 }
 
 function matches(a: Head, b: PublishedHead | Head) {
@@ -138,12 +140,15 @@ export function createVaultStatusSource(options: VaultStatusSourceOptions) {
     };
     await requireAccess('current');
     await requireAccess('enumerate');
-    const rows = await store.inventory();
-    if (rows.length !== head.count || new Set(rows.map(r => r.resource)).size !== rows.length)
+    // The whole inventory kept for this head, when there is one (credential-status-acts.ts `keptRows`): one sealed record
+    // in place of two per credential. `restoreSlots` below proves it for this head exactly as it proves the records.
+    const kept = await options.keptRows?.(head) ?? null;
+    const rows = kept ? [] : await store.inventory();
+    if (kept ? kept.length !== head.count : rows.length !== head.count || new Set(rows.map(r => r.resource)).size !== rows.length)
       throw Error('incomplete_status_inventory');
 
     // The records arrive sealed, in one read. Each keeps its own two access checks before it is opened.
-    const histories: Inventory = await eachInOrder(rows, async (row) => {
+    const histories: Inventory = kept ? [...kept] : await eachInOrder(rows, async (row) => {
       await requireAccess('read', row.issued);
       await requireAccess('read', row.resource);
       return row.read();

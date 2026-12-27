@@ -549,7 +549,7 @@ describe.runIf(sqliteAvailable)('silent issuance (Ring 0 spec 465 §6.2.0)', () 
     // Urgent: published in the same call, inside the period, and only once however often it is repeated.
     pass(60_000);
     const urgent = await publication.change(revoke(b.credentialDigest), { urgent: true });
-    expect(urgent).toEqual({ outcome: 'queued', sequence: 3, publication: { state: 'observed', sequence: 4 } });
+    expect(urgent).toEqual({ outcome: 'queued', sequence: 3, publication: { state: 'published', sequence: 4 } });
     const now = await publicOutputs();
     expect(now.lists.revocation).not.toBe(scheduled.lists.revocation);
     expect(now.chain.calls).toHaveLength(scheduled.chain.calls.length + 1);

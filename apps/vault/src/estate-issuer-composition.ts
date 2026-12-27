@@ -18,7 +18,7 @@ import {
   credentialDigestOf as digest, credentialStatusHead, restoreCredentialStatusSlots, type CredentialStatusCommand, type CredentialStatusHeadV1, type Hex32,
 } from '@agenticprimitives/verifiable-credentials';
 import type { Address, Hex } from 'viem';
-import { createIssuerStatusActs, type IssuerActOptions } from './credential-status-acts.js';
+import { INVENTORY_PREFIX, createIssuerStatusActs, type IssuerActOptions } from './credential-status-acts.js';
 import { issuerStatusStore, PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
 import { VaultRevConflictError } from './db.js';
 import { custodyReader, entryPointNonce, estateMembershipHost, memberCustodyRule, memberSettledAt, statusSubmission, type SendAsAgent } from './estate-membership-host.js';
@@ -165,6 +165,8 @@ export interface EstateIssuerPorts {
   mailbox?: { audience: string; verifyMailboxReceipt: VerifyMailboxReceipt };
 }
 
+/** How long one reading of the chain answers for the clock or the operator, if nothing was sent since. */
+const ACT_READING_MS = 4_000;
 /** What the list publisher is given: the projection of the issuer's histories into slots, and the release check. */
 export interface ListPublicationPorts {
   /** The journal's final head: one finality reading, no replay of the inventory. Null while there is none. */
@@ -211,10 +213,25 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // ONE READING PER REQUEST (spec 466 L5). An issuance request asks for the final state of the chain three or four
   // times within a few seconds (reserve; enqueue; covers). Inside one request the first complete reading answers the
   // others, while it is inside its own freshness limit: the limit every use of a reading already checks. A refused
-  // reading is never kept. The clock and the operator make every reading themselves, as before.
+  // reading is never kept.
+  //
+  // THE CLOCK AND THE OPERATOR (L54) share one for `ACT_READING_MS`, and only between two sends. The commitment is the
+  // issuer account's own property and `submit` is what writes it, so what is on chain changes in an act exactly when the
+  // act sends. Whatever was read before a send is dropped when it returns.
   let reading: ReturnType<typeof readTown> | null = null;
+  let acted: { at: number; reading: ReturnType<typeof readTown> } | null = null;
+  const readForAct = async () => {
+    if (acted && now() - acted.at < ACT_READING_MS) {
+      const kept = await acted.reading.catch(() => null);
+      if (kept && now() < kept.freshUntilMs) { span('town_readings_reused', 1); return kept; }
+    }
+    const mine = { at: now(), reading: readTown() };
+    acted = mine;
+    try { return await mine.reading; } catch (e) { if (acted === mine) acted = null; throw e; }
+  };
   const readFinal = async () => {
-    if (!ports.request || acting !== null) return readTown();
+    if (acting !== null) return readForAct();
+    if (!ports.request) return readTown();
     const kept = await reading?.catch(() => null);
     if (kept && now() < kept.freshUntilMs) { span('town_readings_reused', 1); return kept; }
     const next = readTown();
@@ -349,10 +366,11 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // ── the three operator ports of the harness ────────────────────────────────────────────────────────────────────
   const custody = custodyReader({ readContract: (input) => town.readAtHead(input) });
   const send = ports.send;
-  const submit = send
+  const sending = send
     ? statusSubmission({ profile, vault, now, reader: town, send,
         nonce: entryPointNonce({ readContract: (input) => town.readAtHead<bigint>(input) }, pins.entryPoint, owner) })
     : async () => { say('sender_not_bound'); return 'pending' as const; };
+  const submit: typeof sending = async (publication) => { try { return await sending(publication); } finally { acted = null; } };
   // ── the public status set ───────────────────────────────────────────────────────────────────────────────
   // The projection of the issuer's private histories into list slots, and the check made at each release. Both
   // answer the clock only: an issuance or an operator call cannot enumerate the histories or have a list signed.
@@ -363,7 +381,8 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // unchanged.
   const source = createVaultStatusSource({ vault, owner, chainId: pins.chainId, expectedLists: pins.facets, now,
     restoreSlots: restoreCredentialStatusSlots, readFinalizedHead: (account) => journal.readFinalizedHead(account),
-    authorizeRead: async (request) => request.issuer === caip && acting === 'clock' });
+    authorizeRead: async (request) => request.issuer === caip && acting === 'clock',
+    keptRows: (head) => createIssuerStatusActs(status).keptRows(head) });
   const authorizeRelease = async (requested: { issuer: string; sequence: number; count: number; inventoryDigest: string; freshUntilMs: number }) => {
     if (acting !== 'clock' || requested.issuer !== caip) return false;
     const active = await journal.readFinalizedHead(caip).catch(() => null);
@@ -485,6 +504,16 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
       span('receipts_removed', old.length);
     } catch { say('receipts_not_pruned'); }
   }
+  /** The kept inventory of a head that was replaced is of no use: only the two newest heads' copies stay (L53). */
+  async function pruneInventoryCopies(): Promise<void> {
+    if (acting !== 'clock' || !vault.remove) return;
+    try {
+      const copies = (await vault.livePrefix(owner, INVENTORY_PREFIX)).map((r) => ({ resource: r.resource, sequence: Number(r.resource.slice(INVENTORY_PREFIX.length).split(':')[0]) }));
+      const newest = [...new Set(copies.map((c) => c.sequence))].sort((a, b) => b - a)[1];
+      const old = newest === undefined ? [] : copies.filter((c) => c.sequence < newest).slice(0, RECEIPT_PRUNE_MAX);
+      await Promise.all(old.map((c) => vault.remove!(owner, c.resource)));
+    } catch { say('inventory_copies_not_pruned'); }
+  }
 
   return {
     host,
@@ -499,7 +528,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
       if (ports.proofKept) await createIssuerStatusActs(status).prove(ports.proofKept).catch(() => say('inventory_not_proven'));
       await as('clock', keepAccreditationCurrent);
       // Only after a tick that confirmed a reading: the journal then names a receipt written in this run.
-      if (reply.state === 'observed') await as('clock', pruneReceipts);
+      if (reply.state === 'observed') await as('clock', async () => { await Promise.all([pruneReceipts(), pruneInventoryCopies()]); });
       return reply;
     },
     /**
@@ -530,7 +559,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
      */
     async read() {
       const head = await journal.readFinalizedHead(caip).catch(() => null);
-      const inventory = (await store.histories().catch(() => [])).length;
+      const inventory = (await store.inventory().catch(() => [])).length;
       const waiting = head ? (await vault.livePrefix(owner, VAULT_RECORD_PREFIX + PUBLICATION_RECORD_PREFIX + 'intake:' + head.head.sequence + ':origin:').catch(() => [])).length : 0;
       return {
         enrolled: !!head, sequence: head?.head.sequence ?? null,

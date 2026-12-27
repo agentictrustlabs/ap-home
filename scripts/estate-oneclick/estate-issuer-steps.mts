@@ -285,7 +285,9 @@ export function issuerHostPlan(f: IssuerHostFacts) {
       publication: {
         pins: { estate: f.estate, issuer: 'eip155:' + f.chainId + ':' + agent, homeOrigin: f.homeOrigin, lists: [...facets], tenantId,
           keyId: keys.revision.akcsKeyId, publicationKeyId: revision.keyId, evidence: { issuer: f.operator.publication.evidence.issuer, audience: f.operator.publication.evidence.audience },
-          chainId: f.chainId, townEpoch, resolver, predicate: f.operator.predicate, maxPerHour: 6 },
+          chainId: f.chainId, townEpoch, resolver, predicate: f.operator.predicate,
+          // One scheduled publication an hour, and one for each urgent suspension or revocation: a person waits for those.
+          maxPerHour: 60 },
         keys: { lists: [keys['es256-vc-jose'], keys['es256-sd-jwt']], revision: { publicKeyJwk: keys.revision.publicKeyJwk } },
       },
       publicationCaller: { role: 'publication', tokenHash: f.tokens.publicationSha256 },

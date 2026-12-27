@@ -100,7 +100,7 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
   /** Move one act to finality, or as far as it goes now. Every step is the same act on a retry. */
   async function carry(kept: Kept, slot: number): Promise<Kept> {
     if (!kept.d.publication) {
-      const r = await acts.publish(kept.d.sequence);
+      const r = await acts.publish(kept.d.sequence, { urgent: kept.d.urgent === true });
       // An issuer with no credential has no successor head (credential-status-acts.ts). This period publishes
       // nothing; the next period asks again. A tick inside the period does not, so the first publication is still
       // at a scheduled time.
@@ -164,6 +164,8 @@ export function createScheduledPublication(options: ScheduledPublicationOptions)
         kept = await carry(await save(kept?.rev ?? -1, { type: 'IssuerScheduledPublicationV1', issuer, slot, sequence: head.head.sequence,
           ...(urgent ? { urgent: true as const } : {}) }), slot);
         if (kept.d.publication && !kept.d.finalized) return inFlight;
+        // An urgent act is final here. The clock is woken next and does the rest: the lists first, then the observer.
+        if (urgent && kept.d.finalized) return { state: 'published', sequence: kept.d.sequence + 1 };
       }
       return await witness(kept);
     } catch {

@@ -320,7 +320,7 @@ export const ESTATE_PUBLICATION_PATH = '/v1/estate-publication/publish';
 
 /**
  * One publication. `publish(request)` returns the four signatures, or throws `publication_refused` (this request is
- * never signed) or `publication_unavailable` (the chain, the managed key or the key service could not be had: ask
+ * never signed), `publication_limit` (this hour's publications are spent) or `publication_unavailable` (the chain, the managed key or the key service could not be had: ask
  * again on the next tick).
  */
 export function createEstatePublication(pinned: RevisionBrokerPins, keyed: EstatePublicationKeys, ports: EstatePublicationPorts) {
@@ -345,7 +345,8 @@ export function createEstatePublication(pinned: RevisionBrokerPins, keyed: Estat
     let onChain: Hex32;
     try { onChain = await ports.readCommitment(); } catch { return away(); }
     if (onChain !== revisionCommitment(pins, head)) return refuse();
-    if (!ports.ledger.attempt('publication', now, pins.maxPerHour)) return refuse();
+    // Said by its own word: a revocation that waits for this must be seen to wait for it.
+    if (!ports.ledger.attempt('publication', now, pins.maxPerHour)) throw Error('publication_limit');
     const [jose, sdJwt] = pins.lists;
     const signatures = {} as Record<ListPurpose, string>, signed = {} as Record<ListPurpose, { url: string; body: string }>;
     for (const purpose of PURPOSES) {
@@ -451,7 +452,7 @@ export function estatePublicationClient(service: { fetch(input: string, init?: R
         headers: { 'content-type': 'application/json', 'x-ap-authorization': 'Bearer ' + token },
         body: JSON.stringify({ estate, head: input.head, lists: input.lists }), signal: AbortSignal.timeout(25_000) });
     } catch { throw Error('estate_publication_unavailable'); }
-    if (answer.status !== 200) throw Error(answer.status === 403 ? 'estate_publication_refused' : 'estate_publication_unavailable');
+    if (answer.status !== 200) throw Error(answer.status === 429 ? 'estate_publication_limit' : answer.status === 403 ? 'estate_publication_refused' : 'estate_publication_unavailable');
     const body = await answer.json().catch(() => null) as EstatePublicationAnswer | null;
     if (!keys(body, 'lists,revision') || !keys(body!.lists, 'revocation,suspension,token') || !SIGNATURE.test(String(body!.revision)) ||
         PURPOSES.some((p) => typeof body!.lists[p] !== 'string' || !SIGNATURE.test(body!.lists[p]))) throw Error('estate_publication_unavailable');
