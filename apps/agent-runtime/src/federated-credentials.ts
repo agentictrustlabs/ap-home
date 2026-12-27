@@ -22,7 +22,7 @@ export interface PrivateIssuers<Proof> {
   send(proof: Proof): Promise<{ state: 'accepted'; challenge: string }>;
   confirm(proof: Proof, challenge: string, code: string): Promise<Confirmed>;
   resume(proof: Proof, challenge: string): Promise<Confirmed>;
-  registered(proof: Proof, operationId: string): Promise<{ state: 'recorded'; offerRef: string } | { state: 'pending' | 'refused' }>;
+  registered(proof: Proof, operationId: string): Promise<{ state: 'recorded'; offerRef: string; delivered?: { credential: string } } | { state: 'pending' | 'refused' }>;
   /** Reserve, sign and enrol this person's member credential (spec 465 §4).
    * The proof is the whole request: the issuer recomputes everything from it. */
   member(proof: Proof): Promise<{ state: 'recorded'; offerRef: string } | { state: 'pending' | 'refused' }>;
@@ -251,12 +251,15 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
     // like the separately read ones: the receipt against the exact binding,
     // the credential by the independent verifier. Never stored unverified.
     let delivered: { receipt: string; credential: string } | undefined;
+    // The same for a name: what the issuer returned with this action's own registration.
+    let deliveredName: string | undefined;
     const hold = async (type: BadgeType, badge: Badge) => {
       requireThat(opaque(badge.offerRef) && !badge.declined);
       // The issuer's member references begin with `b`. No other type's does.
       requireThat(type !== 'EstateMember' || (!!members && badge.offerRef.startsWith('b')));
       const offer = badge.held ?? (type === 'EmailVerified' && delivered
         ? { type, format: 'vc+jwt' as const, credential: delivered.credential }
+        : type === 'NameRegistered' && deliveredName ? { type, format: 'vc+jwt' as const, credential: deliveredName }
         : await issuers.offer(await proof(type, { operation: 'offer', reference: badge.offerRef }), badge.offerRef));
       requireThat(await standing(type, badge, offer) === 'valid');
       badge.held ??= { type, format: 'vc+jwt', credential: offer.credential };
@@ -503,24 +506,34 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
           requireThat(opaque(e.holder));
           unsaved = true;
         }
-        const nameProof = async (step: 'enrol' | 'registered', about: string) => {
-          const make = () => proof('NameRegistered', { operation: step, reference: about });
-          if (!unsaved) return make();
-          unsaved = false;
-          return savedWhile(make);
-        };
+        const about = e.operationId;
+        const nameProof = (step: 'enrol' | 'registered') => proof('NameRegistered', { operation: step, reference: about });
+        let ready: Proof;
         if (e.state === 'located') {
-          const result = await enrolments.enrol(await nameProof('enrol', e.operationId), structuredClone(e.registration));
+          // Both proofs name the same registration and holder, so they are made together, while those are saved.
+          const make = () => Promise.all([nameProof('enrol'), nameProof('registered')]);
+          const [enrolProof, registeredProof] = await (unsaved ? savedWhile(make) : make());
+          const result = await enrolments.enrol(enrolProof, structuredClone(e.registration));
           requireThat(result.state === 'enrolled' || result.state === 'refused');
           e.state = result.state;
           if (e.state === 'refused') { await save(); break; }
+          ready = registeredProof;
           unsaved = true;
-        }
-        const result = await issuers.registered(await nameProof('registered', e.operationId), e.operationId);
+        } else { ready = await nameProof('registered'); unsaved = false; }
+        // `enrolled` is a note, not a step the issuer depends on: a retry from `located` enrols the same registration
+        // again and gets the same answer. So it is saved while the issuer works.
+        const ask = () => issuers.registered(ready, about);
+        const result = await (unsaved ? savedWhile(ask) : ask());
         if (result.state === 'pending') break;
         if (result.state === 'refused') e.state = 'refused';
         else {
           requireThat(result.state === 'recorded' && opaque(result.offerRef));
+          const made = result.delivered;
+          if (made !== undefined) {
+            requireThat(made && typeof made === 'object' && Object.keys(made).join() === 'credential' &&
+              typeof made.credential === 'string' && made.credential.length <= 48_000 && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(made.credential));
+            deliveredName = made.credential;
+          }
           data.NameRegistered = { offerRef: result.offerRef };
           await keep('NameRegistered', data.NameRegistered);
           break;
