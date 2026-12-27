@@ -11,6 +11,7 @@ import { useEffect } from 'react';
 import { useSession } from '../../context/session';
 import { useEstateCredentials } from '../../home/use-estate-credentials';
 import { whitelabel } from '../../whitelabel/config';
+import { AccountEmailCard } from './AccountEmailCard';
 import { CredentialCards } from './CredentialCards';
 import { beginFederatedStatus } from './FederatedCredentials';
 import { PersonalEmailCredentials } from './PersonalEmailCredentials';
@@ -36,7 +37,9 @@ export function PersonalCredentials({ pendingCheckDelaysMs }: {
     {read.gate === 'custody' && <p style={mutedText}>Sign in with a credential that controls your agent to see your membership of {estate}.</p>}
     <PersonalEmailCredentials />
   </>;
-  return <PersonalEmailCredentials layout={(parts) =>
+  return <PersonalEmailCredentials layout={(parts) => <>
     <CredentialCards read={read} parts={parts} token={token} estate={estate} agentName={agentName ?? undefined}
-      signInEmail={signInEmail} refresh={() => refresh('connect')} {...(pendingCheckDelaysMs ? { pendingCheckDelaysMs } : {})} />} />;
+      signInEmail={signInEmail} refresh={() => refresh('connect')} {...(pendingCheckDelaysMs ? { pendingCheckDelaysMs } : {})} />
+    <AccountEmailCard token={token} estate={estate} signInEmail={signInEmail} />
+  </>} />;
 }
