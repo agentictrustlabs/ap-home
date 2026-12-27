@@ -3,11 +3,11 @@
 // It says how it differs from the card above, because the two carry the same name for the same check.
 import { useEffect, useId, useState } from 'react';
 import type { AccountEmailView } from '@ap-home/shared/account-email';
-import { requestAccountEmail, type AccountEmailRead } from '../../home/account-email-client';
+import { exportAccountEmail, requestAccountEmail, type AccountEmailRead } from '../../home/account-email-client';
 import { credentialDay } from '../../lib/credential-cards';
 import { StatusBadge } from '../../ui';
 import { BusyButton } from '../shared/BusyButton';
-import { VerifyMyEmail } from './CredentialCards';
+import { Download, VerifyMyEmail } from './CredentialCards';
 import { btnSty } from './theme';
 
 const WORDS = { valid: ['Issued', 'ok'], suspended: ['Suspended', 'warn'], revoked: ['Revoked', 'danger'], expired: ['Expired', 'warn'], unknown: ['Could not be checked', 'neutral'] } as const;
@@ -45,6 +45,10 @@ export function AccountEmailCard({ token, estate, signInEmail }: { token: string
       </div>
       <p style={{ margin: '0 0 var(--sp-2)' }}>You control an email address that {estate} checked with a code. This second form is signed by {estate}’s account, so anyone can check it from the chain without asking a website.</p>
       {view?.held && <p className="ui-meta" style={{ margin: 0 }}>Issued by {estate}{until ? ` · Expires ${until}` : ''}</p>}
+      {view?.held && view.standing === 'valid' && <Download file="email-verified-account-only.vc.json" read={async () => {
+        const out = await exportAccountEmail(token);
+        return out && { credential: JSON.stringify(out, null, 2), mediaType: 'application/json' };
+      }} />}
       {read.kind === 'blocked' && <p className="ui-meta" style={{ margin: 0 }}>{read.reason === 'renew-grant'
         ? 'It is kept in your vault. Allow Home to use your vault again to see it.' : 'This could not be read just now. Nothing is assumed from it until it can be.'}</p>}
       {again && <VerifyMyEmail token={token} suggested={signInEmail ?? ''} onVerified={async () => {

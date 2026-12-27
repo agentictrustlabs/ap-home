@@ -103,7 +103,7 @@ export async function accountEmailWorld(chain: AccountChain) {
     now, store: async (step, body) => store()[step](body as never) as never, verify: verify(), anchor: (c, salt) => key().anchor(c, salt),
     issue: async (order) => { const r = await ask('authority', order); if (r.status !== 200) throw Error('account_email_layer_refused'); return r.body.signature!; },
     read: async () => held.record, write: async (r) => { held.record = structuredClone(r); }, ...change });
-  const home = (action: 'status' | 'connect', receipt?: string, who: string = member, change: Partial<AccountEmailHomePorts> = {}) => accountEmailCeremony(settings(), who, { action, ...(receipt ? { receipt } : {}) }, ports(change));
+  const home = (action: 'status' | 'connect' | 'export', receipt?: string, who: string = member, change: Partial<AccountEmailHomePorts> = {}) => accountEmailCeremony(settings(), who, { action, ...(receipt ? { receipt } : {}) }, ports(change));
 
   await chain.approve(s2.standingHash, true);
   return { chain, mailboxEnv, s2, ceremony, file, copies, settings, code, ask, layers, key, store, ports, home, held, verify, state, stores, spent, vault, sqlite, ledger, approver, enforcers, send, outside, stop: async () => { db.close(); await chain.stop(); } };

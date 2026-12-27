@@ -126,17 +126,17 @@ export function VerifyMyEmail({ token, suggested, onVerified }: { token: string;
 const EMAIL_FROM_COMMONS = { commons: 'EmailVerified' } as const;
 const NAME_FROM_COMMONS = { commons: 'NameRegistered' } as const;
 /** The signed credential as a file. The agent checks it again first, so a suspended or revoked one is not handed out. */
-function Download({ token, which, file }: { token: string; which: Parameters<typeof exportCredential>[1]; file: string }) {
+export function Download({ read, file }: { read(): Promise<{ credential: string; mediaType: string } | null>; file: string }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const download = async () => {
     if (busy) return;
     setBusy(true); setProblem('');
     try {
-      const out = await exportCredential(token, which);
+      const out = await read();
       if (!out) { setProblem('The credential could not be checked just now, so it was not downloaded.'); return; }
       const url = URL.createObjectURL(new Blob([out.credential], { type: out.mediaType }));
-      Object.assign(document.createElement('a'), { href: url, download: `${file}.vc.jwt` }).click();
+      Object.assign(document.createElement('a'), { href: url, download: file }).click();
       URL.revokeObjectURL(url);
     } catch { setProblem('The credential could not be downloaded.'); } finally { setBusy(false); }
   };
@@ -212,13 +212,13 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
     <section aria-label="Your credentials" data-testid="credential-list" style={{ marginBottom: 'var(--sp-5)' }}>
       <ol style={{ margin: 0, padding: 0 }}>
         <Card card={member} busy={asking}>
-          {member.state === 'issued' && <Download token={token} which="member" file="estate-membership" />}
+          {member.state === 'issued' && <Download read={() => exportCredential(token, 'member')} file="estate-membership.vc.jwt" />}
           {(member.state === 'pending' || member.state === 'publishing') && <div style={actions}>{checkAgain('Check now')}</div>}
           {(member.state === 'needs-action' || member.state === 'unknown') && <div style={actions}>{checkAgain()}</div>}
         </Card>
 
         <Card card={email} busy={asking}>
-          {email.state === 'issued' && <Download token={token} which={ownEmail ? 'email' : EMAIL_FROM_COMMONS} file="email-verified" />}
+          {email.state === 'issued' && <Download read={() => exportCredential(token, ownEmail ? 'email' : EMAIL_FROM_COMMONS)} file="email-verified.vc.jwt" />}
           {ownEmail && email.state === 'needs-action' &&
             <VerifyMyEmail token={token} suggested={signInEmail ?? ''} onVerified={async () => {
               const next = await ask();
@@ -242,7 +242,7 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
         </Card>
 
         <Card card={name} busy={parts.busy}>
-          {name.state === 'issued' && <Download token={token} which={NAME_FROM_COMMONS} file="name-registered" />}
+          {name.state === 'issued' && <Download read={() => exportCredential(token, NAME_FROM_COMMONS)} file="name-registered.vc.jwt" />}
           {parts.notice
             ? <div style={{ marginTop: 'var(--sp-3)' }}>{parts.notice}</div>
             : <div style={{ marginTop: 'var(--sp-3)', display: 'grid', gap: '1rem' }}>

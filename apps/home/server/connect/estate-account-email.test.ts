@@ -29,6 +29,13 @@ describe('the Home’s account-only email route', () => {
     expect(await home({ status: 409, json: { error: 'credential_action_unavailable', why: 'x' } }).ask({ action: 'connect' })).toEqual({ status: 409, body: { error: 'credential_action_unavailable' } });
     expect((await home({ json: { nothing: 1 } }).ask({ action: 'status' })).status).toBe(503);
   });
+  it('hands over a download only as the three things a verifier needs, and a view when it is not valid', async () => {
+    const file = { credential: { id: 'urn:x' }, anchorSalt: '0x' + 'a'.repeat(64), agreement: { digest: '0x1' } };
+    expect((await home({ json: { file: { ...file, receipt: RECEIPT } } }).ask({ action: 'export' })).body).toEqual({ enabled: true, file });
+    expect((await home({ json: { held: true, standing: 'suspended' } }).ask({ action: 'export' })).body).toEqual({ enabled: true, view: { held: true, standing: 'suspended' } });
+    expect((await home({ json: { file: { credential: 'x' } } }).ask({ action: 'export' })).status).toBe(503);
+    expect((await home({ json: { file } }).ask({ action: 'status' })).status).toBe(503);   // never where it was not asked for
+  });
   it('refuses a caller without a session and a body that names anything else', async () => {
     expect((await home({ json: { held: false } }, null).ask({ action: 'status' })).status).toBe(401);
     for (const body of [{ action: 'issue' }, { action: 'connect', agent: AGENT }, { action: 'connect', receipt: RECEIPT }, null]) expect((await home({ json: { held: false } }).ask(body)).status).toBe(400);

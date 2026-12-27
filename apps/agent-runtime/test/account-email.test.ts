@@ -249,9 +249,13 @@ describe('the credential afterwards', () => {
     await expect(key.status(c, 'revoke', tokens.key)).rejects.toThrow('account_email_refused');
     expect(await key.status(c, 'suspend', tokens.status)).toBe('final');
     expect(await w.home('status')).toMatchObject({ held: true, standing: 'suspended' });
+    expect(await w.home('export')).not.toHaveProperty('file');   // a paused one is never handed out
     expect(await w.home('connect', w.code())).toMatchObject({ standing: 'suspended' });   // a pause is not a reason for another
     expect(await key.status(c, 'reinstate', tokens.status)).toBe('final');
     expect(await w.home('status')).toMatchObject({ standing: 'valid' });
+    // The download is all a stranger needs, and nothing of the record's own.
+    const { file } = await w.home('export') as { file: Record<string, unknown> };
+    expect(Object.keys(file).sort()).toEqual(['agreement', 'anchorSalt', 'credential']);
     at(8 * 86_400);
     await chain.approve(w.s2.standingHash, false);
     expect(await key.status(c, 'revoke', tokens.status)).toBe('final');
