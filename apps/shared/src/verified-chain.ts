@@ -14,6 +14,7 @@
 //   - `null` from the service is a failed read. Nothing here falls back to `latest`.
 //
 // No `eth_getLogs`. The methods used are `eth_chainId`, `eth_getBlockByNumber`, `eth_call` and `eth_getCode`.
+import { timeCall } from './call-times.js';
 import { decodeFunctionResult, encodeFunctionData, type Abi, type Address, type Hex as ViemHex } from 'viem';
 
 // ── The finality service's call contract and its block-tag adapter ──────────────────────────────────────────────
@@ -109,7 +110,7 @@ export function finalitySource(setting: { binding?: Partial<Finality> | null; ur
     try {
       if (binding) {
         // Invoked on the bound service so Cloudflare RPC keeps its receiver.
-        const answer: unknown = await binding.verifiedHead!();
+        const answer: unknown = await timeCall('finality/head', async () => binding.verifiedHead!());
         return answer === null ? 'later' : said(checkpoint(answer), 'no_well_formed_head');
       }
       const r = await send(url + '/v1/head', { method: 'GET', redirect: 'manual', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });

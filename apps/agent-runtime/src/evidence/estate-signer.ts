@@ -254,6 +254,7 @@ export function createEstateSigner(config: EstateSignerConfig, ports: EstateSign
       const unavailable = said === 'publication_unavailable';
       // The log gets the route and a fixed word. No request, credential, wire, token or upstream text.
       console.warn(JSON.stringify({ kind: 'estate_signer_refused', route: route ? path : 'unknown', ...(/^[a-z][a-z0-9_]{0,63}$/.test(said) ? { error: said } : {}) }));
+      if (said === 'publication_limit') return Response.json({ error: said }, { status: 429, headers });
       return Response.json({ error: unavailable ? 'publication_unavailable' : route?.refusal ?? 'refused' }, { status: unavailable ? 503 : 403, headers });
     } finally {
       stages.end(ok);

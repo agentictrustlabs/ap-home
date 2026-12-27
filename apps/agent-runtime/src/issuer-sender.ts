@@ -135,8 +135,8 @@ export interface IssuerSenderPorts {
 
 export function createIssuerSender(ports: IssuerSenderPorts) {
   const { pins, chain } = ports;
-  const settle = ports.settle ?? { tries: 10, waitMs: 700, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
-  if (!Number.isSafeInteger(settle.tries) || settle.tries < 1 || settle.tries > 10) throw Error('issuer_sender_not_configured');
+  const settle = ports.settle ?? { tries: 28, waitMs: 250, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
+  if (!Number.isSafeInteger(settle.tries) || settle.tries < 1 || settle.tries > 28) throw Error('issuer_sender_not_configured');
 
   /** The verified head, and the two values read at it by block hash: the commitment and the issuer's nonce. */
   async function atHead() {
@@ -183,6 +183,9 @@ export function createIssuerSender(ports: IssuerSenderPorts) {
       for (let i = 0; i < settle.tries; i++) {
         if (i) await settle.sleep(settle.waitMs);
         try {
+          // Only the head is asked until it has reached the operation's block: a block a second, and the reads at the
+          // head are worth nothing before that.
+          if ((await chain.getBlock({ blockTag: 'finalized' })).number < sent.blockNumber) continue;
           const now = await atHead();
           if (now.head.number < sent.blockNumber) continue;
           if ((await chain.getBlock({ blockNumber: sent.blockNumber })).hash !== sent.blockHash) return 'pending';

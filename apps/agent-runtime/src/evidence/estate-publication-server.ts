@@ -218,6 +218,7 @@ function main() {
       for await (const chunk of req) { if ((size += chunk.length) > route.limit) throw Error('publication_refused'); chunks.push(chunk as Buffer); }
       res.end(JSON.stringify(await route.answer(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))))));
     } catch (e) {
+      if (e instanceof Error && e.message === 'publication_limit') { res.writeHead(429).end(JSON.stringify({ error: e.message })); return; }
       const unavailable = e instanceof Error && e.message === 'publication_unavailable';
       res.writeHead(unavailable ? 503 : 403).end(JSON.stringify({ error: unavailable ? 'publication_unavailable' : 'publication_refused' }));
     }
