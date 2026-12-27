@@ -69,7 +69,7 @@ test('Commons checks the owner before offering payment and follows only the subm
     }
     if (u.pathname==='/api/name/first.me') return route.fulfill({json:{status:'available'}});
     if (u.pathname==='/rpc') return route.fulfill({json:{jsonrpc:'2.0',id:r.postDataJSON().id,result:'0x'+'0'.repeat(64)}});
-    if (u.pathname==='/connect/estate-pay') {
+    if (u.pathname==='/connect/estate-pay' || u.pathname==='/connect/naming-claim') {
       const body = r.postDataJSON();
       posts.push(body);
       return route.fulfill({json:body.preview ? {ok:true,left:'100'} : {ok:true,payment,signature:'0x00',data:'0x00',credits:address}});

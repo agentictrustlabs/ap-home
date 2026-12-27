@@ -55,7 +55,8 @@ const TERM_REGISTRY_READ_ABI = [
 ] as const;
 import { rebuildOpsIndex } from './run-records.js';
 import { BUDGET_RECORD, budgetOf, overBudget, budgetCounters, countAsk } from './agent-budget.js';
-import { probeMcpServer, keepMcpToken, dropMcpToken, toolsDiff, MCP_CONNECTOR_PREFIX, isMcpConnectorRecord, mcpToolId, type McpConnectorRecordV1 } from './connectors/mcp-connector.js';
+import { workloadIdentifierFor } from '@agenticprimitives/admission';
+import { probeMcpServer, consentDeadline, keepMcpToken, dropMcpToken, toolsDiff, MCP_CONNECTOR_PREFIX, isMcpConnectorRecord, mcpToolId, type McpConnectorRecordV1 } from './connectors/mcp-connector.js';
 import { searchThreads } from './connectors/google-gmail.js';
 import { listEvents } from './connectors/google-calendar.js';
 import type { ProgressLineV1 } from './harness-progress.js';
@@ -390,6 +391,13 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
   HOLDER_LIMIT_KEY?: string;
   /** Private-scripture W3 — holder provisioning caller (device-key creation and public-key reads). */
   AKCS_HOLDER_TOKEN?: string;
+  /** Optional separate AKCS caller for encrypting and opening external MCP bearers. */
+  AKCS_MCP_ENVELOPE_TOKEN?: string;
+  /** Spec 450 §5.1: an estate that publishes its workload identities names its trust domain, its registry agent and the
+   *  town service it reads the public roster from. All absent on an estate that has not chosen to. */
+  WIMSE_TRUST_DOMAIN?: string;
+  WIMSE_REGISTRY_SA?: string;
+  WIMSE_TOWN?: Fetcher;
   AKCS_CREDENTIAL_ISSUE_TOKEN?: string;
   CREDENTIAL_EVIDENCE?: string;
   /** The reader pass (private-scripture W3/W4), ONE JSON var — a Worker has 128 text bindings and this estate is at the
@@ -1405,6 +1413,73 @@ app.get('/ops/heartbeat', async (c) => {
   if ('error' in hb) return c.json({ ok: false, error: hb.error }, 503);
   return c.json(hb, 200, { 'cache-control': 'no-store' });
 });
+// Spec 450 §5.1. The deployment opts its public infrastructure accounts into discovery.
+// The trust domain and accounts come from its declaration. A request cannot assign an identity.
+app.get('/workload-identities', (c) => {
+  const domain = c.env.WIMSE_TRUST_DOMAIN;
+  if (!domain) return c.json({ error: 'workload identities are not published here' }, 404);
+  const identities = new Map<string, { agentId: string; identifier: string; roles: string[] }>();
+  const roles = { harness: c.env.HARNESS_AGENT_SA, interactions: c.env.INTERACTIONS_SERVICE_SA, registry: c.env.WIMSE_REGISTRY_SA };
+  try {
+    for (const [role, address] of Object.entries(roles)) {
+      if (!address || /^0x0{40}$/i.test(address)) throw new Error('missing service account');
+      const agentId = `eip155:${c.env.CHAIN_ID}:${address.toLowerCase()}`;
+      const identifier = workloadIdentifierFor(agentId, domain).value;
+      const row = identities.get(identifier) ?? { agentId, identifier, roles: [] };
+      row.roles.push(role);
+      identities.set(identifier, row);
+    }
+  } catch { return c.json({ error: 'public workload identity configuration is incomplete or invalid' }, 503); }
+  const requested = c.req.query('identifier');
+  if (requested === undefined) return c.json({ trustDomain: domain, identities: [...identities.values()] });
+  const row = identities.get(requested);
+  return row ? c.json(row) : c.json({ error: 'unknown public workload identifier' }, 404);
+});
+// Project the town's complete PUBLIC placement view, through the configured service binding.
+// Placement describes the published endpoints. It confers no authority at an agent or a door.
+app.get('/workload-identities/published', async (c) => {
+  const { WIMSE_TOWN: town, WIMSE_TRUST_DOMAIN: domain, ESTATE_ID: estate, CHAIN_ID: chainId } = c.env;
+  if (!town || !domain || !estate) return c.json({ error: 'public workload directory is not configured here' }, 404);
+  try {
+    const res = await town.fetch('https://town/api/town', { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error('town unavailable');
+    type Row = { estate: string; how: string; smartAgent: string };
+    const snapshot = await res.json<{ chain: { id: number }; residents: Record<string, { estate: string; agents: Row[]; truncated: boolean; read: number }> }>();
+    const roster = snapshot.residents[estate];
+    if (snapshot.chain.id !== Number(chainId) || !roster || roster.estate !== estate || roster.truncated !== false ||
+        !Array.isArray(roster.agents) || !Number.isSafeInteger(roster.read) || roster.read < roster.agents.length) throw new Error('incomplete roster');
+    const published = new Map<string, { agentId: string; identifier: string }>();
+    for (const row of roster.agents) {
+      if (row.estate !== estate || !['agent-zone', 'estate-edge'].includes(row.how) || !/^0x[0-9a-f]{40}$/i.test(row.smartAgent) ||
+          /^0x0{40}$/i.test(row.smartAgent)) throw new Error('invalid roster row');
+      const agentId = `eip155:${chainId}:${row.smartAgent.toLowerCase()}`;
+      const identifier = workloadIdentifierFor(agentId, domain).value;
+      published.set(identifier, { agentId, identifier });
+    }
+    const requested = c.req.query('identifier');
+    if (requested !== undefined) {
+      const row = published.get(requested);
+      return row ? c.json(row) : c.json({ error: 'unknown published workload identifier' }, 404);
+    }
+    return c.json({ trustDomain: domain, estate, source: 'town-published-endpoints', identities: [...published.values()].sort((a, b) => a.agentId.localeCompare(b.agentId)) });
+  } catch { return c.json({ error: 'complete town workload inventory unavailable' }, 503); }
+});
+// A private agent can resolve its own canonical identifier with a verified Home session.
+// The public workload catalog and its role list contain only the declared infrastructure accounts.
+app.get('/workload-identities/me', async (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  const domain = c.env.WIMSE_TRUST_DOMAIN;
+  if (!domain) return c.json({ error: 'workload discovery is not configured here' }, 404);
+  const session = /^Bearer ([^\s]+)$/i.exec(c.req.header('authorization') ?? '');
+  if (!session) return c.json({ error: 'a Home session is required' }, 401);
+  const who = await ownRecordsSession(session[1], c.env);
+  if (!who.ok) return c.json({ error: who.error }, who.status as 401 | 403 | 503);
+  const agentId = `eip155:${c.env.CHAIN_ID}:${who.sa.toLowerCase()}`;
+  if (who.caip.toLowerCase() !== agentId) return c.json({ error: 'session subject is outside this chain' }, 403);
+  try { return c.json({ agentId, identifier: workloadIdentifierFor(agentId, domain).value }); }
+  catch { return c.json({ error: 'workload identity configuration is invalid' }, 503); }
+});
+
 // This fixed set of failures is the only diagnostic sent to a signed-in Home.
 // Never classify a refusal by matching a raw provider message.
 type CredentialStageFailure = 'holder_session_unavailable' | 'credential_vault_unavailable' | 'holder_mailbox_unavailable' | 'holder_name_unavailable';
@@ -2807,7 +2882,7 @@ app.post('/harness/preferences', async (c) => {
 // runtime probes it, compiles its tools (every one an act unless the server or the holder says read), keeps the record in
 // the holder's vault and the credential beside the Google tokens — returned to no one. The Home reads and removes here.
 app.post('/harness/connectors/mcp', async (c) => {
-  const body = (await c.req.json().catch(() => null)) as { session?: string; op?: 'attach' | 'list' | 'remove'; holder?: string; name?: string; url?: string; token?: string | null; reads?: string[]; id?: string; replace?: boolean } | null;
+  const body = (await c.req.json().catch(() => null)) as { session?: string; op?: 'attach' | 'list' | 'remove'; holder?: string; name?: string; url?: string; token?: string | null; tokenExpiresAt?: number; reads?: string[]; id?: string; replace?: boolean } | null;
   if (!body?.session || !body.op) return c.json({ ok: false, error: 'session and op are required' }, 400);
   const who = await ownRecordsSession(body.session, c.env);
   if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
@@ -2827,7 +2902,13 @@ app.post('/harness/connectors/mcp', async (c) => {
     if (body.op === 'attach') {
       if (!body.name || !body.url) return c.json({ ok: false, error: 'name and url are required' }, 400);
       if (body.token && !c.env.FED_TOKENS) return c.json({ ok: false, error: 'this deployment keeps no connector credentials (FED_TOKENS)' }, 503);
-      const record = await probeMcpServer({ name: body.name, url: body.url, token: body.token ?? null, ...(Array.isArray(body.reads) ? { reads: body.reads.map(String) } : {}) });
+      let expiresAt: number | undefined;
+      if (body.tokenExpiresAt !== undefined && !body.token?.trim()) return c.json({ ok: false, error: 'A token is required with its expiry.' }, 400);
+      if (body.token) {
+        try { expiresAt = consentDeadline(body.tokenExpiresAt, Math.floor(Date.now() / 1000)); }
+        catch { return c.json({ ok: false, error: 'Token expiry must be a future Unix timestamp in seconds.' }, 400); }
+      }
+      const record = await probeMcpServer({ name: body.name, url: body.url, token: body.token ?? null, tokenExpiresAt: expiresAt, ...(Array.isArray(body.reads) ? { reads: body.reads.map(String) } : {}) });
       // R917-E-3 (spec 409 §3): a server already attached whose TOOLS changed is a changed server — its descriptions
       // reach the planner and its acts run under the holder's mandate. The holder reads the diff and says `replace`;
       // a re-list is never the holder's second act.
@@ -2835,7 +2916,7 @@ app.post('/harness/connectors/mcp', async (c) => {
       if (prior && prior.toolsDigest && prior.toolsDigest !== record.toolsDigest && body.replace !== true) {
         return c.json({ ok: false, error: 'the server\'s tools changed since it was attached — review the change and attach again with replace: true', changed: toolsDiff(prior.tools, record.tools), connector: view(prior) }, 409);
       }
-      if (body.token) await keepMcpToken(c.env as never, holder, record.id, body.token.trim());
+      if (body.token) await keepMcpToken(c.env as never, holder, record.id, body.token.trim(), expiresAt);
       else await dropMcpToken(c.env as never, holder, record.id).catch(() => undefined);
       const wrote = await deps.writeSubjectRecord(holder, `${MCP_CONNECTOR_PREFIX}${record.id}`, record);
       if (!wrote.ok) return c.json({ ok: false, error: /record_scope_denied|scope/i.test(wrote.error ?? '') ? 'record_scope_denied' : (wrote.error ?? 'the connector could not be kept') }, 502);
@@ -7623,7 +7704,7 @@ export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): 
   // signature — the Home's ceremonies included: their ops are built here and only signed in the browser. Unset, the
   // builders are untouched. A setting this code cannot honour throws here, before anything is built.
   // An op a person signs in the browser can sit longer than the gateway's default ten minutes, so it asks for an hour.
-  return withPaymasterService(client, { setting: paymasterServiceOf(env), rpcUrl: env.RPC_URL, chainId: Number(env.CHAIN_ID), entryPoint: env.ENTRY_POINT as Address, ...(o.signedInBrowser ? { context: BROWSER_SIGNED_CONTEXT } : {}) });
+  return withPaymasterService(client, { setting: paymasterServiceOf(env), rpcUrl: env.RPC_URL, ...(o.signedInBrowser ? { context: BROWSER_SIGNED_CONTEXT } : {}) });
 }
 
 /**
@@ -10036,6 +10117,11 @@ app.post('/custody/oidc/bootstrap', async (c) => {
       auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation, // spec 235 §5b: derive the rotation the broker minted
     });
+    // Asked together (spec 466): the account this subject derives, and whether the account the verified session names has
+    // code. The second answer is used only once the first says they are the same account.
+    const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
+    const codeOfSession = pub.getBytecode({ address: gate.sessionSub.split(':').pop() as Address });
+    codeOfSession.catch(() => undefined); // judged below
     const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     // INVARIANT (spec 235 §5.4): act ONLY for the SA the session proves.
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), sa).toLowerCase()) {
@@ -10043,12 +10129,11 @@ app.post('/custody/oidc/bootstrap', async (c) => {
     }
 
     // Idempotent: if already deployed (named or nameless), the home exists.
-    const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
     // The relayer's account is needed twice below (the paymaster's signature, the submit): fetched once, beside this read.
     // Fetching it signs nothing.
     const relayer = getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
     relayer.catch(() => undefined);
-    const code = await pub.getBytecode({ address: sa });
+    const code = await codeOfSession;
     if (code && code !== '0x') {
       return c.json({ ok: true, agent: sa, agentId: caip10(Number(c.env.CHAIN_ID), sa), alreadyDeployed: true });
     }
@@ -10626,8 +10711,16 @@ app.post('/custody/oidc/bootstrap-agent', async (c) => {
       auditSink: buildAuditSink(c.env),
       rotation: gate.rotation,
     });
+    // Child SA: same custodian C_sub, a DISTINCT non-zero salt (never name-derived — ADR-0010).
+    const saltBytes = crypto.getRandomValues(new Uint8Array(8));
+    let salt = 1n;
+    for (const b of saltBytes) salt = (salt << 8n) | BigInt(b);
+    // Two addresses of one custodian, derived together (spec 466). Neither is used until the person is proved below.
+    const [person, childSA] = await Promise.all([
+      accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n }),
+      accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt }),
+    ]);
     // Person-binding (spec 235 §5.4): the session must prove the PERSON whose C_sub custodies the agent.
-    const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), person).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch', detail: 'session subject ≠ derived person SA' }, 403);
     }
@@ -10636,12 +10729,6 @@ app.post('/custody/oidc/bootstrap-agent', async (c) => {
     if (!(await mayOverseeAgent(c.env, { sa: person.toLowerCase() as Address, credential: { kind: 'eoa', address: cSub.toLowerCase() as Address } }, body.parent.toLowerCase() as Address).catch(() => false))) {
       return c.json({ ok: false, error: 'parent_not_yours', detail: 'the parent must be you, or an agent you custody or steward' }, 403);
     }
-
-    // Child SA: same custodian C_sub, a DISTINCT non-zero salt (never name-derived — ADR-0010).
-    const saltBytes = crypto.getRandomValues(new Uint8Array(8));
-    let salt = 1n;
-    for (const b of saltBytes) salt = (salt << 8n) | BigInt(b);
-    const childSA = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt });
 
     // Stewardship grant child → parent (spec 246), pre-approved (0x03 sentinel) in the deploy batch.
     const stewardship = buildOrgGrant(c.env, childSA, body.parent);

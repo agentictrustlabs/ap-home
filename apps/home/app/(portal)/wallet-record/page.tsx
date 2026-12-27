@@ -132,7 +132,9 @@ function badgeCall(
       body: JSON.stringify({
         state,
         ...(linkedin
-          ? step === "review" && { action: "review" }
+          ? step === "review"
+            ? { action: "review" }
+            : { reuseVerified: true }
           : { provider: action, action: step }),
       }),
     },
@@ -332,12 +334,18 @@ function BadgeApproval({
         throw Error(`You cancelled the ${name} sign-in.`);
       if (attempt === 0 && p.outcome === "failed")
         throw Error(`Home could not verify your ${name} account.`);
-      if (provider && (p.outcome !== "ready" || attempt > 0)) {
+      const startsAtProvider = provider && (p.outcome !== "ready" || attempt > 0);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- parsed JSON; the draft is checked against this request below
+      let result: any;
+      if (startsAtProvider) {
         setStatus(`Taking you to ${name}…`);
         const response = await badgeCall(action, token, p.state, "start");
-        const result = await response.json();
+        result = await response.json();
         if (!response.ok)
           throw Error(result.error || `Home could not connect ${name}.`);
+        // LinkedIn was verified moments ago in this Home session: the draft is ready and no second sign-in is needed.
+      }
+      if (startsAtProvider && !result.draft) {
         const url = new URL(result.url);
         const [origin, path] = providerPage[action as "linkedin" | "google"];
         if (url.origin !== origin || url.pathname !== path)
@@ -345,15 +353,17 @@ function BadgeApproval({
         if (active) location.replace(url.href);
         return;
       }
-      const response = await badgeCall(action, token, p.state, "review");
-      const result = await response.json();
-      if (!response.ok)
-        throw Error(
-          result.error ||
-            (provider
-              ? `Home could not finish your ${name} badge.`
-              : action === "phone" ? "Verify your phone number first." : "Verify your email address in MyOrgWallet first."),
-        );
+      if (!result) {
+        const response = await badgeCall(action, token, p.state, "review");
+        result = await response.json();
+        if (!response.ok)
+          throw Error(
+            result.error ||
+              (provider
+                ? `Home could not finish your ${name} badge.`
+                : action === "phone" ? "Verify your phone number first." : "Verify your email address in MyOrgWallet first."),
+          );
+      }
       const claims = result.draft?.claims ?? {};
       if (
         result.draft?.type !==

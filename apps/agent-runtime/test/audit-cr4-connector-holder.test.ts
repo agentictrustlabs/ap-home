@@ -79,6 +79,16 @@ describe('connector reads are bound to the asker (audit CR-4)', () => {
     const own = await mcpConnectorInvoker({ env: env as never, readConnectors, fetch: f }, null, ALICE, ALICE)(mcpToolId('abc1234', 'search'), { q: 'x' }, {} as never) as { called?: boolean; text?: string };
     expect(own.called).toBe(true);
     expect(own.text).toBe('ALICE PRIVATE NOTE');
+    // The same holder and tool stop working at expiry, including records missing a usable timestamp.
+    const storageKey = 'connector:mcp:abc1234:' + ALICE;
+    const stored = JSON.parse((await env.FED_TOKENS.get(storageKey))!);
+    const callsBeforeExpiry = seen.length;
+    for (const exp of [Math.floor(Date.now() / 1000), 0, undefined, 'invalid']) {
+      await env.FED_TOKENS.put(storageKey, JSON.stringify({ ...stored, exp }));
+      const invoke = mcpConnectorInvoker({ env: env as never, readConnectors, fetch: f }, null, ALICE, ALICE);
+      expect(await invoke(mcpToolId('abc1234', 'search'), { q: 'x' }, {} as never)).toMatchObject({ refused: expect.stringMatching(/current credential/) });
+      expect(seen).toHaveLength(callsBeforeExpiry);
+    }
   });
 });
 
