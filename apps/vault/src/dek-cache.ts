@@ -51,3 +51,24 @@ export function cachingDekWrapper(inner: DekWrapper): DekWrapper {
     },
   };
 }
+
+/** The wrap context `sealEnvelope` binds a data key to. If it ever binds another, the key made ahead is not used. */
+const WRAP_PROFILE = 'agentic-delegated-vault-v1';
+
+/** Asks for ONE fresh data key now, for one owner and record, and gives it to the first seal bound to exactly those.
+ *  Any other seal gets its own. A key made ahead and never used is dropped with the request. */
+export function freshKeyAhead(inner: DekWrapper, to: { owner: string; resource: string; classification: string }): DekWrapper {
+  const said = (ctx: unknown) => JSON.stringify(Object.entries((ctx ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const aadContext = { ...to, profile: WRAP_PROFILE };
+  let made: ReturnType<DekWrapper['generateSessionDataKey']> | null = inner.generateSessionDataKey({ aadContext });
+  made.catch(() => undefined);
+  return {
+    decryptSessionDataKey: (input) => inner.decryptSessionDataKey(input),
+    generateSessionDataKey: (input) => {
+      if (!made || said(input.aadContext) !== said(aadContext)) return inner.generateSessionDataKey(input);
+      const mine = made;
+      made = null;
+      return mine;
+    },
+  };
+}

@@ -33,6 +33,10 @@
       "types": "./src/near-authority.ts",
       "import": "./src/near-authority.ts"
     },
+    "./service-mac-window": {
+      "types": "./src/service-mac-window.ts",
+      "import": "./src/service-mac-window.ts"
+    },
     "./call-times": {
       "types": "./src/call-times.ts",
       "import": "./src/call-times.ts"

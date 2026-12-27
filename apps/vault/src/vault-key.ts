@@ -32,7 +32,7 @@ import {
 } from '@agenticprimitives/delegation';
 import { selectVaultKeyProvider, akcsVaultKeyRef, AKCS_KEY_REF_PREFIX } from '@agenticprimitives/key-custody';
 import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
-import { cachingDekWrapper } from './dek-cache';
+import { cachingDekWrapper, freshKeyAhead } from './dek-cache';
 import { canonicalize, sha256Hex, type Sha256 } from '@agenticprimitives/key-authorization';
 import { createDemoVault, type DemoVault } from './vault.js';
 import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, hasSigVerdict, putSigVerdict, noteLegacyVaultKeyUse, type VaultKeyBindingRow } from './db.js';
@@ -183,7 +183,9 @@ function delegationFromWire(json: string): Delegation {
  * caller MUST fail closed (VKB-D1; there is no global-key fallback). Throws if a binding
  * exists but GCP creds are missing (a misconfiguration, not a person-authorization gap).
  */
-export async function resolvePersonVault(env: VaultKeyEnv, owner: string): Promise<PersonVault | null> {
+export async function resolvePersonVault(
+  env: VaultKeyEnv, owner: string, opts: { freshKeyFor?: { resource: string; classification: string } } = {},
+): Promise<PersonVault | null> {
   const row = await getVaultKeyBindingRow(env.DB, owner, vaultServerId(env));
   if (!row) return null;
   let provider;
@@ -222,7 +224,10 @@ export async function resolvePersonVault(env: VaultKeyEnv, owner: string): Promi
   // VL-W3 — memoize the KMS DEK-unwrap in-isolate (cachingDekWrapper). Sits downstream of this
   // function's callers' per-op vault-key auth gate, so it never bypasses authorization; it only spares
   // repeat reads the cross-cloud KMS `:decrypt` (the dominant read latency).
-  const wrapper = cachingDekWrapper(provider);
+  const caching = cachingDekWrapper(provider);
+  // A write's fresh data key can be asked for before the write is allowed: it is random, it opens nothing that exists,
+  // and it is bound to this owner and record (spec 466 L38).
+  const wrapper = opts.freshKeyFor ? freshKeyAhead(caching, { owner: owner.toLowerCase(), ...opts.freshKeyFor }) : caching;
   return {
     binding: bindingFromRow(row),
     authorization: delegationFromWire(row.authorization_json), // salt → bigint for hashDelegation

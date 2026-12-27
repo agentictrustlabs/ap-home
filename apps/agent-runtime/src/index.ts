@@ -157,6 +157,7 @@ import {
   type Caveat,
 } from '@agenticprimitives/delegation';
 import { generateServiceMac, bodyDigestHex } from '@agenticprimitives/mcp-runtime';
+import { macRootOf, windowMacProvider } from '@ap-home/shared/service-mac-window';
 import { isAgenticKms, agenticKmsConfig, custodyDerivationOpts, holderKmsConfig } from './akcs';
 import type { BudgetDoNamespace } from '@agenticprimitives/rate-control-cloudflare';
 import {
@@ -11763,6 +11764,7 @@ async function forwardMcpToken(args: {
   const macProvider = isAgenticKms(args.env)
     ? buildMacProvider(MCP_AUDIENCE, { backend: 'agentic-kms', agenticKms: agenticKmsConfig(args.env), auditSink: args.auditSink })
     : buildMacProvider(MCP_AUDIENCE, { backend: 'local-aes', config: { sessionSecretHex: args.env.A2A_MAC_SECRET ?? '' }, auditSink: args.auditSink });
+  const stampedAt = Date.now();
   const macHeaders = await generateServiceMac({
     ctx: {
       audience: MCP_AUDIENCE,
@@ -11770,7 +11772,8 @@ async function forwardMcpToken(args: {
       route: args.toolName,
       bodyDigest: bodyDigestHex(requestBody),
     },
-    provider: macProvider,
+    provider: windowMacProvider(macProvider, stampedAt, macRootOf(args.env)),
+    now: () => stampedAt,
   });
   const reqInit: RequestInit = {
     method: 'POST',
