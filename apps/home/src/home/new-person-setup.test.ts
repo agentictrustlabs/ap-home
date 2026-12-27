@@ -61,7 +61,8 @@ describe('a new person’s setup (spec 466 L7)', () => {
     expect((await secureHomeNoName({ token: 'new-a' }, { claimPendingNameVia: 'email' })).ok).toBe(true);
     await settled();
     expect(log.indexOf('>estate:begin')).toBeGreaterThan(log.indexOf('<bootstrap'));
-    expect(log.indexOf('>estate:begin')).toBeLessThan(log.indexOf('<is-bound'));
+    expect(log.indexOf('>estate:begin')).toBeLessThan(log.indexOf('<server-info'));
+    expect(log).not.toContain('>is-bound');                // an agent just made has no binding to look for
     // The first request is still open: the last one did not wait for it, only for the key and the grant.
     expect(log).not.toContain('<estate:begin');
     expect(log.indexOf('>estate:connect')).toBeGreaterThan(Math.max(log.indexOf('<bind'), log.indexOf('<grant')));
@@ -152,6 +153,41 @@ describe('a new person’s setup (spec 466 L7)', () => {
     expect((await secureHomeNoName({ token: 'new-i' }, { claimPendingNameVia: 'email', playbookLater: true, planesLater: true })).ok).toBe(true);
     expect(await personPlanesComing('new-i')).toBe(false);
     expect(estate()).toEqual(['>estate:begin']);
+  });
+  it('signs for the key the vault says it will provision, and binds only once that key was provisioned', async () => {
+    const provision = held();
+    let bound: { kmsKeyRef?: string } = {};
+    await secureHomeNoName({ token: 'new-j0' }, { claimPendingNameVia: 'email' });   // the vault names no key: signed for after
+    const signatures = log.filter((l) => l === '>sign').length;
+    log = [];
+    answers['server-info'] = () => ({ body: { serverId: 'urn:mcp:server:test', serverKey: KEY, kmsKeyRef: 'kek' } });
+    answers.provision = async () => { await provision.gate; return { body: { ok: true, kmsKeyRef: 'kek' } }; };
+    sent = (name, body) => { if (name === 'bind') bound = body as typeof bound; };
+    const done = secureHomeNoName({ token: 'new-j' }, { claimPendingNameVia: 'email' });
+    await vi.waitFor(() => expect(log.filter((l) => l === '<sign').length).toBe(signatures));
+    expect(log).not.toContain('>bind');
+    provision.open();
+    await done;
+    expect(log.filter((l) => l === '>sign')).toHaveLength(signatures);   // the same signatures, one of them earlier
+    expect(bound.kmsKeyRef).toBe('kek');
+  });
+  it('a key that could not be provisioned is never bound, though its authorization was signed', async () => {
+    answers['server-info'] = () => ({ body: { serverId: 'urn:mcp:server:test', serverKey: KEY, kmsKeyRef: 'kek' } });
+    answers.provision = () => ({ status: 500, body: { ok: false, error: 'provision_failed' } });
+    await secureHomeNoName({ token: 'new-k' }, { claimPendingNameVia: 'email' });
+    expect(log).not.toContain('>bind');
+    expect(personPlanesInPlace('new-k')).toBe(false);
+  });
+  it('another key than the one said is signed for itself', async () => {
+    let bound: { kmsKeyRef?: string } = {};
+    await secureHomeNoName({ token: 'new-l0' }, { claimPendingNameVia: 'email' });
+    const signatures = log.filter((l) => l === '>sign').length;
+    log = [];
+    answers['server-info'] = () => ({ body: { serverId: 'urn:mcp:server:test', serverKey: KEY, kmsKeyRef: 'kek-old' } });
+    sent = (name, body) => { if (name === 'bind') bound = body as typeof bound; };
+    await secureHomeNoName({ token: 'new-l' }, { claimPendingNameVia: 'email' });
+    expect(bound.kmsKeyRef).toBe('kek');
+    expect(log.filter((l) => l === '>sign')).toHaveLength(signatures + 1);
   });
   it('leaves a returning person’s sign-in as it was: nothing is asked of the estate before the session', async () => {
     answers.bootstrap = () => ({ body: { ok: true, agent: AGENT, alreadyDeployed: true } });
