@@ -71,7 +71,8 @@
     "home": {
       "vars": {
         "FEDERATED_PROTECTED_NAMING": "false",
-        "ESTATE_EMAIL_CREDENTIAL": "true"
+        "ESTATE_EMAIL_CREDENTIAL": "true",
+        "ESTATE_ACCOUNT_EMAIL": "true"
       }
     }
   },

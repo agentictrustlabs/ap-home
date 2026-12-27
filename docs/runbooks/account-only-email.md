@@ -67,6 +67,12 @@ Use a private folder outside the repository. `…` stands for the flags of the f
 7. **One listed test resident:** ask for a code on the new item, and check that the web-issued card has not changed. Then
    suspend, reinstate and revoke that credential.
 
+## What the person can take away
+
+**Download credential** on the item gives one JSON file: the signed credential, the salt that opens its commitment on chain,
+and the agreement document it names. That is all a verifier needs, with a node of the chain. The agent checks the credential
+again first and hands over nothing that is suspended, revoked or ended.
+
 ## Suspend, reinstate, revoke
 
 ```

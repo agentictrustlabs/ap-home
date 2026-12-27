@@ -2,7 +2,8 @@
 // session, custody and origin checks, the same ones the web-issued credentials have).
 //
 //   status    what the person's vault holds, checked now against the chain
-//   connect   the same; and with a mailbox receipt, ask the issuer for one: open → approve and sign → anchor → verify → keep
+//   export    the credential with what a stranger needs to check it, only while it is valid now; otherwise the view
+//   connect   the same as status; and with a mailbox receipt, ask the issuer for one: open → approve and sign → anchor → verify → keep
 //
 // It is kept in the person's vault as its own record, beside the web-issued Email Verified, which this never reads or
 // writes. A credential is kept only when every check of a stranger's verifier passes here first.
@@ -10,7 +11,7 @@ import { pinnedIssuerTrust, verifyAccountCredential, type AccountCredentialDecis
 import { attachAccountProof, formatDidPkhEip155 } from '@agenticprimitives/verifiable-credentials/account';
 import { createAccountSignatureReader, createCredentialStandingReader } from '@agenticprimitives/chain-state-viem';
 import type { Hex32 } from '@agenticprimitives/verifiable-credentials';
-import { ACCOUNT_EMAIL_HOLDER_RECORD, ACCOUNT_EMAIL_RECORD_TYPE, type AccountEmailRecord, type AccountEmailView } from '@ap-home/shared/account-email';
+import { ACCOUNT_EMAIL_HOLDER_RECORD, ACCOUNT_EMAIL_RECORD_TYPE, type AccountEmailFile, type AccountEmailRecord, type AccountEmailView } from '@ap-home/shared/account-email';
 import { decodeFunctionResult, encodeFunctionData, type Hex } from 'viem';
 import type { AccountEmailCredential, AccountEmailOrder } from './order.js';
 import { ACCOUNT_EMAIL_TYPE } from './profile.js';
@@ -68,17 +69,18 @@ function viewOf(record: AccountEmailRecord, d: AccountCredentialDecision, now: n
   return { held: true, standing, issuer: c.issuer, validFrom: c.validFrom, validUntil: c.validUntil };
 }
 
-export async function accountEmailCeremony(s: AccountEmailSettings, member: string, command: { action: 'status' | 'connect'; receipt?: string }, p: AccountEmailHomePorts): Promise<AccountEmailView> {
+export async function accountEmailCeremony(s: AccountEmailSettings, member: string, command: { action: 'status' | 'connect' | 'export'; receipt?: string }, p: AccountEmailHomePorts): Promise<AccountEmailView | { file: AccountEmailFile }> {
   const subject = formatDidPkhEip155({ chainId: s.chainId, address: member as `0x${string}` });
   const kept = await p.read();
   if (kept && (kept.type !== ACCOUNT_EMAIL_RECORD_TYPE || kept.subject !== subject)) throw Error('account_email_record_invalid');
   let view: AccountEmailView = { held: false };
   if (kept) {
     view = viewOf(kept, await p.verify(kept.credential as AccountEmailCredential, kept.anchorSalt as Hex32, member), p.now());
+    if (command.action === 'export' && view.standing === 'valid') return { file: { credential: kept.credential, anchorSalt: kept.anchorSalt, agreement: kept.agreement } };
     // Suspended is a pause and unknown is an unread chain: neither is a reason for a second credential.
-    if (command.action === 'status' || !['revoked', 'expired'].includes(view.standing!)) return view;
+    if (command.action !== 'connect' || !['revoked', 'expired'].includes(view.standing!)) return view;
   }
-  if (command.action === 'status') return view;
+  if (command.action !== 'connect') return view;
   // One signed earlier and not kept yet needs no new code. Otherwise a code is what opens an issuance.
   const now = p.now();
   let it = await p.store('current', { member });

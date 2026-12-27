@@ -1831,7 +1831,8 @@ app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/s
 }));
 // ACCOUNT-ONLY EMAIL VERIFIED (account-email/; docs/runbooks/account-only-email.md): its own route, its own approval, its
 // own record. The session, origin and custody checks are the ones above. Off, and 404, unless `ACCOUNT_EMAIL` is set.
-//   { action: 'status' } | { action: 'connect', receipt?: '<jws>' }      Reply: AccountEmailView
+//   { action: 'status' | 'export' } | { action: 'connect', receipt?: '<jws>' }
+//   Reply: AccountEmailView; for an export of a valid one, { file: AccountEmailFile }
 app.post('/session/estate-account-email', (c) => logCallTimes('estate-connect', '/session/estate-account-email', async () => {
   c.header('cache-control', 'private, no-store');
   const env = c.env, origin = c.req.header('origin');
@@ -1843,7 +1844,7 @@ app.post('/session/estate-account-email', (c) => logCallTimes('estate-connect', 
   if (!who.ok || who.principal.role !== 'custody-grade' || who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase()) return c.json({ error: 'custody_required' }, 403);
   const text = await c.req.text();
   const command = await Promise.resolve().then(() => JSON.parse(text.length <= 2560 ? text : '') as { action?: unknown; receipt?: unknown }).catch(() => null);
-  if (!command || typeof command !== 'object' || Object.keys(command).some((k) => k !== 'action' && k !== 'receipt') || (command.action !== 'status' && command.action !== 'connect') ||
+  if (!command || typeof command !== 'object' || Object.keys(command).some((k) => k !== 'action' && k !== 'receipt') || !['status', 'connect', 'export'].includes(String(command.action)) ||
       (command.receipt !== undefined && (command.action !== 'connect' || typeof command.receipt !== 'string'))) return c.json({ error: 'invalid_action' }, 400);
   try {
     const s = parseAccountEmailSettings(env.ACCOUNT_EMAIL), member = who.sa.toLowerCase();
@@ -1858,7 +1859,7 @@ app.post('/session/estate-account-email', (c) => logCallTimes('estate-connect', 
     const receipt = await relayableMailboxReceipt(mailboxEvidencePorts(env as unknown as MailboxReceiptPinEnv), command.receipt as string | undefined,
       { estate: s.estate, origin: s.homeOrigin, agent: 'eip155:' + s.chainId + ':' + member, now: now() });
     const own = { recordType: ACCOUNT_EMAIL_HOLDER_RECORD, [ACCOUNT_EMAIL_HOLDER_FLAG]: true };
-    const work = accountEmailCeremony(s, member, { action: command.action, ...(receipt ? { receipt } : {}) }, {
+    const work = accountEmailCeremony(s, member, { action: command.action as 'status' | 'connect' | 'export', ...(receipt ? { receipt } : {}) }, {
       now, store: accountEmailStore(env as never), issue: (order) => askAccountEmailAuthority(env as never, order),
       anchor: (credential, salt) => accountEmailKey(env).anchor(credential, salt), verify: accountEmailVerifier(s, verifierClient(port, rpc), now),
       read: () => credentialStep('credential_vault_unavailable', async () => {

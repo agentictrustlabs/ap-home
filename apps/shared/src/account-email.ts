@@ -20,6 +20,9 @@ export interface AccountEmailRecord {
   /** The agreement document whose digest the credential names. Public. */
   agreement: object;
 }
+/** What the person downloads: all that a stranger needs to check the credential with the chain alone. The salt opens its
+ *  commitment on chain, so whoever is given this file can read its standing there. */
+export interface AccountEmailFile { credential: object; anchorSalt: string; agreement: object }
 export type AccountEmailStanding = 'valid' | 'suspended' | 'revoked' | 'expired' | 'unknown';
 export interface AccountEmailView {
   held: boolean;
