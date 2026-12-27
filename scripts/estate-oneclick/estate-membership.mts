@@ -170,7 +170,8 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
   }
 
   sections = own(toml, estate);
-  for (const [binding, service] of [['TOWN_FINALITY', input.townFinalityService], ['MEMBERSHIP_ACCREDITATION', input.accreditationService], ['ISSUER_SENDER', input.senderService]] as const) {
+  // ISSUER_PLACED is this vault Worker again, by its default fetch: the only handler its placement moves (466 L50).
+  for (const [binding, service] of [['ISSUER_PLACED', estate + '-vault'], ['TOWN_FINALITY', input.townFinalityService], ['MEMBERSHIP_ACCREDITATION', input.accreditationService], ['ISSUER_SENDER', input.senderService]] as const) {
     const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\nservice = "' + service + '"' +
       (binding === 'ISSUER_SENDER' && input.senderEntrypoint ? '\nentrypoint = "' + input.senderEntrypoint + '"' : '');
     const had = bindingOf(sections, estate, 'binding', binding);

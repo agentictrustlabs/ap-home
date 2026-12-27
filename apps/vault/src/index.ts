@@ -2615,6 +2615,8 @@ export async function pruneExpiredJtis(db: D1Database, batches = 40, batch = 2_5
 export default {
   // Ring 0 spec 466 L38: a tool call says where its time went (names and milliseconds only).
   fetch(request: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    const issuing = issuerWorker.placed(request, env, (p) => ctx.waitUntil(p));   // the private issuer's step, beside its database (L50)
+    if (issuing) return issuing;
     const { pathname } = new URL(request.url);
     if (!pathname.startsWith('/tools/')) return app.fetch(request, env, ctx);
     return logCallTimes('vault-call', pathname, async () => app.fetch(request, env.DB ? { ...env, DB: timedDb(env.DB) } : env, ctx));

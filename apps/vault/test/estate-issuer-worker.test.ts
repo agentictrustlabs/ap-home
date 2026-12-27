@@ -117,6 +117,8 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   /** A deploy with changed settings: a new instance of the clock over the same durable state. */
   const redeploy = (change: (e: EstateIssuerEnv) => void) => { change(env); clock = new made.IssuerPublicationClock(ctxDo as never, env) as unknown as Clock; };
   const waiting: Promise<unknown>[] = [];
+  // As it is installed: the entrypoint hands each step to this Worker's own placed `fetch` handler (spec 466 L50).
+  env.ISSUER_PLACED = { fetch: async (request) => (await made.placed(request, env, (p) => { waiting.push(p); })) ?? new Response(null, { status: 404 }) };
   const host = () => new made.EstateMembershipHost({ waitUntil: (p: Promise<unknown>) => { waiting.push(p); } } as never, env) as unknown as {
     fetch(request: Request): Promise<Response>;
     open(p: unknown, token: string): Promise<{ state: string }>; advance(operation: string, token: string): Promise<{ state: string }>;
