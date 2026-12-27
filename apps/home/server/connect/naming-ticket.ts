@@ -136,7 +136,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const person = (v.session.sub as string).split(':').pop()!.toLowerCase() as Address;
 
   // `custodian` in the body is IGNORED (audit 2026-12-02 H-15): custodians are public, so a named one proves nothing.
-  const body = (await request.json().catch(() => ({}))) as { label?: string; tld?: string; owner?: string; payer?: string; email?: string; preview?: boolean; child?: boolean; desk?: boolean };
+  const body = (await request.json().catch(() => ({}))) as { label?: string; tld?: string; owner?: string; payer?: string; email?: string; preview?: boolean; child?: boolean; desk?: boolean; declares?: boolean };
   const label = (body.label ?? '').trim().toLowerCase();
   const tld = (body.tld ?? '').trim().toLowerCase();
   const owner = (body.owner ?? '').toLowerCase() as Address;
@@ -189,7 +189,14 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!undeclared && violations.length > 0) {
       return json({ error: 'type_mismatch', detail: `.${tld} names a different kind of agent than this one (${typed.agentType}).`, violations: violations.map((x) => x.code) }, 403);
     }
-    if (undeclared && !body.preview) return json({ error: 'type_undeclared', need: 'declare', detail: `This agent has not declared its type; declare it as the kind .${tld} names, then ask again.` }, 409);
+    // A FIRST `.me` NAME AT THE DESK (Ring 0 spec 466 L25): the person's own agent may ask for a ticket with `declares`,
+    // which says the declaration goes in the same all-or-nothing operation as the payment, so the type is on chain no
+    // later than the name is paid for. Only the owner themself, only `.me`, only a type never declared: a different
+    // declared type is refused above, and every other ending still declares first. A browser that leaves the
+    // declaration out holds a name that names its own agent wrongly to nobody: readers refuse a typed name whose
+    // owner declared no type (`verifyTypedName`: type_undeclared).
+    const declaresWithPayment = body.declares === true && body.desk === true && tld === 'me' && owner === person;
+    if (undeclared && !body.preview && !declaresWithPayment) return json({ error: 'type_undeclared', need: 'declare', detail: `This agent has not declared its type; declare it as the kind .${tld} names, then ask again.` }, 409);
   }
 
   // The price: a town's own priced ending, from the package's table (its contract's numbers); a Commons desk name, from
@@ -245,7 +252,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   };
   const signature = await gate.signTypedData({ domain: claimTicketDomain(chainId, subregistry), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: ticket });
   return json({
-    ok: true, subregistry, gate: gate.address, price, domain,
+    ok: true, subregistry, gate: gate.address, price, domain, ...(undeclared ? { declare: true } : {}),
     ticket: { ...ticket, price: ticket.price.toString(), expiry: ticket.expiry.toString() },
     signature,
   });
