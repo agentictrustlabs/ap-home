@@ -88,20 +88,19 @@ test('the approver’s connection is the kept observation with its own custody r
   const custodians = new Set([eoa]);
   const reader = custodyReader({ readContract: async (input) => custodians.has(input.args[0]) });
   const kept = { type: 'member' as const, connection, custody: { kind: 'eoa' as const, address: eoa },
-    evidence: { kind: 'custody-session' as const, custody: { kind: 'eoa' as const, address: eoa } } };
+    evidence: { kind: 'custody-session' as const, custody: { kind: 'eoa' as const, address: eoa } }, badge: { credential: { id: 'c' }, definition: {}, policy: {}, reservation: { operation: connection.operation } } };
   // The facet as the chain carries it: the whole signed document.
   const publicKeyJwk = { kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43) };
   const facet = { live: { type: 'IssuerKeyFacetV1', subjectAgent: hex('9'), keyId: 'k', suite: 'es256-vc-jose', validFrom: '2026-12-01T00:00:00.000Z', publicKeyJwk, credentialTypes: ['OpenBadgeCredential'] } as never };
-  const host = { kept: async (operation: string) => operation === connection.operation ? kept : null,
-    approvedBadge: async (operation: string, f: unknown) => ({ operation, facet: f }) };
+  const host = { kept: async (operation: string) => operation === connection.operation ? kept : null };
   const reads = membershipApproverReads(host as never, { custody: reader, facet: async () => facet.live });
   const order = { kind: 'estate-membership', credentialType: 'urn:ap:EstateMembership', member, subject: hex('1'), operation: connection.operation,
     keyId: 'issuer-key:vc-jose:hope-connect-1', akcsKeyId: 'k' } as never;
   // The kept credential goes on with the answer, so the authority reads custody of it again itself (spec 465 §6.2.3).
   assert.deepEqual(await reads.readConnection(order), { ...connection, accepted: true, custody: true, credential: kept.custody });
-  // The host gets the facet's five public fields and no other: the badge check accepts exactly these (the whole
+  // The badge gets the facet's five public fields and no other: the badge check accepts exactly these (the whole
   // document was refused by its shape on every approval).
-  assert.deepEqual(await reads.readApprovedBadge(order), { operation: connection.operation,
+  assert.deepEqual(await reads.readApprovedBadge(order), { ...kept.badge,
     facet: { subjectAgent: hex('9'), keyId: 'k', suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: ['OpenBadgeCredential'] } });
   // The credential was retired since the connection was observed: the approver's own read says so.
   custodians.clear();
@@ -161,7 +160,7 @@ test('the approver verifies the kept mailbox receipt itself, for this agent, and
   const receipt = 'aGVhZGVy.cGF5bG9hZA.c2ln';
   const email = { ...connection, operation: hex('d', 64) };
   const kept = { type: 'email' as const, connection: email, evidence: { kind: 'mailbox-challenge' as const, receipt } };
-  const host = { kept: async (operation: string) => operation === email.operation ? kept : null, approvedBadge: async () => null };
+  const host = { kept: async (operation: string) => operation === email.operation ? kept : null };
   const order = { kind: 'estate-membership', credentialType: 'urn:ap:EstateEmailVerified', member, subject: hex('1'), operation: email.operation,
     keyId: 'issuer-key:vc-jose:hope-connect-1', akcsKeyId: 'k' } as never;
   const seen = { ok: true as const, addressCommitment: 'c'.repeat(43), jti: 'j'.repeat(22), checkedAt: 990 };

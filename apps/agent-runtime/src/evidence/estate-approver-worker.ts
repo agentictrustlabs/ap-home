@@ -7,7 +7,7 @@
 //                       approver's own token), and the row's evidence checked here: custody read through THIS Worker's
 //                       chain reader at the town's verified head; a mailbox receipt verified against THIS Worker's
 //                       pinned key and spent once in THIS Worker's ledger.
-//   readApprovedBadge   the badge from the host (`approvedBadge`), with the facet this Worker resolved on chain.
+//   readApprovedBadge   the badge from the same `kept` answer, with the facet this Worker resolved on chain.
 //   accredited          the town's accreditation walk (`MEMBERSHIP_ACCREDITATION.resolve`), for the pinned link and root.
 //   mandate             a CHILD of the standing wire S, from the approver key A to the issuer actor, bound to the
 //                       credential's digest for 300 seconds, signed by A at the key service, and kept in the state
@@ -42,7 +42,6 @@ export interface AccreditationService {
 /** The issuer vault host's approver interface (apps/vault `EstateMembershipHost`), each call under the approver's token. */
 export interface MembershipHostRpc {
   kept(operation: Hex, token: string): ReturnType<ApproverHost['kept']>;
-  approvedBadge(operation: Hex, facet: VcJwtIssuerFacet, token: string): ReturnType<ApproverHost['approvedBadge']>;
 }
 interface ObjectNamespace<T> { idFromName(name: string): unknown; get(id: unknown): T }
 
@@ -134,7 +133,6 @@ export function estateApproverPorts(env: EstateApproverEnv, over: EstateApprover
   const mailbox = mailboxEvidencePorts(env, ledgerPorts(state).receipts);
   const host: ApproverHost = {
     kept: (operation) => env.ESTATE_MEMBERSHIP_HOST.kept(operation, hostToken),
-    approvedBadge: (operation, live) => env.ESTATE_MEMBERSHIP_HOST.approvedBadge(operation, live, hostToken),
   };
   let keySigner: ((digest: Hex) => Promise<Hex>) | undefined;
   const sign = async (digest: Hex): Promise<Hex> => {

@@ -279,8 +279,8 @@ harness and the approver derive one document.
 `{ kind: 'passkey', digest }`. It is public on chain and proves nothing by being named. The harness keeps it with the
 first observation so the approver can read the same credential again.
 
-The approver reads the same entrypoint under its own token (`approverSha256`): `kept(operation)` and
-`approvedBadge(operation, facet)`. `estateMembershipApprover(host, ports)` binds `readApprovedBadge` to `approvedBadge(operation, facet)`
+The approver reads the same entrypoint under its own token (`approverSha256`): `kept(operation)`,
+asked once per approval. `estateMembershipApprover(host, ports)` binds `readApprovedBadge` to the badge in that answer
 with the facet the approver resolved itself, and `readConnection` to the kept observation plus the approver's own
 custody read of the kept credential now. Under the member rule acceptance is custody, so one read answers both. The
 caller pin, authority configuration, accreditation read and signed mandate remain the operator's ports. Both reads
