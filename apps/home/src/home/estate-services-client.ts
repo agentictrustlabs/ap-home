@@ -88,19 +88,16 @@ const ticketWire = (t: ClaimTicketV1): Record<string, string> => ({ ...t, price:
 const pc = () => createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
 type Result = { ok: true; txHash?: Hex; presented: boolean } | { ok: false; error: string; uncertain?: true; txHash?: Hex };
 
-/** A ticket for `<label>.<tld>` at the Commons desk, from this Home's naming gate (its domain and type rules apply). */
-async function deskTicket(token: string, person: Address, label: string, tld: string, email?: string, declare?: { signOwner: SignHash; onStep?: (s: string) => void }) {
-  const ask = () => requestClaimTicket(token, { label, tld, owner: person, payer: person, desk: true, ...(email ? { email } : {}) });
-  const t = await ask();
-  // The gate signs only for an owner whose declared type is the one `.<tld>` names (spec 346 §2.3) — as purchaseName
-  // does: an agent that never declared one (a new estate's demo person, fr-estate-5) declares it first, as itself.
-  if (!t.ok && t.refused === 'type' && declare) {
-    declare.onStep?.('Declaring what kind of agent this is…');
-    const d = await personCalls(person, declare.signOwner, await declareTypeCalls(person, tld));
-    if (!d.ok) return { ok: false as const, error: `could not declare the agent's type: ${d.error}` };
-    return ask();
-  }
-  return t;
+/** A ticket for `<label>.<tld>` at the Commons desk, from this Home's naming gate (its domain and type rules apply),
+ *  and the calls that go before the payment in the same operation. An agent that never declared its type declares it
+ *  there: one transaction, one signature, and neither happens without the other (Ring 0 spec 466 L25). */
+async function deskTicket(token: string, person: Address, label: string, tld: string, email?: string) {
+  const t = await requestClaimTicket(token, { label, tld, owner: person, payer: person, desk: true, declares: true, ...(email ? { email } : {}) });
+  if (!t.ok) return t;
+  // Read while the next step runs; a failure is met where the calls are used.
+  const first = t.declare ? declareTypeCalls(person, tld) : Promise.resolve([]);
+  first.catch(() => undefined);
+  return { ...t, first };
 }
 
 /** After the desk claimed it: present the name, when Commons is this chain (otherwise the bridge delivers it there). */
@@ -114,13 +111,13 @@ async function presentIfLocal(cfg: EstateServicesPublic, person: Address, signOw
 export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email?: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
   const { cfg, token, person, label, tld, email, signOwner, onStep } = input;
   onStep?.('Asking your Home for a ticket…');
-  const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
+  const t = await deskTicket(token, person, label, tld, input.domainEmail);
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.('Asking the estate to pay…');
   const g = await authorizedPayment(cfg, token, person, 'naming', email, { ticket: ticketWire(t.ticket), ticketSignature: t.signature });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
   onStep?.(`Claiming ${label}.${tld} — the estate pays…`);
-  const r = await personCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)], { singleSubmission: isBridged(cfg.coin) });
+  const r = await personCalls(person, signOwner, [...await t.first, buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)], { singleSubmission: isBridged(cfg.coin) });
   if (!r.ok) return r;
   return { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: await presentIfLocal(cfg, person, signOwner, label, tld, onStep) };
 }
@@ -129,10 +126,10 @@ export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; toke
 export async function buyNameWithAprim(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
   const { cfg, token, person, label, tld, signOwner, onStep } = input;
   onStep?.('Asking your Home for a ticket…');
-  const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
+  const t = await deskTicket(token, person, label, tld, input.domainEmail);
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.(`Paying ${label}.${tld} with your APrim…`);
-  const r = await personCalls(person, signOwner, buildDirectNameCalls(cfg.coin, person, t.ticket.price, encodeDeskRequest(t.ticket, t.signature, null)), { singleSubmission: isBridged(cfg.coin) });
+  const r = await personCalls(person, signOwner, [...await t.first, ...buildDirectNameCalls(cfg.coin, person, t.ticket.price, encodeDeskRequest(t.ticket, t.signature, null))], { singleSubmission: isBridged(cfg.coin) });
   if (!r.ok) return r;
   return { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: await presentIfLocal(cfg, person, signOwner, label, tld, onStep) };
 }

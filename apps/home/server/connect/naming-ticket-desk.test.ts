@@ -20,12 +20,13 @@ vi.mock('@agenticprimitives/connect', () => ({
 }));
 vi.mock('../_lib/session-custody', () => ({ sessionCustodies: async () => true }));
 // AP Commons' price is the Commons registrar's answer; here, the federation's flat 10 APrim.
+const declared = vi.hoisted(() => ({ type: 'person' as string | null }));
 const check = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
 vi.mock('../_lib/commons-claim', () => ({ claimRefusal: check }));
 vi.mock('../_lib/commons-price', () => ({ commonsPriceOf: async () => 10_000000n }));
 vi.mock('@agenticprimitives/agent-naming', async (orig) => ({
   ...(await orig<typeof import('@agenticprimitives/agent-naming')>()),
-  AgentNamingClient: class { async readDerivedType() { return { agentType: 'person', serviceRole: null, agentSubtype: null, agentKind: null }; } },
+  AgentNamingClient: class { async readDerivedType() { return { agentType: declared.type, serviceRole: null, agentSubtype: null, agentKind: null }; } },
 }));
 
 import { onRequestPost } from './naming-ticket';
@@ -37,7 +38,7 @@ const ask = (body: Record<string, unknown>, e = env()) => onRequestPost({
   env: e,
 } as never);
 
-beforeEach(() => { check.mockResolvedValue(null); vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ Status: 3 }), { headers: { 'content-type': 'application/dns-json' } })); });
+beforeEach(() => { declared.type = 'person'; check.mockResolvedValue(null); vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ Status: 3 }), { headers: { 'content-type': 'application/dns-json' } })); });
 
 describe('the Commons desk mode', () => {
   it('refuses a new desk ticket when the agent already claimed or the registrar is unavailable', async () => {
@@ -63,5 +64,23 @@ describe('the Commons desk mode', () => {
   it('does not exist without the config, and refuses an ending the desk does not sell', async () => {
     expect((await ask({ desk: true }, env({ ESTATE_SERVICES_JSON: undefined }))).status).toBe(400);
     expect((await ask({ desk: true, tld: 'org' })).status).toBe(400);
+  });
+  // Ring 0 spec 466 L25: the declaration and the payment are one all-or-nothing operation.
+  it('signs for a person who never declared a type only when the declaration goes with their own .me payment', async () => {
+    declared.type = null;
+    const refused = await ask({ desk: true });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).not.toHaveProperty('signature');
+    expect((await ask({ declares: true })).status, 'not at the desk').toBe(409);
+    expect((await ask({ desk: true, declares: true, owner: '0x9999999999999999999999999999999999999999' })).status, 'another agent').toBe(409);
+    const r = await ask({ desk: true, declares: true });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ declare: true, ticket: { owner: PERSON, payer: DESK } });
+  });
+  it('still refuses a different declared type, and never asks a declared person to declare again', async () => {
+    declared.type = 'treasury';
+    expect((await ask({ desk: true, declares: true })).status).toBe(403);
+    declared.type = 'person';
+    expect(await (await ask({ desk: true, declares: true })).json()).not.toHaveProperty('declare');
   });
 });
