@@ -3132,7 +3132,20 @@ export class InteractionsDO {
       // SA's approved-hash branch). Fail-closed: an unverifiable grant is never stored.
       const d: Delegation = { ...wire, salt: BigInt(wire.salt), caveats: wire.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
       const digest = hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
-      if (!(await this.erc1271(wire.delegator as Address, digest, wire.signature as Hex))) {
+      // Spec 466 L36. The grant's signature, its revocation and each session leaf's signature are separate questions to the
+      // chain, so they are asked together once this caller may store at all, and judged below in the order they always were.
+      const leavesWire = Array.isArray(body.sessionLeaves) ? (body.sessionLeaves as IncomingDelegation[]) : undefined;
+      const single = body.sessionLeaf as IncomingDelegation | undefined;
+      const candidates = (leavesWire && leavesWire.length ? leavesWire : single ? [single] : []).filter((l) => l?.signature);
+      const grantSigned = this.erc1271(wire.delegator as Address, digest, wire.signature as Hex);
+      const grantRevoked = this.wireRevoked(digest);
+      const leafSigned = (async () => Promise.all(candidates.map((lw) => {
+        if (lw.delegator.toLowerCase() !== wire.delegator.toLowerCase()) return false; // refused below, before its signature
+        const ld: Delegation = { ...lw, salt: BigInt(lw.salt), caveats: lw.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
+        return this.erc1271(lw.delegator as Address, hashDelegation(ld, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address), lw.signature as Hex);
+      })))();
+      for (const asked of [grantSigned, grantRevoked, leafSigned]) asked.catch(() => undefined); // each is judged below
+      if (!(await grantSigned)) {
         return json({ error: 'grant signature failed verification against the delegator' }, 403);
       }
       // A stored grant replaces the principal's whole interactions plane, and this op takes no session (the enable
@@ -3140,7 +3153,7 @@ export class InteractionsDO {
       // or one that does not carry the current scope set (an older or a narrower wire — a per-app read grant shares this
       // delegate), is refused rather than stored stale (audit P3-6).
       if (!this.grantIsCurrent(wire) || !this.grantCoversStrict(wire, INTERACTIONS_STORE_REQUIREMENT)) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
-      if (await this.wireRevoked(digest)) return json({ error: 'this grant is revoked on chain — not stored' }, 403);
+      if (await grantRevoked) return json({ error: 'this grant is revoked on chain — not stored' }, 403);
       // NEW-H6: the delegate is the configured interactions service SA. `vaultFor` runs every op as requester =
       // grant.delegate, so a grant to any OTHER delegate would route the principal's vault surface through it. Unset
       // configuration refuses (audit P3-6): no pin is not "any delegate".
@@ -3158,18 +3171,14 @@ export class InteractionsDO {
       // Route A (spec 423 §2.1) — accept a LADDER (`sessionLeaves`) or a single legacy leaf (`sessionLeaf`). Each
       // rung is verified ERC-1271 against the principal (== grant delegator) before storing, so the DO never signs
       // under a junk leaf; demo-mcp re-checks the binding at enforceBinding. Absent ⇒ server-mint bridge.
-      const leavesWire = Array.isArray(body.sessionLeaves) ? (body.sessionLeaves as IncomingDelegation[]) : undefined;
-      const single = body.sessionLeaf as IncomingDelegation | undefined;
-      const candidates = (leavesWire && leavesWire.length ? leavesWire : single ? [single] : []).filter((l) => l?.signature);
       if (candidates.length) {
         const verified: IncomingDelegation[] = [];
-        for (const lw of candidates) {
+        const signed = await leafSigned;
+        for (const [i, lw] of candidates.entries()) {
           if (lw.delegator.toLowerCase() !== wire.delegator.toLowerCase()) {
             return json({ error: 'session leaf delegator must equal the grant delegator (the principal) — NEW-C1' }, 400);
           }
-          const ld: Delegation = { ...lw, salt: BigInt(lw.salt), caveats: lw.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
-          const ldigest = hashDelegation(ld, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
-          if (!(await this.erc1271(lw.delegator as Address, ldigest, lw.signature as Hex))) {
+          if (!signed[i]) {
             return json({ error: 'session leaf signature failed verification against the principal (NEW-C1)' }, 403);
           }
           verified.push(lw);
