@@ -7,7 +7,7 @@ import { createPublicationJournal, statusCommitmentCall } from '../src/issuer-pu
 import { createIssuerStatusReceiptStore } from '../src/issuer-status-receipt.js';
 import { createScheduledPublication } from '../src/issuer-scheduled-publication.js';
 import { retainedObservation } from '../src/estate-membership-ports.js';
-import { OPEN_JOIN_DELIVERY_TRIES, OPEN_JOIN_TRIES, OPEN_JOIN_WAIT_MS, createMembershipIssuance, membershipIssuanceEndpoint, type MembershipConnection } from '../src/estate-membership-issuance.js';
+import { OPEN_JOIN_DELIVERY_TRIES, OPEN_JOIN_TRIES, OPEN_JOIN_WAIT_MS, OPEN_SIGNED_DELIVERY_TRIES, createMembershipIssuance, membershipIssuanceEndpoint, type MembershipConnection } from '../src/estate-membership-issuance.js';
 import { sqliteAvailable, sqliteVault } from './support/sqlite-vault.js';
 
 const hash = (n: string) => ('0x' + n.repeat(64)) as Hex32;
@@ -139,10 +139,11 @@ async function setup(owner: `0x${string}` = OWNER) {
     action: 'revoke', at: at(), expectedRevision: 0, operationId: digest({ revoke: credentialDigest }) as Hex32,
     mandateDigest: hash('6'), evidenceDigest: hash('7'), reasonRef: hash('8') });
   /** A second request for the same row that gets in just before this service moves the row's pointer. */
-  const raced = (between: () => Promise<void>, wait: (ms: number) => Promise<void>) => {
+  const raced = (between: () => Promise<void>, wait: (ms: number) => Promise<void>, writes: string[] = []) => {
     let fired = false;
     return createMembershipIssuance({ acts, pins, now: () => time, types, wait, vault: { readStored: vault.readStored,
       async writeGuarded(o, resource, data, cond) {
+        writes.push(resource);
         if (!fired && resource.includes(':delivery:member:')) { fired = true; await between(); }
         return vault.writeGuarded(o, resource, data, cond);
       } } as never });
@@ -183,6 +184,43 @@ describe.runIf(sqliteAvailable)('estate membership issuance in the issuer vault'
     expect(waits.reduce((a, b) => a + b)).toBe(30_000);   // looking more often is not waiting longer
     expect(joined).toEqual(winner);                                 // the same connection and slots: the same document
     expect(joined).toMatchObject({ state: 'open', connection: { operation: hash('b') } });
+  });
+
+  it('a request that finds the credential signed moments ago waits for the request that is delivering it, a bounded time, and then delivers it itself', async () => {
+    // A member credential signed and kept, whose delivery had not finished: `confirmed` is absent.
+    const { service, raced, propose, sign, badge, vault } = await setup();
+    const first = await service.open(propose());
+    if (first.state !== 'open') throw Error();
+    expect((await service.record({ operation: hash('a'), credential: await sign(badge(first.connection, first.slots)) })).state).toBe('pending');
+
+    // The other request finishes while this one waits: this one answers from that record and writes nothing.
+    const writes: string[] = [];
+    const waits: number[] = [];
+    const finish = async () => {
+      const row = await vault.readStored(owner, 'vault:credential.publication:delivery:' + hash('a'));
+      await vault.writeGuarded(owner, 'vault:credential.publication:delivery:' + hash('a'), { ...(row!.data as object), confirmed: { receiptDigest: hash('9'), sequence: 1, at: 1 } }, { expectRev: row!.rev });
+    };
+    const waiter = raced(async () => {}, async (ms) => { waits.push(ms); }, writes);
+    const alone = await waiter.open(propose(member, hash('c')));
+    // Nobody finished it: after the bounded wait this request delivers it itself (here nothing is confirmed: pending).
+    expect(waits).toEqual(Array(OPEN_SIGNED_DELIVERY_TRIES).fill(OPEN_JOIN_WAIT_MS));
+    expect(alone).toEqual({ state: 'pending', operation: hash('a') });
+
+    waits.length = writes.length = 0;
+    const second = raced(async () => {}, async (ms) => { waits.push(ms); if (waits.length === 1) await finish(); }, writes);
+    expect(await second.open(propose(member, hash('d')))).toMatchObject({ state: 'delivered', operation: hash('a') });
+    expect(waits).toEqual([OPEN_JOIN_WAIT_MS]);
+    expect(writes).toEqual([]);
+
+    // Older than that, nobody is delivering it: no wait at all.
+    const old = await setup();
+    const o = await old.service.open(old.propose());
+    if (o.state !== 'open') throw Error();
+    await old.service.record({ operation: hash('a'), credential: await old.sign(old.badge(o.connection, o.slots)) });
+    old.pass(61_000);
+    const late: number[] = [];
+    await old.raced(async () => {}, async (ms) => { late.push(ms); }).open(old.propose(member, hash('c')));
+    expect(late).toEqual([]);
   });
 
   it('a request that finds an issuance opened moments ago and not signed waits for its signature; an old one it signs itself (spec 466 L7)', async () => {
