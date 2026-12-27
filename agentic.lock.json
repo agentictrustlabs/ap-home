@@ -6,7 +6,7 @@
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "@agenticprimitives/service-host": "0.0.0-alpha.31",
-    "@agenticprimitives/admission": "0.0.0-alpha.24",
+    "@agenticprimitives/admission": "0.0.0-alpha.25",
     "@agenticprimitives/agent-account": "1.0.0-alpha.56",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
     "@agenticprimitives/agent-profile": "1.0.0-alpha.56",

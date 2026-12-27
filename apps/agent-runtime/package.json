@@ -14,6 +14,7 @@
   "dependencies": {
     "@ap-federation/credential-request": "file:../../vendor/ap-federation-credential-request-0.1.0.tgz",
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
+    "@agenticprimitives/admission": "0.0.0-alpha.25",
     "@agenticprimitives/agent-account": "1.0.0-alpha.56",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
     "@agenticprimitives/agent-profile": "1.0.0-alpha.56",
