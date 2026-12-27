@@ -197,4 +197,24 @@ describe('the issuer’s clock', () => {
     await clock.alarm();
     expect(await clock.read()).toMatchObject({ ticks: 8, outcomes: { observed: 1 } });
   });
+
+  it('an urgent change is followed by a whole tick now, and one asked for during a run by a run after it', async () => {
+    const runs: string[] = [];
+    let during: (() => Promise<void>) | null = null;
+    const { w, clock } = world(async () => { runs.push('tick'); const d = during; during = null; await d?.(); return { state: 'published', sequence: 2 }; }, undefined,
+      { confirm: async () => { runs.push('confirm'); return { state: 'observed', sequence: 2 }; } });
+    await clock.alarm();                                   // unconfirmed: its confirmation is armed
+    await clock.soon();
+    expect(w.alarm).toBe(w.time);
+    during = () => clock.soon();
+    await clock.alarm();
+    expect(runs).toEqual(['tick', 'tick']);                // the change's own tick, not the earlier tick's confirmation
+    expect(w.alarm).toBe(w.time);                          // asked again while it ran
+    await clock.alarm();
+    expect(runs).toEqual(['tick', 'tick', 'tick']);
+    expect(w.alarm).toBeGreaterThan(w.time);               // and then the clock's own times again
+    w.time = w.alarm!;
+    await clock.alarm();
+    expect(runs.at(-1)).toBe('confirm');
+  });
 });

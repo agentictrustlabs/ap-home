@@ -272,6 +272,7 @@ const PUBLISHED = 'published-status-set';
 const PUBLISHED_STATUS = 'published-status';
 interface ClockRpc {
   ensure(): Promise<number>;
+  soon(): Promise<void>;
   read(): Promise<ClockStatus>;
   verdict(receiptDigest: Hex32): Promise<Verdict | null>;
   proof(head: string, credentialDigest: Hex32, slots: readonly string[]): Promise<ProvenPart | null>;
@@ -295,6 +296,14 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     const ns = env.ISSUER_CLOCK;
     return ns ? ns.get(ns.idFromName(pins.issuer)) as unknown as ClockRpc : null;
   };
+
+  /** A status change. After an urgent one the clock runs now: it alone publishes lists, and the credential stays valid
+   *  to every reader until they are published. If it cannot be woken, its next fixed time does the same. */
+  async function changed(issuer: EstateIssuer, clock: ClockRpc | null, command: CredentialStatusCommand, mode: { urgent?: boolean }) {
+    const reply = await issuer.change(command, mode);
+    if (mode?.urgent === true && clock) await clock.soon().catch(() => console.warn(JSON.stringify({ kind: 'issuer_clock_not_woken' })));
+    return reply;
+  }
 
   class IssuerPublicationClock extends DurableObject<E> {
     #clock() {
@@ -359,6 +368,8 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     }
     /** Arm the alarm if it is not armed. Returns the time of the next tick. */
     async ensure(): Promise<number> { return this.#clock().ensure(); }
+    /** Run a tick now, after an urgent change. */
+    async soon(): Promise<void> { return this.#clock().soon(); }
     async read(): Promise<ClockStatus> { return this.#clock().read(); }
     /** The public status set the clock last published: bytes any stranger may read. */
     async published(): Promise<PublishedStatusSet | null> { return (await this.ctx.storage.get<PublishedStatusSet>(PUBLISHED)) ?? null; }
@@ -424,7 +435,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
         if (act === 'status') return json({ issuer: await issuer.read(), clock: clock ? await clock.read() : null, lists: clock ? await clock.lists() : null });
         if (act === 'enrol') return json(await issuer.enrol());
         if (Object.keys(body).sort().join() !== 'command' && Object.keys(body).sort().join() !== 'command,urgent') return refused();
-        return json(await issuer.change(body.command!, { urgent: body.urgent === true }));
+        return json(await changed(issuer, clock, body.command!, { urgent: body.urgent === true }));
       } catch {
         return refused();
       }
@@ -484,7 +495,8 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     }
     async enrol(token: string) { return (await this.#caller(token, (p) => p.operatorSha256)).issuer.enrol(); }
     async change(command: CredentialStatusCommand, mode: { urgent?: boolean }, token: string) {
-      return (await this.#caller(token, (p) => p.operatorSha256)).issuer.change(command, mode);
+      const { issuer, clock } = await this.#caller(token, (p) => p.operatorSha256);
+      return changed(issuer, clock, command, mode);
     }
   }
 
