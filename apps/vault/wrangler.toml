@@ -557,6 +557,7 @@ region = "aws:us-east-1"
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.ap1-estate.vars]
+AUTHORITY_READS_NEAR = "wnam"
 MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:ap1-estate"
 MAILBOX_RECEIPT_ORIGIN = "https://ap1.agenticprimitives.net"
 MAILBOX_RECEIPT_ESTATE = "ap1-estate"
@@ -620,6 +621,15 @@ class_name = "IssuerPublicationClock"
 [[env.ap1-estate.migrations]]
 tag = "v2"
 new_sqlite_classes = ["IssuerPublicationClock"]
+
+# The authority checks, in an object beside the chain (spec 466 L29). AUTHORITY_READS_NEAR says where the chain is.
+[[env.ap1-estate.durable_objects.bindings]]
+name = "AUTHORITY_READS"
+class_name = "AuthorityReads"
+
+[[env.ap1-estate.migrations]]
+tag = "v3"
+new_sqlite_classes = ["AuthorityReads"]
 
 [[env.ap1-estate.services]]
 binding = "TOWN_FINALITY"
