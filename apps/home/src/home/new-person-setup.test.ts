@@ -10,7 +10,7 @@ vi.mock('../lib/inbox-delivery', () => ({ INTERACTIONS_SERVICE_SA: '0x' + 'b2'.r
 vi.mock('./default-archetype', () => ({ currentDefaultArchetype: async () => null, assignDefaultArchetype: () => { playbook.calls++; return playbook.assign(); } }));
 vi.mock('../connect-client', async (original) => ({ ...await original<object>(), isAgentDeployed: async () => true }));
 
-const { secureHomeNoName, personPlanesInPlace } = await import('./onboarding');
+const { secureHomeNoName, personPlanesInPlace, personPlanesComing } = await import('./onboarding');
 const { ensurePlaybook } = await import('./ensure-playbook');
 const { finishEstateCredentials, forgetEstateCredentials, beginEstateCredentials, requestEstateCredentials } = await import('./estate-credentials-client');
 
@@ -19,12 +19,13 @@ const ready = { status: 200, body: { enabled: true, emailOffered: true, results:
 type Answer = { status?: number; body: unknown };
 /** What happened, in order: `>path` when a request was made, `<path` when it was answered. */
 let log: string[];
+let sent: ((name: string, body: unknown) => void) | undefined;
 let answers: Record<string, () => Answer | Promise<Answer>>;
 const held = () => { let open!: () => void; const gate = new Promise<void>((r) => { open = r; }); return { gate, open }; };
 const estate = () => log.filter((l) => l.startsWith('>estate'));
 
 beforeEach(() => {
-  log = []; playbook.calls = 0; playbook.assign = async () => ({ ok: true });
+  log = []; sent = undefined; playbook.calls = 0; playbook.assign = async () => ({ ok: true });
   forgetEstateCredentials();
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
   answers = {
@@ -44,6 +45,7 @@ beforeEach(() => {
     const last = url.split('?')[0]!.split('/').at(-1)!;
     const name = last === 'estate-credentials' ? 'estate:' + ((JSON.parse(String(init?.body)) as { begin?: true }).begin ? 'begin' : 'connect') : last;
     log.push('>' + name);
+    if (init?.body) sent?.(name, JSON.parse(String(init.body)));
     const a = await (answers[name] ?? (() => { throw Error('unexpected request ' + url); }))();
     log.push('<' + name);
     return new Response(JSON.stringify(a.body), { status: a.status ?? 200 });
@@ -125,6 +127,31 @@ describe('a new person’s setup (spec 466 L7)', () => {
     expect(estate()).toEqual(['>estate:begin']);
     expect(personPlanesInPlace('new-g')).toBe(false);
     expect(await finishEstateCredentials('new-g')).toMatchObject({ kind: 'ready' });
+  });
+  it('opens the Home when the agent exists: key, grant, credentials and playbook land after it, each once and in order', async () => {
+    const provision = held();
+    answers.provision = async () => { await provision.gate; return { body: { ok: true, kmsKeyRef: 'kek' } }; };
+    expect((await secureHomeNoName({ token: 'new-h' }, { claimPendingNameVia: 'email', playbookLater: true, planesLater: true })).ok).toBe(true);
+    const coming = personPlanesComing('new-h');
+    expect(coming).not.toBeNull();                         // the session waits for this one, and makes none of its own
+    expect(personPlanesComing('another-session')).toBeNull();
+    expect(personPlanesInPlace('new-h')).toBe(false);
+    await settled();
+    expect(log).not.toContain('>bind');
+    expect(estate()).toEqual(['>estate:begin']);           // nothing that is kept in the vault is asked before it is ready
+    expect(playbook.calls).toBe(0);
+    provision.open();
+    expect(await coming).toBe(true);
+    await settled();
+    expect(log.filter((l) => l === '>bind' || l === '>grant' || l === '>provision')).toHaveLength(3);
+    expect(estate()).toEqual(['>estate:begin', '>estate:connect']);
+    expect(playbook.calls).toBe(1);
+  });
+  it('says so when the setup behind an open Home failed, so that the session repairs it', async () => {
+    answers.grant = () => ({ status: 503, body: { error: 'grant' } });
+    expect((await secureHomeNoName({ token: 'new-i' }, { claimPendingNameVia: 'email', playbookLater: true, planesLater: true })).ok).toBe(true);
+    expect(await personPlanesComing('new-i')).toBe(false);
+    expect(estate()).toEqual(['>estate:begin']);
   });
   it('leaves a returning person’s sign-in as it was: nothing is asked of the estate before the session', async () => {
     answers.bootstrap = () => ({ body: { ok: true, agent: AGENT, alreadyDeployed: true } });

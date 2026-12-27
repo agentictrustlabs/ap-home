@@ -23,7 +23,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../../context/session';
 import { WorkingBar } from '../onboarding/WorkingBar';
-import { secureHomeNoName, signHashFor } from '../../home/onboarding';
+import { personPlanesComing, secureHomeNoName, signHashFor } from '../../home/onboarding';
 import { addPasskeyCredential, claimName, fetchProfile } from '../../connect-client';
 import { chainReady } from '../../lib/chain-ready';
 import { CENTRAL_AUTH_DOMAIN, nameLabel } from '../../lib/domain';
@@ -114,7 +114,8 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
     // Metadata-tiers doctrine: the VERIFIED email is tier-1 PII — seed the private vault profile
     // (fill-only-empty, best-effort; the member edits/removes it on /profile anytime).
     const addr = p?.agent?.split(':').pop();
-    if (addr) void seedImpactProfileFields(addr as `0x${string}`, { email: address });
+    // It is a vault write: a new person's waits for the vault that is still being set up beside this session.
+    if (addr) void (personPlanesComing(token) ?? Promise.resolve(true)).then(() => seedImpactProfileFields(addr as `0x${string}`, { email: address }));
   };
 
   /** Shared tail of every ANONYMOUS issued path: on the member's own subdomain, pause on the
@@ -186,7 +187,7 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
           // derives + holds the per-subject key — no device gesture), then open the session so the portal
           // loads a deployed, resolvable home.
           setNote('Securing your home…');
-          const res = await secureHomeNoName({ token: d.token }, { claimPendingNameVia: 'email', playbookLater: true });
+          const res = await secureHomeNoName({ token: d.token }, { claimPendingNameVia: 'email', playbookLater: true, planesLater: true });
           if (!res.ok) throw new Error(res.error);
           await routeAfterIssued(d.token, { name: res.home.name || null, addr: res.home.address });
           return;

@@ -328,10 +328,7 @@ async function activatePersonPlanes(owner: Address, via: Via, auth?: Auth): Prom
     // neither send nor RECEIVE DMs (a delivered invite silently 409s at the recipient's DO). Wait,
     // bounded, for the SA to actually be deployed before provisioning. KMS/server-deployed homes pass
     // this immediately; wallet/passkey homes whose deploy op is still mining wait it out.
-    for (let i = 0; i < 20; i++) {
-      if (await isAgentDeployed(owner).catch(() => false)) break;
-      await new Promise((r) => setTimeout(r, fastPollMs(2000)));
-    }
+    await agentVisible(owner);
     const vault = activateVaultIfNeeded(owner, via, auth); // also fires inbox-delivery
     if (!isKmsVia(via)) await vault;
     const [bound, ix] = await Promise.all([vault, activateInteractionsIfNeeded(owner, via, auth)]);
@@ -348,6 +345,14 @@ async function activatePersonPlanes(owner: Address, via: Via, auth?: Auth): Prom
   }
 }
 
+/** Bounded: until the chain this Home reads shows the agent that was just made. */
+async function agentVisible(owner: Address): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    if (await isAgentDeployed(owner).catch(() => false)) return;
+    await new Promise((r) => setTimeout(r, fastPollMs(2000)));
+  }
+}
+
 /** A session whose new agent's vault key and interactions grant were put in place here, and when. The session that opens
  *  next need not read both back before it uses them. Only for the moments after: a grant's session leaf ages. */
 let planesInPlace: { token: string; at: number } | null = null;
@@ -355,11 +360,20 @@ export const personPlanesInPlace = (token: string): boolean => planesInPlace?.to
 
 /** A new KMS person's planes, and the moment both are in place the request that keeps her estate credentials (spec 466
  *  L7). It waits for nothing else: not her playbook, not her name, not the session opening. */
-async function setUpNewPerson(owner: Address, via: Via, auth: Auth): Promise<void> {
-  if (!await activatePersonPlanes(owner, via, auth)) return; // the session's own checks repair the plane, then ask
-  planesInPlace = { token: auth.token, at: Date.now() };
-  void finishEstateCredentials(auth.token);
+function setUpNewPerson(owner: Address, via: Via, auth: Auth): Promise<boolean> {
+  const done = activatePersonPlanes(owner, via, auth).then((ok) => {
+    if (!ok) return false; // the session's own checks repair the plane, then ask
+    planesInPlace = { token: auth.token, at: Date.now() };
+    void finishEstateCredentials(auth.token);
+    return true;
+  });
+  planesComing = { token: auth.token, done };
+  return done;
 }
+/** The setup of this session's new agent, when onboarding started it on this page: true once both planes are in place,
+ *  false when one could not be put there (the session's own checks then repair it). Null for everybody else. */
+let planesComing: { token: string; done: Promise<boolean> } | null = null;
+export const personPlanesComing = (token: string): Promise<boolean> | null => planesComing?.token === token ? planesComing.done : null;
 
 /**
  * spec 280 carve-out — publish a SOCIAL home's connection KIND (google/youversion) onto its PUBLIC name
@@ -500,7 +514,9 @@ export async function secureHome(
  * FREE. The member is name-free after onboarding and claims a public handle LATER, by choice, via
  * the portal's ClaimPublicNameCard (`claimName`). Returns a home with an empty `name`.
  */
-export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean } = {}): Promise<Result<{ home: Home }>> {
+export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
+  /** The caller stays on this page and opens the session next: a new agent's vault key and grant may land after that. The
+   *  session waits for them (`personPlanesComing`) before anything reads or writes her vault. */ planesLater?: boolean } = {}): Promise<Result<{ home: Home }>> {
   if (!auth?.token) return { ok: false, error: 'no custody session' };
   // THE AGENT EXISTS: the estate's part of its credentials begins here, beside everything below (spec 466 L7). Only for
   // an agent made just now; a returning person's one request is the session's, as before.
@@ -532,8 +548,11 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
       console.warn('[secure-home] chosen name not claimed (claim it from the Naming page):', e);
     }
   }
-  await (planes ?? activatePersonPlanes(out.agent, via, auth));
-  const born = bornWithPlaybook(out.agent, auth);
+  const later = planes && opts.planesLater && opts.playbookLater;
+  // The session that opens next reads whether the agent is deployed: it is opened once the chain shows it.
+  await (later ? agentVisible(out.agent) : planes ?? activatePersonPlanes(out.agent, via, auth));
+  // The playbook is a record in her vault: written once her vault can keep it, whoever waits for it.
+  const born = later ? planes.then(() => bornWithPlaybook(out.agent, auth)) : bornWithPlaybook(out.agent, auth);
   if (created && opts.playbookLater) playbookBeingBorn(out.agent, born);
   else await born;
   return { ok: true, home: { address: out.agent, name: claimed } };
