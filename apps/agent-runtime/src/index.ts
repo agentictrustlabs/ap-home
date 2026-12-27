@@ -373,11 +373,12 @@ import { estateCredentialActions, estateRecordReads, membershipExpectation, memb
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
-import { createMembershipIssuer, membershipHarness } from './estate-membership-issuer.js';
+import { createMembershipIssuer, membershipHarness, type MembershipHarness } from './estate-membership-issuer.js';
 import { issuerKeyReadingPorts, requestIssuerKeyReadings, type IssuerKeyReadingEnv } from './issuer-key-reading.js';
 import { signApprovedEstateBadge } from './estate-badge-issue.js';
 export { ExperimentDO } from './experiment-do.js';
 import { chainSendsObject, withChainSends } from './chain-sends.js';
+import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
 export interface Env extends NetworkEnv, FederatedHomeEnv {
@@ -1582,7 +1583,11 @@ app.post('/session/federated-credentials', async (c) => {
 //   { action: 'connect', types: [...], receipt: '<jws>' }   `receipt` is the mailbox challenge receipt the `email`
 //                                                           type is issued from. Without one, email is not asked for.
 //   { ..., begin: true }                                    A new agent's first request: held open while the estate's part runs.
-app.post('/session/estate-membership', async (c) => {
+/** The issuer harness, each step's name and milliseconds on the request's timing line. */
+const timedHarness = (h: MembershipHarness): MembershipHarness => ({
+  open: (p) => timeCall('issuer/open', () => h.open(p)), record: (i) => timeCall('issuer/record', () => h.record(i)),
+  advance: (operation) => timeCall('issuer/advance', () => h.advance(operation)) });
+app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/session/estate-membership', async () => {
   c.header('cache-control', 'private, no-store');
   const env = c.env;
   const origin = c.req.header('origin');
@@ -1624,9 +1629,10 @@ app.post('/session/estate-membership', async (c) => {
       ? createMembershipIssuer({
           settings: { estate: settings.estate, estateName: menv.ESTATE_NAME?.trim() || settings.estate, homeOrigin: settings.expected.homeOrigin,
             chainId: settings.expected.chainId, issuer: publish.issuer.agent, keyId: jose.document.facet.keyId, akcsKeyId: jose.akcsKeyId },
-          now: Date.now, harness: membershipHarness(menv.ESTATE_MEMBERSHIP_ISSUER, callerToken),
-          facet: async () => { const f = await liveFacet(jose.document.facet.keyId); return f?.live ? f.facet as never : null; },
-          sign: (order, credential, facet) => signApprovedEstateBadge(signing, order, credential, facet),
+          now: Date.now, harness: timedHarness(membershipHarness(menv.ESTATE_MEMBERSHIP_ISSUER, callerToken)),
+          wait: (ms) => timeCall('pause', () => new Promise<void>((r) => setTimeout(r, ms))),
+          facet: async () => { const f = await timeCall('facet', () => liveFacet(jose.document.facet.keyId)); return f?.live ? f.facet as never : null; },
+          sign: (order, credential, facet) => timeCall('sign', () => signApprovedEstateBadge(signing, order, credential, facet)),
         })
       : undefined;
     // An estate that is set up to issue and cannot: say which part is missing, by name only.
@@ -1678,11 +1684,11 @@ app.post('/session/estate-membership', async (c) => {
         // Spec 466 L7: only these two answers mean "her vault is not ready for this Home yet".
         vaultNotReady: (e) => e instanceof CredentialFailure && (e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required'),
         background: (work) => { try { c.executionCtx.waitUntil(work); } catch { /* no execution context (a test) */ } },
-        read: () => credentialStep('credential_vault_unavailable', () => readHeld(row)),
-        write: (record) => credentialStep('credential_vault_unavailable', async () => {
+        read: () => timeCall('vault/read', () => credentialStep('credential_vault_unavailable', () => readHeld(row))),
+        write: (record) => timeCall('vault/write', () => credentialStep('credential_vault_unavailable', async () => {
           const wrote = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, [row.holderFlag]: true });
           if (wrote.ok !== true || wrote.recordType !== recordType) throw Error('vault_write_failed');
-        }),
+        })),
       };
     }, command);
     try { c.executionCtx.waitUntil(ceremony.then(() => undefined, () => undefined)); } catch { /* no execution context (a test): the await below is the whole wait */ }
@@ -1694,7 +1700,7 @@ app.post('/session/estate-membership', async (c) => {
     // Never relay service, vault or parser details. Read the status again to resume.
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
-});
+}));
 // A signed-in person may check the two estate services. Caller data cannot select
 // the target, question, person, audience, transport or vault record.
 app.post('/session/pairwise-status', async (c) => {
