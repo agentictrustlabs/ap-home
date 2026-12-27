@@ -27,7 +27,7 @@ export const runStoreFor = (env: RunStoreEnv) => durableObjectRunStore(env.A2A_T
  */
 export function executedOf(
   recorded: { plan: unknown; [k: string]: unknown },
-  live: { untrustedSeen?: boolean; obligations?: unknown[]; unwinding?: unknown; uncertain?: unknown },
+  live: { untrustedSeen?: boolean; obligations?: unknown[]; unwinding?: unknown; uncertain?: NonNullable<Checkpoint['executed']>['uncertain'] },
 ): NonNullable<Checkpoint['executed']> {
   return {
     plan: recorded.plan as never,
@@ -36,9 +36,8 @@ export function executedOf(
     ...(live.obligations?.length ? { obligations: live.obligations as never } : {}),
     ...(live.unwinding ? { unwinding: live.unwinding as never } : {}),
     // THE STEP THIS RUN MAY HAVE PERFORMED (`RunResult.uncertain`, orchestration `docs/step-lifecycle.md` §4), handed back
-    // unchanged: with it no resume ends the run over that step. The pinned loop returns none until the pin bump, and its
-    // checkpoint type does not name the field yet, hence the cast; drop the cast with the bump.
-    ...(live.uncertain ? ({ uncertain: live.uncertain } as object) : {}),
+    // unchanged: with it no resume ends the run over that step.
+    ...(live.uncertain ? { uncertain: live.uncertain } : {}),
   };
 }
 
