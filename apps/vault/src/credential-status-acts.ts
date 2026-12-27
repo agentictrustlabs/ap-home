@@ -22,7 +22,7 @@ import {
   type CredentialStatusOrigin, type CredentialStatusPorts, type CredentialStatusValue, type Hex32,
 } from '@agenticprimitives/verifiable-credentials';
 import { VaultRevConflictError } from './db.js';
-import { eachInOrder, issuerStatusResources, issuerStatusStore, PUBLICATION_RECORD_PREFIX, sealedRecords } from './credential-status-store.js';
+import { type KeyAhead, eachInOrder, issuerStatusResources, issuerStatusStore, PUBLICATION_RECORD_PREFIX, sealedRecords } from './credential-status-store.js';
 import { createPublicationJournal, statusCommitmentCall, type JournalOptions } from './issuer-publication-journal.js';
 import { VAULT_RECORD_PREFIX, type DemoVault, type StoredVaultRecord } from './vault.js';
 
@@ -42,7 +42,7 @@ export const MAX_INTAKE = 256;
 /** `reserve` throws this, and only this, when there is no final head to reserve under at the moment. */
 export const HEAD_NOT_FINAL = 'issuer_head_not_final';
 export interface IssuerActOptions extends JournalOptions {
-  vault: Pick<DemoVault,'readStored'|'writeGuarded'|'livePrefix'|'page'>;
+  vault: Pick<DemoVault,'readStored'|'writeGuarded'|'livePrefix'|'page'> & KeyAhead;
   /** Ordered, operator-pinned Connect keys. Each facet has an independent list. */
   facets: readonly [string,string];
   authorizeReservation(input: Allocation): Promise<boolean>;
@@ -169,6 +169,12 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
   async function reserve(operation:Hex32,policyDigest:Hex32,after?:Promise<unknown>) {
     const input=Object.freeze({issuer,operation,policyDigest});
     check(hash(operation) && hash(policyDigest));
+    // The first index each list will try is drawn now, so the data keys of the three records are ready when the claim
+    // is allowed (spec 466 L51). Drawing is not claiming: only the unique insert below claims an index.
+    const draw=()=>globalThis.crypto.getRandomValues(new Uint32Array(1))[0]!;
+    const drawn=facets.map(()=>draw());
+    vault.keyAhead?.(owner,reservationKey(operation));
+    facets.forEach((list,i)=>vault.keyAhead?.(owner,slotKey(list,drawn[i]!%MIN_STATUS_LIST_ENTRIES)));
     const [allowed,existing,current]=await Promise.all([authorizeReservation(input),readReservation(input),
       journal.readFinalizedHead(issuer)]);
     check(allowed===true);
@@ -185,8 +191,10 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     // against the head where a decision depends on it: at delivery (`covers`), at a status command (`defer`) and
     // in the scheduled act (`publish`, `finalize`).
     // The two lists are independent: their claims are made at the same time.
-    const slots:Pair=await Promise.all(facets.map(async list=>{
-      const index=await allocateStatusListIndex({maxAttempts:128,isAllocated:async i=>
+    const slots:Pair=await Promise.all(facets.map(async (list,at)=>{
+      let first:number|undefined=drawn[at];
+      const randomUint32=()=>{const r=first??draw();first=undefined;return r;};
+      const index=await allocateStatusListIndex({maxAttempts:128,randomUint32,isAllocated:async i=>
         // The unique insert is the claim. Never recycle an abandoned slot,
         // even if a competing retry won the operation or the process stopped.
         !await immutable(slotKey(list,i),input)});
@@ -219,9 +227,15 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
         : d.kind==='command' && resource===intakePrefix(sequence)+'command:'+d.command?.operationId));
     return d;
   }
-  async function intake(sequence:number):Promise<Item[]> {
+  /** `about`: only what bears on this one credential: its own origin, and every waiting command (a command's name does
+   *  not say which credential it is about). Another credential's origin says nothing about this one, and opening them
+   *  all made each delivery slower with every person who joined (spec 466 L51). */
+  async function intake(sequence:number,about?:Hex32):Promise<Item[]> {
     check(await authorizeInventory(issuer)===true);
-    const items=await eachInOrder(await sealedRecords(vault,owner,intakePrefix(sequence)),async row=>
+    const under=intakePrefix(sequence);
+    const rows=(await sealedRecords(vault,owner,under)).filter(row=>!about ||
+      !row.resource.startsWith(under+'origin:') || row.resource===under+'origin:'+about);
+    const items=await eachInOrder(rows,async row=>
       ({resource:row.resource,data:intakeOf(row.resource,sequence,await row.open())}));
     return items.sort((a,b)=>order(a.resource,b.resource));
   }
@@ -296,10 +310,12 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     const initial=createCredentialStatusHistory(request);
     if(issuance)check(digest(issuance.record)===request.issuanceDigest);
     let offered:ReturnType<typeof sealedRecords>|undefined;
+    if(issuance?.fresh)vault.keyAhead?.(owner,issuerStatusResources(request.credentialDigest).issued);
     const [allowed,slots,snapshot,current]=await Promise.all([authorizeReservation(allocation),
       readReservation(allocation,request.slots),issued(request,issuance),
       journal.readFinalizedHead(issuer,{beside:sequence=>
-        (offered=quiet(sealedRecords(vault,owner,intakePrefix(sequence)))).catch(()=>{})})]);
+        {if(issuance?.fresh)vault.keyAhead?.(owner,intakePrefix(sequence)+'origin:'+request.credentialDigest);
+        return (offered=quiet(sealedRecords(vault,owner,intakePrefix(sequence)))).catch(()=>{});}})]);
     check(allowed===true);
     check(slots && same({slots},{slots:request.slots}));
     check(snapshot.issuanceDigest===request.issuanceDigest);
@@ -463,7 +479,7 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     pair(slots);
     let live:{ sequence:number; items:Promise<Item[]> }|undefined;
     const confirmed=await journal.readLatestConfirmedHead(issuer,{before:kept?.catch(()=>{}),beside:sequence=>{
-      live={sequence,items:quiet(intake(sequence))};
+      live={sequence,items:quiet(intake(sequence,credentialDigest))};
       return live.items.catch(()=>{});
     }});
     await kept;
@@ -475,13 +491,13 @@ export function createIssuerStatusActs(options:IssuerActOptions) {
     if(!part) {
       options.count?.('inventory_replays');
       part=partOf(restore(confirmed.head,await histories()),credentialDigest,ids);
-      waiting=await intake(sequence);
+      waiting=await intake(sequence,credentialDigest);
     } else {
       options.count?.(here?'inventory_reused':'inventory_shared');
       const known=part.own;
       if(known) {
         // Its own two records, live: still there, not withdrawn, and the history the head commits to.
-        const [snapshot,items]=await Promise.all([store.load(credentialDigest),intake(sequence)]);
+        const [snapshot,items]=await Promise.all([store.load(credentialDigest),intake(sequence,credentialDigest)]);
         check(snapshot.history && digest(snapshot.history)===known.history);
         waiting=items;
       }

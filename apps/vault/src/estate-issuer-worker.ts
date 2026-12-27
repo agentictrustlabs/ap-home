@@ -23,6 +23,8 @@ import { composeEstateIssuer, estateIssuerPins, keepVerdict, tokenMatches, type 
   type EstateIssuerPorts, type ListPublicationPorts, type VerdictCache } from './estate-issuer-composition.js';
 import { issuerObserver } from './issuer-observer-port.js';
 import { MAX_KEPT_INVENTORIES, provenPart, type ProvenInventory, type ProvenPart } from './credential-status-acts.js';
+import { FreshKeys } from './dek-cache.js';
+import type { KeyAhead } from './credential-status-store.js';
 import { createPublicationClock, type ClockStatus } from './issuer-publication-clock.js';
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
@@ -32,7 +34,7 @@ import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate
 import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
 import type { DemoVault } from './vault.js';
 
-type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix' | 'page'> & Partial<Pick<DemoVault, 'remove'>>;
+type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix' | 'page'> & Partial<Pick<DemoVault, 'remove'>> & KeyAhead;
 type Verdict = NonNullable<Awaited<ReturnType<VerdictCache['get']>>>;
 
 /** What the operator binds on the vault Worker for an estate that issues. All optional: unset, the host is not installed. */
@@ -154,7 +156,11 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
 }
 
 /** The vault's own gate for one record operation of the issuer's (index.ts). Throws unless it is authorized. */
-export type OpenIssuerVault<E> = (env: E, owner: string, resource: string, op: 'read' | 'write') => Promise<Vault>;
+export interface OpenIssuerVault<E> {
+  (env: E, owner: string, resource: string, op: 'read' | 'write', keys?: FreshKeys): Promise<Vault>;
+  /** Ask the key service now for the data key of a write to come (dek-cache.ts). It authorizes nothing. */
+  keyAhead?(env: E, owner: string, resource: string, keys: FreshKeys): Promise<void>;
+}
 
 /**
  * The same vault with its operations counted and timed into `report` by fixed name (numbers only), for the operator's
@@ -179,6 +185,7 @@ function countedVault(vault: Vault, report: Record<string, number>): Vault {
     livePrefix: (a, r) => counted('vault_lists', () => vault.livePrefix(a, r)),
     page: (a, r, opts) => counted('vault_pages', () => vault.page(a, r, opts)),
     writeGuarded: (a, r, data, cond) => counted('vault_writes', () => vault.writeGuarded(a, r, data, cond)),
+    ...(vault.keyAhead ? { keyAhead: (a: string, r: string) => vault.keyAhead!(a, r) } : {}),
     ...(vault.remove ? { remove: (a: string, r: string) => counted('vault_removes', () => vault.remove!(a, r)) } : {}),
   };
 }
@@ -211,21 +218,24 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
   const observerChain = Number(pins.observerId.split(':')[1]);
   if (!env.RPC_URL?.trim() || !env.COMMONS_RPC_URL?.trim()) throw Error('issuer_host_not_configured');
   // Re-authorized at the point of use. A decrypted vault handle is never kept across operations.
+  // Kept for this one request: data keys nothing has been sealed with yet, and the unwraps in progress.
+  const keys = new FreshKeys();
   const vault: Vault = {
-    async readStored(a, r) { return (await open(env, a, r, 'read')).readStored(a, r); },
-    async livePrefix(a, r) { return (await open(env, a, r, 'read')).livePrefix(a, r); },
+    keyAhead(a, r) { open.keyAhead?.(env, a, r, keys).catch(() => undefined); },
+    async readStored(a, r) { return (await open(env, a, r, 'read', keys)).readStored(a, r); },
+    async livePrefix(a, r) { return (await open(env, a, r, 'read', keys)).livePrefix(a, r); },
     // One statement, one authorization: for EVERY record under the prefix (`<prefix>*`, which a key binding allows only
     // with a pattern that covers them all), and for the companions' prefix as well.
     async page(a, r, opts) {
-      const [vault] = await Promise.all([r, ...(opts?.companion ? [opts.companion] : [])].map((p) => open(env, a, p + '*', 'read')));
+      const [vault] = await Promise.all([r, ...(opts?.companion ? [opts.companion] : [])].map((p) => open(env, a, p + '*', 'read', keys)));
       return vault!.page(a, r, opts);
     },
-    async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write')).writeGuarded(a, r, data, cond); },
+    async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write', keys)).writeGuarded(a, r, data, cond); },
     // The one removal this harness makes: a receipt of a public observation, by its own name (spec 466 L17). Any other
     // resource is refused here, whatever the caller. Authorized as a write of that exact record.
     async remove(a, r) {
       if (!RECEIPT_RESOURCE.test(r)) throw Error('issuer_vault_removal_refused');
-      const opened = await open(env, a, r, 'write');
+      const opened = await open(env, a, r, 'write', keys);
       if (typeof opened.remove !== 'function') throw Error('issuer_vault_removal_refused');
       return opened.remove(a, r);
     },

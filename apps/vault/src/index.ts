@@ -6,7 +6,8 @@
 import { CATALOG_RECORD } from './catalog-codec.js';
 import { bindIssuerPublication, type PublicationInstallation } from './issuer-publication.js';
 import { isLocalKekRef } from './vault-key';
-import { estateIssuerWorker, type EstateIssuerEnv } from './estate-issuer-worker';
+import type { FreshKeys } from './dek-cache';
+import { ISSUER_HOST_ORIGIN, estateIssuerWorker, type EstateIssuerEnv } from './estate-issuer-worker';
 import { reservedIssuerResource } from './credential-status-store.js';
 import { commitCatalog, getStoredCatalogRecords, readVaultRecordData, writeVaultRecord } from './catalog-store.js';
 import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
@@ -408,8 +409,9 @@ async function authorizePersonVaultOp(
   op: 'read' | 'write',
   classification: string,
   begun?: BegunWrite,
+  keys?: FreshKeys,
 ): Promise<{ ok: true; pv: PersonVault } | { ok: false; error: 'vault_key_unauthorized' }> {
-  const pv = await (begun?.owner === owner.toLowerCase() && begun.resource === resource ? begun.vault : resolvePersonVault(env, owner));
+  const pv = await (begun?.owner === owner.toLowerCase() && begun.resource === resource ? begun.vault : resolvePersonVault(env, owner, { keys }));
   if (!pv) {
     console.warn(`[vault-key] unauthorized: NO BINDING owner=${owner} resource=${resource} op=${op}`);
     return { ok: false, error: 'vault_key_unauthorized' };
@@ -433,13 +435,18 @@ async function authorizePersonVaultOp(
  * binding whose KEK is derived inside this Worker (`local-kek:`) is refused: the issuer's records would then be
  * readable by whoever holds this Worker's dev secret, with no key service in between.
  */
-async function openIssuerVault(env: Env, owner: string, resource: string, op: 'read' | 'write') {
-  const gate = await authorizePersonVaultOp(env, owner, resource, op, 'internal');
+async function openIssuerVault(env: Env, owner: string, resource: string, op: 'read' | 'write', keys?: FreshKeys) {
+  const gate = await authorizePersonVaultOp(env, owner, resource, op, 'internal', undefined, keys);
   if (!gate.ok || !gate.pv.binding.kmsKeyRef || isLocalKekRef(gate.pv.binding.kmsKeyRef)) throw Error('issuer_vault_key_unauthorized');
   return gate.pv.vault;
 }
 // The estate issuer's private entrypoint and its clock (Ring 0 spec 465 §6.2.3). No public route reaches either.
-const issuerWorker = estateIssuerWorker<Env>(openIssuerVault);
+// A key made ahead of an issuer's write decides nothing: `openIssuerVault` still authorizes that write when it is made.
+const issuerWorker = estateIssuerWorker<Env>(Object.assign(openIssuerVault, {
+  keyAhead: async (env: Env, owner: string, resource: string, keys: FreshKeys) => {
+    await resolvePersonVault(env, owner, { keys, freshKeyFor: { resource, classification: classificationFor(resource) } });
+  },
+}));
 export const EstateMembershipHost = issuerWorker.EstateMembershipHost;
 export const IssuerPublicationClock = issuerWorker.IssuerPublicationClock;
 // The public status documents the clock published, for the Worker that serves them at the Home's origin.
@@ -2615,8 +2622,11 @@ export async function pruneExpiredJtis(db: D1Database, batches = 40, batch = 2_5
 export default {
   // Ring 0 spec 466 L38: a tool call says where its time went (names and milliseconds only).
   fetch(request: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
-    const issuing = issuerWorker.placed(request, env, (p) => ctx.waitUntil(p));   // the private issuer's step, beside its database (L50)
-    if (issuing) return issuing;
+    // The private issuer's step, beside its database (Ring 0 spec 466 L50), with the time of each database trip and
+    // each key-service call on its line: names and milliseconds only.
+    if (new URL(request.url).origin === ISSUER_HOST_ORIGIN)
+      return logCallTimes('issuer-step', new URL(request.url).pathname, async () =>
+        await issuerWorker.placed(request, env.DB ? { ...env, DB: timedDb(env.DB) } : env, (p) => ctx.waitUntil(p)) ?? new Response(null, { status: 404 }));
     const { pathname } = new URL(request.url);
     if (!pathname.startsWith('/tools/')) return app.fetch(request, env, ctx);
     return logCallTimes('vault-call', pathname, async () => app.fetch(request, env.DB ? { ...env, DB: timedDb(env.DB) } : env, ctx));
