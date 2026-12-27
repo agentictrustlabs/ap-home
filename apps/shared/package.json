@@ -29,6 +29,10 @@
       "types": "./src/classified-signature.ts",
       "import": "./src/classified-signature.ts"
     },
+    "./near-authority": {
+      "types": "./src/near-authority.ts",
+      "import": "./src/near-authority.ts"
+    },
     "./authority-observations": {
       "types": "./src/authority-observations.ts",
       "import": "./src/authority-observations.ts"

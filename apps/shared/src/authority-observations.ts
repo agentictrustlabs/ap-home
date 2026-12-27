@@ -13,6 +13,7 @@ import { createAuthorityObservationCache, createChainAuthorityReader, delegation
   type ActAuthorityReads, type AuthorityObservationCache, type AuthorityObservationV1, type ChainAuthorityReader,
   type ObservationStorePort, type ReadClass } from '@agenticprimitives/chain-state';
 import { createViemChainProvider, type ViemPublicClientLike } from '@agenticprimitives/chain-state-viem';
+import { nearReads, type NearAuthorityEnv } from './near-authority';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { createEpochlessLedger, epochlessAccountsAllowed, epochlessAwareCache, epochlessAwareClient, type EpochlessEnv,
   type EpochlessLedger } from './epochless-accounts';
@@ -143,6 +144,11 @@ export function observedWireChecks(acts: ActAuthorityReads, onObservation?: (o: 
   };
 }
 
+/** A deployment that binds the object beside its chain reads through it (spec 466 L29), and only through it. A caller
+ *  that injects its own client, store or clock keeps them. */
+const readsNearChain = (env: AuthorityEnv, opts: Parameters<typeof estateAuthority>[1] = {}): env is NearAuthorityEnv =>
+  !!(env as NearAuthorityEnv).AUTHORITY_READS && !opts.client && !opts.store && !opts.now;
+
 const ZERO_HASH = `0x${'0'.repeat(64)}` as Hex;
 
 /**
@@ -165,6 +171,7 @@ export function failClosedActReads(reason: string, chainId = 0, now: () => numbe
 
 /** The estate's ACT reads, or fail-closed reads naming why there are none. */
 export function actReadsOf(env: AuthorityEnv, opts: Parameters<typeof estateAuthority>[1] = {}): ActAuthorityReads {
+  if (readsNearChain(env, opts)) return nearReads(env, 'act');
   const a = estateAuthority(env, opts);
   return a ? a.cache.act : failClosedActReads('authority-not-configured', Number(env.CHAIN_ID) || 0);
 }
@@ -187,6 +194,7 @@ export function readClassReads(cache: AuthorityObservationCache, cls: ReadClass)
 
 /** The estate's reads for a READ class, or fail-closed reads naming why there are none. */
 export function privateReadsOf(env: AuthorityEnv, opts: Parameters<typeof estateAuthority>[1] = {}): ActAuthorityReads {
+  if (readsNearChain(env, opts)) return nearReads(env, 'private-read');
   const a = estateAuthority(env, opts);
   return a ? readClassReads(a.cache, 'private-read') : failClosedActReads('authority-not-configured', Number(env.CHAIN_ID) || 0);
 }

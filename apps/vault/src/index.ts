@@ -73,12 +73,14 @@ import {
 } from '@agenticprimitives/mcp-protocol';
 import { defineSurface, buildMcpToolsList, buildMcpServerCapabilities, mcpListCacheHint, type SurfaceDescriptor } from '@agenticprimitives/surface-catalog';
 import { estateAuthority, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
+import { nearAuthority, nearReads, nearScopeOf, type NearAuthorityEnv } from '@ap-home/shared/near-authority';
 import { createMemorySoftRateLimiter, type SoftRateLimiter } from '@agenticprimitives/rate-control';
 import { vaultRecordScopeAllows, hashDelegation } from '@agenticprimitives/delegation';
 import type { Delegation, AgenticInvocationProofV1, DataScopeGrant, VaultRecordScopeGrant } from '@agenticprimitives/delegation';
 
 // Spec 290 §8 — the per-SA hard-budget Durable Object must be exported from the Worker entry so CF can
 // bind it. demo-mcp hosts + enforces its own (it is the authority point — it has the verified principal).
+export { AuthorityReads } from './authority-reads';
 export { SmartAgentBudgetDO } from '@agenticprimitives/rate-control-cloudflare';
 import { demoEntitlementResolver, ledgerEntitlementResolver, buildOrgEntitlement, groupActorKey, writeOwnedGroupRoster } from './entitlements';
 import { buildReceiptsConfig } from './receipts';
@@ -625,7 +627,10 @@ export interface VaultChainReaders {
   chainAcceptanceReader: NonNullable<McpResourceVerifyConfig['chainAcceptanceReader']>;
   chainSignatureReader: NonNullable<McpResourceVerifyConfig['chainSignatureReader']>;
 }
-export function vaultChainReaders(authority: EstateAuthority): VaultChainReaders {
+export function vaultChainReaders(authority: {
+  reader: Pick<EstateAuthority['reader'], 'isDelegationRevoked' | 'isSessionDelegationAccepted'>;
+  cache: Pick<EstateAuthority['cache'], 'verifySignature'>;
+}): VaultChainReaders {
   return {
     // AIMS M16 — each answer is also noted for the request's audit posture (src/audit-posture.ts); no extra read.
     chainRevocationReader: {
@@ -651,7 +656,21 @@ export function vaultChainReaders(authority: EstateAuthority): VaultChainReaders
     },
   };
 }
+/** The same reads, asked of the object beside the chain (spec 466 L29). It refuses for another contract set, and a call
+ *  that fails throws, which every caller already treats as a refusal. */
+function nearChainReaders(env: NearAuthorityEnv): VaultChainReaders {
+  const scope = nearScopeOf(env);
+  const at = (subject: string) => nearAuthority(env, subject) as NonNullable<ReturnType<typeof nearAuthority>>;
+  return vaultChainReaders({
+    reader: {
+      isDelegationRevoked: (hash) => at(hash).revoked(scope, hash),
+      isSessionDelegationAccepted: (principal, hash) => at(principal).accepted(scope, principal, hash),
+    },
+    cache: { verifySignature: (input) => nearReads(env, 'private-read').verifySignature(input) },
+  });
+}
 function chainAuthorityReaders(env: Env): VaultChainReaders | undefined {
+  if ((env as unknown as NearAuthorityEnv).AUTHORITY_READS) return nearChainReaders(env as unknown as NearAuthorityEnv);
   const a = estateAuthority(env as unknown as AuthorityEnv);
   return a ? vaultChainReaders(a) : undefined;
 }
