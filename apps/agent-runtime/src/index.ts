@@ -10036,6 +10036,11 @@ app.post('/custody/oidc/bootstrap', async (c) => {
       auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation, // spec 235 §5b: derive the rotation the broker minted
     });
+    // Asked together (spec 466): the account this subject derives, and whether the account the verified session names has
+    // code. The second answer is used only once the first says they are the same account.
+    const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
+    const codeOfSession = pub.getBytecode({ address: gate.sessionSub.split(':').pop() as Address });
+    codeOfSession.catch(() => undefined); // judged below
     const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     // INVARIANT (spec 235 §5.4): act ONLY for the SA the session proves.
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), sa).toLowerCase()) {
@@ -10043,12 +10048,11 @@ app.post('/custody/oidc/bootstrap', async (c) => {
     }
 
     // Idempotent: if already deployed (named or nameless), the home exists.
-    const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
     // The relayer's account is needed twice below (the paymaster's signature, the submit): fetched once, beside this read.
     // Fetching it signs nothing.
     const relayer = getRelayerAccount(c.env, 'direct-deploy', buildAuditSink(c.env));
     relayer.catch(() => undefined);
-    const code = await pub.getBytecode({ address: sa });
+    const code = await codeOfSession;
     if (code && code !== '0x') {
       return c.json({ ok: true, agent: sa, agentId: caip10(Number(c.env.CHAIN_ID), sa), alreadyDeployed: true });
     }
@@ -10626,8 +10630,16 @@ app.post('/custody/oidc/bootstrap-agent', async (c) => {
       auditSink: buildAuditSink(c.env),
       rotation: gate.rotation,
     });
+    // Child SA: same custodian C_sub, a DISTINCT non-zero salt (never name-derived — ADR-0010).
+    const saltBytes = crypto.getRandomValues(new Uint8Array(8));
+    let salt = 1n;
+    for (const b of saltBytes) salt = (salt << 8n) | BigInt(b);
+    // Two addresses of one custodian, derived together (spec 466). Neither is used until the person is proved below.
+    const [person, childSA] = await Promise.all([
+      accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n }),
+      accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt }),
+    ]);
     // Person-binding (spec 235 §5.4): the session must prove the PERSON whose C_sub custodies the agent.
-    const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), person).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch', detail: 'session subject ≠ derived person SA' }, 403);
     }
@@ -10636,12 +10648,6 @@ app.post('/custody/oidc/bootstrap-agent', async (c) => {
     if (!(await mayOverseeAgent(c.env, { sa: person.toLowerCase() as Address, credential: { kind: 'eoa', address: cSub.toLowerCase() as Address } }, body.parent.toLowerCase() as Address).catch(() => false))) {
       return c.json({ ok: false, error: 'parent_not_yours', detail: 'the parent must be you, or an agent you custody or steward' }, 403);
     }
-
-    // Child SA: same custodian C_sub, a DISTINCT non-zero salt (never name-derived — ADR-0010).
-    const saltBytes = crypto.getRandomValues(new Uint8Array(8));
-    let salt = 1n;
-    for (const b of saltBytes) salt = (salt << 8n) | BigInt(b);
-    const childSA = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt });
 
     // Stewardship grant child → parent (spec 246), pre-approved (0x03 sentinel) in the deploy batch.
     const stewardship = buildOrgGrant(c.env, childSA, body.parent);
