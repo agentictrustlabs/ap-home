@@ -110,6 +110,23 @@ export function useTodayReads(token: string | undefined, addressee: string | nul
       .finally(() => done('artifacts'));
     return () => { live = false; };
   }, [token, addressee, libraryScope, heldKey]);
+  // A run just finished (in Ask, or by Continue on a card here): what was waiting may not be any more. Read again only
+  // what a run changes. The rows already shown stay until the answer is in, and an answer for an agent the person has
+  // since left is dropped.
+  useEffect(() => {
+    if (!token || !addressee) return;
+    const key = keyOf(heldKey);
+    let live = true;
+    const onDone = () => {
+      const again = <T,>(k: 'runs' | 'records', read: Promise<T>, put: (v: T) => void) => void read
+        .then((v) => { if (live) { put(v); setFailed(({ [k]: _was, ...rest }) => rest); } })
+        .catch((e) => { if (live) setFailed((f) => ({ ...f, [k]: (e instanceof Error ? e.message : String(e)) || 'unreachable' })); });
+      again('runs', fetchParkedRuns({ token }, addressee as Address), (rs) => { mergeSnapshot<TodaySnapshot>(key, { runs: rs as NonNullable<TodayReads['parked']> }); setParked(rs as TodayReads['parked']); });
+      again('records', listRunRecords({ token }, addressee as Address), (r) => { mergeSnapshot<TodaySnapshot>(key, { records: r.records }); setRecords(r.records); });
+    };
+    window.addEventListener('ap:ask-done', onDone);
+    return () => { live = false; window.removeEventListener('ap:ask-done', onDone); };
+  }, [token, addressee, libraryScope, heldKey]);
   return { parked, triggers, vocabulary, artifacts, records, failed, pending, dropRun: (runRef) => setParked((p) => {
     const next = (p ?? []).filter((r) => r.runRef !== runRef);
     mergeSnapshot<TodaySnapshot>(snapKeyRef.current, { runs: next });
