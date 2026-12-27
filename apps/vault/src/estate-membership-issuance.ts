@@ -21,7 +21,7 @@
 import { ESTATE_CREDENTIAL_TYPE_NAMES, isEstateCredentialTypeKey, type EstateCredentialTypeKey } from '@ap-home/shared/estate-credential-types';
 import { credentialDigestOf as digest, type CredentialStatusOrigin, type Hex32 } from '@agenticprimitives/verifiable-credentials';
 import { VaultRevConflictError } from './db.js';
-import { PUBLICATION_RECORD_PREFIX } from './credential-status-store.js';
+import { PUBLICATION_RECORD_PREFIX, type KeyAhead } from './credential-status-store.js';
 import { HEAD_NOT_FINAL, type createIssuerStatusActs } from './credential-status-acts.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
 
@@ -86,7 +86,7 @@ export interface IssuanceType {
 export interface MembershipIssuanceOptions {
   /** `enqueue` is the private inventory write; `covers` reads the confirmed publication. Neither changes the head. */
   acts: Pick<Acts, 'reserve' | 'enqueue' | 'covers'>;
-  vault: Pick<DemoVault, 'readStored' | 'writeGuarded'>;
+  vault: Pick<DemoVault, 'readStored' | 'writeGuarded'> & KeyAhead;
   /** Operator pins. `issuer` is the Connect agent's address; the chain is the estate's. */
   pins: { estate: string; chainId: number; issuer: string; publicKeyJwk: { kty: 'EC'; crv: 'P-256'; x: string; y: string } };
   now(): number; // ms
@@ -101,8 +101,10 @@ export interface MembershipIssuanceOptions {
 }
 
 /** How long an `open` that lost the row to another `open` waits for the winner's signed credential: tries × pause. */
-export const OPEN_JOIN_TRIES = 60;
-export const OPEN_JOIN_WAIT_MS = 500;
+export const OPEN_JOIN_TRIES = 120;
+export const OPEN_JOIN_WAIT_MS = 250;
+/** And how many of those it leaves the winner to deliver what it signed, before delivering it itself. */
+export const OPEN_JOIN_DELIVERY_TRIES = 12;
 /** An unsigned issuance observed less than this long ago is taken to be in the hands of the request that opened it. */
 export const OPEN_JOIN_YOUNG_SECONDS = 60;
 const quiet = <T>(p: Promise<T>) => { p.catch(() => {}); return p; };
@@ -196,6 +198,9 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
       return { state: 'open', connection: current.d.connection, slots: current.d.slots };
     }
     const connection: MembershipConnection = { estate: pins.estate, chainId: pins.chainId, member, operation, observedAt, expiresAt };
+    // This request writes these two records if it goes through: their data keys are asked for now (spec 466 L51).
+    vault.keyAhead?.(owner, base + operation);
+    vault.keyAhead?.(owner, pointer);
     // The reads of the reservation run beside the acceptance. Nothing is claimed until the row's rule has said yes and
     // this operation is known to be unused.
     const accepting = quiet(t.accept(structuredClone(connection), structuredClone(evidence)));
@@ -239,11 +244,13 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const row = await vault.readStored(owner, pointer);
     const operation = row && !row.deleted ? (row.data as { operation?: unknown }).operation : null;
     if (!hash(operation)) refuse('membership_delivery_changed');
-    for (let tries = 0; ; tries++) {
+    for (let tries = 0, signed = 0; ; tries++) {
       const winner = await load(operation as Hex32);
       if (!winner || winner.key !== key || !usable(winner.d)) refuse('membership_delivery_changed');
-      if (winner!.d.signed) return deliver(winner!);
-      if (tries >= OPEN_JOIN_TRIES) return { state: 'open', connection: winner!.d.connection, slots: winner!.d.slots };
+      // The winner is delivering it now. Doing the same work beside it only makes both slower, and one of the two
+      // loses the last write (spec 466 L51). If it stopped, this request delivers.
+      if (winner!.d.confirmed || (winner!.d.signed && signed++ >= OPEN_JOIN_DELIVERY_TRIES)) return deliver(winner!);
+      if (!winner!.d.signed && tries >= OPEN_JOIN_TRIES) return { state: 'open', connection: winner!.d.connection, slots: winner!.d.slots };
       await (options.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(OPEN_JOIN_WAIT_MS);
     }
   }
@@ -264,6 +271,9 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const { operation, credential } = input;
     if (!hash(operation) || typeof credential !== 'string' || credential.length > 16_384) refuse('membership_record_invalid');
     options.begin?.();
+    // Written twice when all goes well: signed, then delivered.
+    vault.keyAhead?.(owner, base + operation);
+    vault.keyAhead?.(owner, base + operation);
     const found = (await load(operation)) ?? refuse('membership_delivery_missing');
     const parts = credential.split('.');
     const expected = found.t.badge(found.d.connection, found.d.slots);

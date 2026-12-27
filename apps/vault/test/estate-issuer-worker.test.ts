@@ -117,6 +117,8 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   /** A deploy with changed settings: a new instance of the clock over the same durable state. */
   const redeploy = (change: (e: EstateIssuerEnv) => void) => { change(env); clock = new made.IssuerPublicationClock(ctxDo as never, env) as unknown as Clock; };
   const waiting: Promise<unknown>[] = [];
+  // As it is installed: the entrypoint hands each step to this Worker's own placed `fetch` handler (spec 466 L50).
+  env.ISSUER_PLACED = { fetch: async (request) => (await made.placed(request, env, (p) => { waiting.push(p); })) ?? new Response(null, { status: 404 }) };
   const host = () => new made.EstateMembershipHost({ waitUntil: (p: Promise<unknown>) => { waiting.push(p); } } as never, env) as unknown as {
     fetch(request: Request): Promise<Response>;
     open(p: unknown, token: string): Promise<{ state: string }>; advance(operation: string, token: string): Promise<{ state: string }>;
@@ -437,8 +439,8 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     w.town.s.custodians.clear();
     expect(await w.issue()).toMatchObject({ status: 403 });
     w.town.s.custodians.add(eoa);
-    w.town.s.down = true;                             // no verified head: unreadable is "no"
-    expect(await w.issue()).toMatchObject({ status: 403 });
+    w.town.s.down = true;                             // no verified head: unreadable is never "yes", and is asked again
+    expect(await w.issue()).toMatchObject({ state: 'not_yet', reason: 'custody_not_final' });
     const calls = w.town.s.calls.filter((c) => c.method === 'eth_call');
     expect(calls.length).toBeGreaterThan(0);
     for (const c of calls) expect(c.params[1]).toMatchObject({ requireCanonical: true });
@@ -459,8 +461,8 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       const opened = await w.post('/v1/estate-membership/open',
         { member, custody: { kind: 'eoa', address: eoa }, operation: hex('a', 64), observedAt: at, expiresAt: at + 300 }, tokens.caller);
       expect(await opened.json()).toMatchObject({ state: 'open' });
-      // One reading is the commitment at the final block and at the tip: two calls. One request, one reading.
-      expect(commitments() - reads0).toBe(2);
+      // The final block and the tip are one block here, so the commitment is asked for once. One request, one reading.
+      expect(commitments() - reads0).toBe(1);
       expect(w.out.accreditation - asks0).toBe(1);
       // A reservation reads no credential's history: the unique slot record is the claim (spec 466 L15).
       expect(w.out.opens.filter((o) => o === 'read vault:credential.status:*').length).toBe(replays0);
@@ -469,7 +471,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       const again = await w.post('/v1/estate-membership/open',
         { member: hex('4'), custody: { kind: 'eoa', address: eoa }, operation: hex('b', 64), observedAt: at, expiresAt: at + 300 }, tokens.caller);
       expect(again.status).toBe(200);
-      expect(commitments() - reads1).toBe(2);
+      expect(commitments() - reads1).toBe(1);
       expect(w.out.accreditation - asks1).toBe(1);
       // The operator's line: the step, the status, numbers by fixed name, and nothing about the person.
       const line = lines.find((l) => l.kind === 'issuer_request')!;
@@ -603,10 +605,13 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     w.town.advance(observed);
     expect((await w.post('/v1/estate-membership/open',
       { member, custody: { kind: 'eoa', address: eoa }, operation: hex('a', 64), observedAt: observed, expiresAt: observed + 300 }, tokens.caller)).status).toBe(403);
-    // No verified head at all: the settled read cannot be made, and an unreadable chain is never "not yet".
+    // No verified head at all: nothing was learned about the person. Never accepted, never refused for it, and nothing
+    // is kept or reserved: the same question is asked again (spec 466 L47).
     w.town.s.undeployed.add(member);
     w.town.s.down = true;
-    expect((await ask(hex('a', 64) as Hex32)).status).toBe(403);
+    const unread = writes();
+    expect(await (await ask(hex('a', 64) as Hex32)).json()).toEqual({ state: 'not_yet', reason: 'custody_not_final' });
+    expect(writes()).toBe(unread);
     w.town.s.down = false;
     // The block is final: the same proposal, made again, is opened.
     w.town.s.undeployed.clear();

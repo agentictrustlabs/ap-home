@@ -5,64 +5,57 @@
 // Nothing is decided here. The request is the one that came, every check of the route is the route's own and runs where
 // the route runs, with the same bindings. The object keeps nothing. Where the estate has not placed it, the route runs
 // in the Worker as before; where it has, its failure is the route's failure, never a reason to run the route again.
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { DurableObject } from 'cloudflare:workers';
+import { logCallTimes } from '@ap-home/shared/call-times';
 import { nearObjects, whereAmI } from '@ap-home/shared/near-objects';
 
 export const CHAIN_SENDS: ReadonlySet<string> = new Set([
   '/account/build-call-userop', '/account/submit-call-userop', '/custody/oidc/bootstrap', '/custody/oidc/bootstrap-agent',
 ]);
 
+/** "Someone is about to need you" (Ring 0 spec 466 L45). An object that has been idle starts by fetching this Home's public
+ *  keys and opening its first connection: 1.5 to 2 seconds, met by whoever is first. A page says this while the person reads
+ *  the code from their mail. It carries nothing, answers nothing and grants nothing. */
+export const CHAIN_READY = '/custody/ready';
+
 export interface ChainSendsEnv { CHAIN_SENDS?: DurableObjectNamespace; CHAIN_SENDS_NEAR?: string }
 type Handler<E> = (request: Request, env: E, ctx: ExecutionContext) => Response | Promise<Response>;
 
 const isSend = (request: Request) => request.method === 'POST' && CHAIN_SENDS.has(new URL(request.url).pathname);
 
+const isReady = (request: Request) => request.method === 'POST' && new URL(request.url).pathname === CHAIN_READY;
+
 /** The Worker's entry: a chain-writing route goes to the object beside the chain, everything else runs here. */
 export function withChainSends<E extends object>(handler: Handler<E>): Handler<E> {
   return (request, env, ctx) => {
     const { CHAIN_SENDS: objects, CHAIN_SENDS_NEAR: region } = env as ChainSendsEnv;
-    if (!objects || !region || !isSend(request)) return handler(request, env, ctx);
+    if (isReady(request) && (!objects || !region)) return new Response(null, { status: 204 });
+    if (!objects || !region || !(isSend(request) || isReady(request))) return handler(request, env, ctx);
     const { hint, numbers } = nearObjects(region, 'CHAIN_SENDS_NEAR');
+    if (isReady(request)) {
+      const each = numbers.map((k) => objects.get(objects.idFromName(`chain-sends-${k}@${hint}`), { locationHint: hint as DurableObjectLocationHint })
+        .fetch(new Request(request.url, { method: 'POST' })));
+      ctx.waitUntil(Promise.allSettled(each));
+      return new Response(null, { status: 204 });
+    }
     const n = numbers[crypto.getRandomValues(new Uint32Array(1))[0]! % numbers.length]!;
     const id = objects.idFromName(`chain-sends-${n}@${hint}`);
     return objects.get(id, { locationHint: hint as DurableObjectLocationHint }).fetch(request);
   };
 }
 
-// L11: a send says where its time went, as the names of what it asked and how long each took. A chain question is named
-// by its method, anything else by its host. No address, parameter, path, token or body.
-type Call = [name: string, startedAt: number, ms: number];
-const sending = new AsyncLocalStorage<{ from: number; calls: Call[] }>();
-let watched: typeof fetch | null = null;
-const callName = (input: RequestInfo | URL, init?: RequestInit) => {
-  const asked = typeof init?.body === 'string' ? [...init.body.slice(0, 4096).matchAll(/"method":"([a-z]+_[A-Za-z0-9]+)"/g)].map((m) => m[1]) : [];
-  if (asked.length) return asked.join('+');
-  try { return new URL(input instanceof Request ? input.url : String(input)).hostname; } catch { return 'unknown'; }
-};
-function watchFetch() {
-  if (watched && globalThis.fetch === watched) return;
-  const plain = globalThis.fetch;
-  watched = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const send = sending.getStore();
-    if (!send) return plain(input, init);
-    const at = Date.now();
-    try { return await plain(input, init); } finally { send.calls.push([callName(input, init), at - send.from, Date.now() - at]); }
-  }) as typeof fetch;
-  globalThis.fetch = watched;
-}
-
-/** The object: the same handler, the same bindings. It serves only the listed routes. */
-export function chainSendsObject<E extends object>(handler: Handler<E>): new (ctx: DurableObjectState, env: E) => DurableObject<E> {
+/** The object: the same handler, the same bindings. It serves only the listed routes. `ready` fetches what they all need. */
+export function chainSendsObject<E extends object>(handler: Handler<E>, ready: (env: E) => Promise<unknown> = async () => undefined): new (ctx: DurableObjectState, env: E) => DurableObject<E> {
   return class ChainSends extends DurableObject<E> {
     where() { return whereAmI(); }
     override async fetch(request: Request): Promise<Response> {
+      if (isReady(request)) {
+        await logCallTimes('chain-send', CHAIN_READY, () => ready(this.env).catch(() => undefined));
+        return new Response(null, { status: 204 });
+      }
       if (!isSend(request)) return new Response(null, { status: 404 });
       const ctx = { waitUntil: (p: Promise<unknown>) => this.ctx.waitUntil(p), passThroughOnException() {}, props: {} };
-      watchFetch();
-      const send = { from: Date.now(), calls: [] as Call[] };
-      try { return await sending.run(send, async () => handler(request, this.env, ctx as unknown as ExecutionContext)); }
-      finally { console.log(JSON.stringify({ event: 'chain-send', route: new URL(request.url).pathname, ms: Date.now() - send.from, calls: send.calls })); }
+      return logCallTimes('chain-send', new URL(request.url).pathname, async () => handler(request, this.env, ctx as unknown as ExecutionContext));
     }
   };
 }

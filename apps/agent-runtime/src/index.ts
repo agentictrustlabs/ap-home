@@ -118,6 +118,7 @@ import { buildSubregistryRegisterCall, buildSubregistryCommitCall, generateClaim
 import { AgentNamingClient } from './rooted-naming.js';
 import {
   verifyCustodySession,
+  custodyKeysReady,
   verifyHomeSession,
   verifyRelyingIdToken,
   verifyOwnRecordsSession,
@@ -157,6 +158,7 @@ import {
   type Caveat,
 } from '@agenticprimitives/delegation';
 import { generateServiceMac, bodyDigestHex } from '@agenticprimitives/mcp-runtime';
+import { macRootOf, windowMacProvider } from '@ap-home/shared/service-mac-window';
 import { isAgenticKms, agenticKmsConfig, custodyDerivationOpts, holderKmsConfig } from './akcs';
 import type { BudgetDoNamespace } from '@agenticprimitives/rate-control-cloudflare';
 import {
@@ -371,11 +373,12 @@ import { estateCredentialActions, estateRecordReads, membershipExpectation, memb
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
-import { createMembershipIssuer, membershipHarness } from './estate-membership-issuer.js';
+import { createMembershipIssuer, membershipHarness, type MembershipHarness } from './estate-membership-issuer.js';
 import { issuerKeyReadingPorts, requestIssuerKeyReadings, type IssuerKeyReadingEnv } from './issuer-key-reading.js';
 import { signApprovedEstateBadge } from './estate-badge-issue.js';
 export { ExperimentDO } from './experiment-do.js';
 import { chainSendsObject, withChainSends } from './chain-sends.js';
+import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
 export interface Env extends NetworkEnv, FederatedHomeEnv {
@@ -1538,10 +1541,12 @@ app.post('/session/federated-credentials', async (c) => {
     // next. The issuer's public trust read takes seconds when it is not
     // current, so it starts now and is never awaited.
     // The warm-up outlives the answer only where the platform gives a context to keep it alive.
-    if (command.action === 'status' && view.email === 'none') {
+    // The naming issuer's own is started the same way for a person who holds no Name Registered yet.
+    if (command.action === 'status' && (view.email === 'none' || view.name === 'none')) {
       let keep: ((p: Promise<unknown>) => void) | undefined;
       try { const ctx = c.executionCtx; keep = (p) => ctx.waitUntil(p); } catch { keep = undefined; }
-      keep?.(journey.warm());
+      if (view.email === 'none') keep?.(journey.warm());
+      if (view.name === 'none') keep?.(journey.warmName());
     }
     // A fresh challenge followed holder consent, proof and an acknowledged
     // vault write. A redundant readiness check could mask that success as
@@ -1578,7 +1583,11 @@ app.post('/session/federated-credentials', async (c) => {
 //   { action: 'connect', types: [...], receipt: '<jws>' }   `receipt` is the mailbox challenge receipt the `email`
 //                                                           type is issued from. Without one, email is not asked for.
 //   { ..., begin: true }                                    A new agent's first request: held open while the estate's part runs.
-app.post('/session/estate-membership', async (c) => {
+/** The issuer harness, each step's name and milliseconds on the request's timing line. */
+const timedHarness = (h: MembershipHarness): MembershipHarness => ({
+  open: (p) => timeCall('issuer/open', () => h.open(p)), record: (i) => timeCall('issuer/record', () => h.record(i)),
+  advance: (operation) => timeCall('issuer/advance', () => h.advance(operation)) });
+app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/session/estate-membership', async () => {
   c.header('cache-control', 'private, no-store');
   const env = c.env;
   const origin = c.req.header('origin');
@@ -1620,9 +1629,10 @@ app.post('/session/estate-membership', async (c) => {
       ? createMembershipIssuer({
           settings: { estate: settings.estate, estateName: menv.ESTATE_NAME?.trim() || settings.estate, homeOrigin: settings.expected.homeOrigin,
             chainId: settings.expected.chainId, issuer: publish.issuer.agent, keyId: jose.document.facet.keyId, akcsKeyId: jose.akcsKeyId },
-          now: Date.now, harness: membershipHarness(menv.ESTATE_MEMBERSHIP_ISSUER, callerToken),
-          facet: async () => { const f = await liveFacet(jose.document.facet.keyId); return f?.live ? f.facet as never : null; },
-          sign: (order, credential, facet) => signApprovedEstateBadge(signing, order, credential, facet),
+          now: Date.now, harness: timedHarness(membershipHarness(menv.ESTATE_MEMBERSHIP_ISSUER, callerToken)),
+          wait: (ms) => timeCall('pause', () => new Promise<void>((r) => setTimeout(r, ms))),
+          facet: async () => { const f = await timeCall('facet', () => liveFacet(jose.document.facet.keyId)); return f?.live ? f.facet as never : null; },
+          sign: (order, credential, facet) => timeCall('sign', () => signApprovedEstateBadge(signing, order, credential, facet)),
         })
       : undefined;
     // An estate that is set up to issue and cannot: say which part is missing, by name only.
@@ -1674,11 +1684,11 @@ app.post('/session/estate-membership', async (c) => {
         // Spec 466 L7: only these two answers mean "her vault is not ready for this Home yet".
         vaultNotReady: (e) => e instanceof CredentialFailure && (e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required'),
         background: (work) => { try { c.executionCtx.waitUntil(work); } catch { /* no execution context (a test) */ } },
-        read: () => credentialStep('credential_vault_unavailable', () => readHeld(row)),
-        write: (record) => credentialStep('credential_vault_unavailable', async () => {
+        read: () => timeCall('vault/read', () => credentialStep('credential_vault_unavailable', () => readHeld(row))),
+        write: (record) => timeCall('vault/write', () => credentialStep('credential_vault_unavailable', async () => {
           const wrote = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultWrite', { recordType, record, [row.holderFlag]: true });
           if (wrote.ok !== true || wrote.recordType !== recordType) throw Error('vault_write_failed');
-        }),
+        })),
       };
     }, command);
     try { c.executionCtx.waitUntil(ceremony.then(() => undefined, () => undefined)); } catch { /* no execution context (a test): the await below is the whole wait */ }
@@ -1690,7 +1700,7 @@ app.post('/session/estate-membership', async (c) => {
     // Never relay service, vault or parser details. Read the status again to resume.
     return c.json({ error: 'credential_action_unavailable' }, 409);
   }
-});
+}));
 // A signed-in person may check the two estate services. Caller data cannot select
 // the target, question, person, audience, transport or vault record.
 app.post('/session/pairwise-status', async (c) => {
@@ -9800,6 +9810,9 @@ app.post('/custody/oidc/bootstrap', async (c) => {
 
   const gate = await verifyCustodySession(body.session, gateCfg);
   if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status as 400);
+  // The estate's credentials are asked for the moment this answers, and every step of that needs the town's verified
+  // head. Have it ready by then (spec 466 L49). The answer is not used here and its failure changes nothing.
+  try { c.executionCtx.waitUntil(Promise.resolve(c.env.TOWN_FINALITY?.verifiedHead()).catch(() => undefined)); } catch { /* no execution context (a test) */ }
 
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
@@ -11763,6 +11776,7 @@ async function forwardMcpToken(args: {
   const macProvider = isAgenticKms(args.env)
     ? buildMacProvider(MCP_AUDIENCE, { backend: 'agentic-kms', agenticKms: agenticKmsConfig(args.env), auditSink: args.auditSink })
     : buildMacProvider(MCP_AUDIENCE, { backend: 'local-aes', config: { sessionSecretHex: args.env.A2A_MAC_SECRET ?? '' }, auditSink: args.auditSink });
+  const stampedAt = Date.now();
   const macHeaders = await generateServiceMac({
     ctx: {
       audience: MCP_AUDIENCE,
@@ -11770,7 +11784,8 @@ async function forwardMcpToken(args: {
       route: args.toolName,
       bodyDigest: bodyDigestHex(requestBody),
     },
-    provider: macProvider,
+    provider: windowMacProvider(macProvider, stampedAt, macRootOf(args.env)),
+    now: () => stampedAt,
   });
   const reqInit: RequestInit = {
     method: 'POST',
@@ -13344,7 +13359,10 @@ async function resignIssuerStatusLists(env: Env): Promise<void> {
 }
 
 /** Spec 466 L35 — the chain-writing routes, run beside the chain where the estate places them. */
-export const ChainSends = chainSendsObject<Env>((request, env, ctx) => app.fetch(request, env, ctx));
+export const ChainSends = chainSendsObject<Env>((request, env, ctx) => app.fetch(request, env, ctx), (env) => Promise.allSettled([
+  ...(env.BROKER_JWKS_URL ? [custodyKeysReady(env.BROKER_JWKS_URL)] : []),
+  createPublicClient({ chain: chainFor(env), transport: http(env.RPC_URL) }).getBlockNumber(),
+]));
 
 export default {
   fetch: withChainSends<Env>((request, env, ctx) => app.fetch(request, env, ctx)),

@@ -45,8 +45,10 @@ function claimFrom(claim: { state?: unknown; name?: unknown } | undefined, tld: 
   return { state: 'claimed' };
 }
 
-export function CommonsClaim({ owner, tld, scope, token, onDone, children }: {
+export function CommonsClaim({ owner, tld, scope, token, onDone, onPaid, children }: {
   owner: Address; tld: string; scope: string; token: string | null; onDone: (name: string) => void;
+  /** The payment for this name has just been sent from this page. It says nothing about who owns the name. */
+  onPaid?: (name: string) => void;
   children: (submitted: Submitted) => ReactNode;
 }) {
   const key = 'ap:commons-name:v1:' + keccak256(toBytes(scope));
@@ -65,6 +67,7 @@ export function CommonsClaim({ owner, tld, scope, token, onDone, children }: {
     submittedHere.current = true;
     setPayment('checking');
     setAttempt(next);
+    if (next.tx) onPaid?.(label + '.' + tld);
   };
 
   const answered = useRef(false);

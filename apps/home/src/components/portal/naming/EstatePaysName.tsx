@@ -20,8 +20,11 @@ import { readVerifiedEmails } from '../../../home/credentials';
 import { askEstateGate, buyNameEstatePays, buyNameWithAprim, commonsNameStateOf, loadEstateServices, readAprimBalance } from '../../../home/estate-services-client';
 import { APRIM_SYMBOL, aprim, coverageFrom, coverageLine, estateDisplayName, isBridged, type CommonsNameState, type Coverage, type EstateServicesPublic } from '../../../lib/estate-services';
 import { whitelabel } from '../../../whitelabel/config';
+import { chainReady } from '../../../lib/chain-ready';
 
 const OTHER = '__other__';
+/** How long the typing must rest before a name is asked about. */
+const TYPING_RESTS_MS = 150;
 
 interface NameProps {
   children?: ReactNode;
@@ -31,16 +34,17 @@ interface NameProps {
   /** This chain's availability (the card's own check) — used only when Commons IS this chain. */
   available: boolean;
   onDone: (name: string) => void;
+  onPaid?: (name: string) => void;
 }
 
 export function EstatePaysName(props: NameProps) {
   const [cfg, setCfg] = useState<EstateServicesPublic | null>(null);
   useEffect(() => { void loadEstateServices().then(a => setCfg(a.enabled ? a : null)); }, []);
-  const { owner, tld, token, onDone } = props;
+  const { owner, tld, token, onDone, onPaid } = props;
   if (!cfg || !cfg.coin.commonsSubregistries[tld]) return null;
   const scope = [cfg.coin.chainId, cfg.coin.commonsChainId, cfg.coin.commonsSubregistries[tld], owner, tld].join(':').toLowerCase();
   if (!isBridged(cfg.coin)) return <NameOffer key={scope} {...props} cfg={cfg} />;
-  return <CommonsClaim key={scope} scope={scope} owner={owner} tld={tld} token={token} onDone={onDone}>
+  return <CommonsClaim key={scope} scope={scope} owner={owner} tld={tld} token={token} onDone={onDone} {...(onPaid ? { onPaid } : {})}>
     {submitted => <>{props.children}<NameOffer {...props} cfg={cfg} submitted={submitted} /></>}
   </CommonsClaim>;
 }
@@ -52,7 +56,7 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
   const [picked, setPicked] = useState('');
   const [typed, setTyped] = useState('');
   const [commons, setCommons] = useState<CommonsNameState | 'checking' | null>(null);
-  const [coverage, setCoverage] = useState<Coverage>({ state: 'none' });
+  const [answer, setAnswer] = useState<{ about: string; said: Awaited<ReturnType<typeof askEstateGate>> } | null>(null);
   const [held, setHeld] = useState<bigint | null>(null);
   const [busy, setBusy] = useState<'estate' | 'self' | null>(null);
   const [step, setStep] = useState('');
@@ -65,12 +69,13 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
   // reverts on any other number).
   const [price, setPrice] = useState<bigint | null>(null);
   useEffect(() => {
-    if (label.length < 3) { setPrice(null); return; }
+    setPrice(null); // another name's price says nothing about this one
+    if (label.length < 3) return;
     let live = true;
     const t = setTimeout(async () => {
       const r = await fetch(`/connect/estate-services?name=${encodeURIComponent(`${label}.${tld}`)}`).then((x) => (x.ok ? x.json() : null)).catch(() => null) as { price?: string } | null;
       if (live) setPrice(r?.price ? BigInt(r.price) : null);
-    }, 300);
+    }, TYPING_RESTS_MS);
     return () => { live = false; clearTimeout(t); };
   }, [label, tld]);
   const estate = estateDisplayName(cfg?.credits ?? null, whitelabel.brand.name);
@@ -101,21 +106,27 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
     if (!bridged || label.length < 3) { setCommons(null); return; }
     let live = true;
     setCommons('checking');
-    const t = setTimeout(async () => { const s = await commonsNameStateOf(cfg, name, owner); if (live) setCommons(s); }, 350);
+    const t = setTimeout(async () => { const s = await commonsNameStateOf(cfg, name, owner); if (live) setCommons(s); }, TYPING_RESTS_MS);
     return () => { live = false; clearTimeout(t); };
   }, [cfg, bridged, name, label, owner]);
 
-  // The gate's preview: does a rule cover this, does the person hold the badge now, and what is left for them.
+  // The gate's preview: does a rule cover this, does the person hold the badge now, and what is left for them. Asked
+  // beside "is it free" and "what does it cost", which it does not need (Ring 0 spec 466 L41); shown only once the name
+  // is free and its price is known.
+  const asking = `${name} ${badgeEmail}`;
   useEffect(() => {
-    if (!cfg?.credits || cfg.protectedNaming || !token || !free || price === null) { setCoverage({ state: 'none' }); return; }
+    if (!cfg?.credits || cfg.protectedNaming || !token || label.length < 3) return;
     let live = true;
     const t = setTimeout(async () => {
+      chainReady(); // the claim that may follow writes to the chain
       const a = await askEstateGate(token, { kind: 'naming', preview: true, label, tld, ...(badgeEmail ? { email: badgeEmail } : {}) });
       // Before an email is named, the gate answers `badge_required / need: email`: the line asks for one.
-      if (live) setCoverage(coverageFrom(a, price));
-    }, 350);
+      if (live) setAnswer({ about: asking, said: a });
+    }, TYPING_RESTS_MS);
     return () => { live = false; clearTimeout(t); };
-  }, [cfg, token, free, label, tld, badgeEmail, price]);
+  }, [cfg, token, label, tld, badgeEmail, asking]);
+  const coverage: Coverage = free && price !== null && answer?.about === asking && cfg.credits && !cfg.protectedNaming && token
+    ? coverageFrom(answer.said, price) : { state: 'none' };
 
   if (label.length < 3) return null;
 

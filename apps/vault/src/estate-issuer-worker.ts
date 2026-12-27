@@ -23,6 +23,8 @@ import { composeEstateIssuer, estateIssuerPins, keepVerdict, tokenMatches, type 
   type EstateIssuerPorts, type ListPublicationPorts, type VerdictCache } from './estate-issuer-composition.js';
 import { issuerObserver } from './issuer-observer-port.js';
 import { MAX_KEPT_INVENTORIES, provenPart, type ProvenInventory, type ProvenPart } from './credential-status-acts.js';
+import { FreshKeys } from './dek-cache.js';
+import type { KeyAhead } from './credential-status-store.js';
 import { createPublicationClock, type ClockStatus } from './issuer-publication-clock.js';
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
@@ -32,7 +34,7 @@ import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate
 import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
 import type { DemoVault } from './vault.js';
 
-type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix' | 'page'> & Partial<Pick<DemoVault, 'remove'>>;
+type Vault = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'livePrefix' | 'page'> & Partial<Pick<DemoVault, 'remove'>> & KeyAhead;
 type Verdict = NonNullable<Awaited<ReturnType<VerdictCache['get']>>>;
 
 /** What the operator binds on the vault Worker for an estate that issues. All optional: unset, the host is not installed. */
@@ -67,6 +69,14 @@ export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
   /** This host's caller token for the sender (a Worker secret). The sender pins its SHA-256. */
   ISSUER_SENDER_TOKEN?: string;
   ISSUER_CLOCK?: DurableObjectNamespace;
+  /**
+   * THIS WORKER AGAIN, by its default `fetch` (Ring 0 spec 466 L50). A Worker's placement moves only its default
+   * `fetch` handler: a named entrypoint and an RPC method run where their CALLER runs. So the issuer ran beside the
+   * person, and each of the 10 to 20 vault reads and writes of one step crossed the country by itself. Bound, the
+   * entrypoint hands the whole step to the placed handler (`placed`, below) and it crosses once. The caller's own
+   * token is checked there, exactly as here. Unset: the step runs where it was called.
+   */
+  ISSUER_PLACED?: { fetch(request: Request): Promise<Response> };
 
   // ── the list publisher (issuer-list-publisher.ts). All unset: this Worker publishes no lists. Some set: it says
   //    `list_publisher_not_configured` on every tick and publishes nothing. ─────────────────────────────────────────
@@ -91,6 +101,8 @@ export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
   UNIVERSAL_SIGNATURE_VALIDATOR?: string;
 }
 
+/** The private host's origin. It is not a hostname anybody can reach. */
+export const ISSUER_HOST_ORIGIN = 'https://estate-membership-issuer.internal';
 const PUBLISHER_SETTINGS = ['ESTATE_ISSUER_RECORD', 'ISSUER_REVISION', 'ESTATE_PUBLICATION', 'ESTATE_PUBLICATION_TOKEN'] as const;
 
 /**
@@ -144,7 +156,11 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
 }
 
 /** The vault's own gate for one record operation of the issuer's (index.ts). Throws unless it is authorized. */
-export type OpenIssuerVault<E> = (env: E, owner: string, resource: string, op: 'read' | 'write') => Promise<Vault>;
+export interface OpenIssuerVault<E> {
+  (env: E, owner: string, resource: string, op: 'read' | 'write', keys?: FreshKeys): Promise<Vault>;
+  /** Ask the key service now for the data key of a write to come (dek-cache.ts). It authorizes nothing. */
+  keyAhead?(env: E, owner: string, resource: string, keys: FreshKeys): Promise<void>;
+}
 
 /**
  * The same vault with its operations counted and timed into `report` by fixed name (numbers only), for the operator's
@@ -169,6 +185,7 @@ function countedVault(vault: Vault, report: Record<string, number>): Vault {
     livePrefix: (a, r) => counted('vault_lists', () => vault.livePrefix(a, r)),
     page: (a, r, opts) => counted('vault_pages', () => vault.page(a, r, opts)),
     writeGuarded: (a, r, data, cond) => counted('vault_writes', () => vault.writeGuarded(a, r, data, cond)),
+    ...(vault.keyAhead ? { keyAhead: (a: string, r: string) => vault.keyAhead!(a, r) } : {}),
     ...(vault.remove ? { remove: (a: string, r: string) => counted('vault_removes', () => vault.remove!(a, r)) } : {}),
   };
 }
@@ -201,21 +218,24 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
   const observerChain = Number(pins.observerId.split(':')[1]);
   if (!env.RPC_URL?.trim() || !env.COMMONS_RPC_URL?.trim()) throw Error('issuer_host_not_configured');
   // Re-authorized at the point of use. A decrypted vault handle is never kept across operations.
+  // Kept for this one request: data keys nothing has been sealed with yet, and the unwraps in progress.
+  const keys = new FreshKeys();
   const vault: Vault = {
-    async readStored(a, r) { return (await open(env, a, r, 'read')).readStored(a, r); },
-    async livePrefix(a, r) { return (await open(env, a, r, 'read')).livePrefix(a, r); },
+    keyAhead(a, r) { open.keyAhead?.(env, a, r, keys).catch(() => undefined); },
+    async readStored(a, r) { return (await open(env, a, r, 'read', keys)).readStored(a, r); },
+    async livePrefix(a, r) { return (await open(env, a, r, 'read', keys)).livePrefix(a, r); },
     // One statement, one authorization: for EVERY record under the prefix (`<prefix>*`, which a key binding allows only
     // with a pattern that covers them all), and for the companions' prefix as well.
     async page(a, r, opts) {
-      const [vault] = await Promise.all([r, ...(opts?.companion ? [opts.companion] : [])].map((p) => open(env, a, p + '*', 'read')));
+      const [vault] = await Promise.all([r, ...(opts?.companion ? [opts.companion] : [])].map((p) => open(env, a, p + '*', 'read', keys)));
       return vault!.page(a, r, opts);
     },
-    async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write')).writeGuarded(a, r, data, cond); },
+    async writeGuarded(a, r, data, cond) { return (await open(env, a, r, 'write', keys)).writeGuarded(a, r, data, cond); },
     // The one removal this harness makes: a receipt of a public observation, by its own name (spec 466 L17). Any other
     // resource is refused here, whatever the caller. Authorized as a write of that exact record.
     async remove(a, r) {
       if (!RECEIPT_RESOURCE.test(r)) throw Error('issuer_vault_removal_refused');
-      const opened = await open(env, a, r, 'write');
+      const opened = await open(env, a, r, 'write', keys);
       if (typeof opened.remove !== 'function') throw Error('issuer_vault_removal_refused');
       return opened.remove(a, r);
     },
@@ -266,6 +286,8 @@ export interface EstateIssuerWorker<E> {
   IssuerPublicStatus: new (ctx: ExecutionContext, env: E) => WorkerEntrypoint<E>;
   /** From the Worker's own cron: arm the clock of a configured issuer. Nothing happens for an estate without one. */
   ensureClock(env: E): Promise<void>;
+  /** From the Worker's default `fetch`, which is the one that is placed: the private host's request, or null. */
+  placed(request: Request, env: E, background: (p: Promise<unknown>) => void): Promise<Response> | null;
 }
 
 export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVault<E>, seams: ListPublisherSeams = {}): EstateIssuerWorker<E> {
@@ -366,24 +388,16 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     return { issuer: composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, report), request: { report } }), pins, clock };
   }
 
-  class EstateMembershipHost extends WorkerEntrypoint<E> {
-    /**
-     * The runtime's three calls, exactly as its relay carried them (`membershipHarness` in the runtime):
-     *   POST https://estate-membership-issuer.internal/v1/estate-membership/{open,record,advance}
-     * with the runtime's own caller token, which the harness checks against its pinned SHA-256. And the operator's
-     * three, under the operator's token:
-     *   POST https://estate-membership-issuer.internal/v1/estate-issuer/{status,enrol,change}
-     * Reached by service binding only: this entrypoint has no route, and the Worker's public `fetch` is another export.
-     */
-    override async fetch(request: Request): Promise<Response> {
+  /** One request to the private host, wherever it runs. The token decides; the URL and the place it came from do not. */
+  async function hostRequest(request: Request, env: E, background: (p: Promise<unknown>) => void): Promise<Response> {
       try {
         const url = new URL(request.url);
-        if (url.origin !== 'https://estate-membership-issuer.internal' || request.method !== 'POST') return refused();
+        if (url.origin !== ISSUER_HOST_ORIGIN || request.method !== 'POST') return refused();
         const step = /^\/v1\/estate-membership\/(open|record|advance)$/.exec(url.pathname)?.[1];
         const report: Record<string, number> = {};
-        const { issuer, pins, clock } = issuerFor(this.env, step ? report : undefined);
+        const { issuer, pins, clock } = issuerFor(env, step ? report : undefined);
         // First use arms the clock. It also runs from the Worker's cron, so it never depends on an issuance.
-        if (clock) this.ctx.waitUntil(clock.ensure().catch(() => undefined));
+        if (clock) background(clock.ensure().catch(() => undefined));
         if (step) {
           // One line per issuance request for the operator's log: the step, the HTTP status, its duration, and
           // durations and counts by fixed name. No member, operation, digest or request value.
@@ -391,6 +405,15 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
           let status = 0;
           try { const reply = await issuer.endpoint(request); status = reply.status; return reply; }
           finally { console.log(JSON.stringify({ kind: 'issuer_request', step, status, ms: Date.now() - started, spans: report })); }
+        }
+        // The approver's two reads, for `kept` and `approvedBadge` below when they are handed to the placed handler.
+        const asked = /^\/v1\/estate-approval\/(kept|badge)$/.exec(url.pathname)?.[1];
+        if (asked) {
+          if (!await tokenMatches(/^Bearer ([\w-]{43,128})$/.exec(request.headers.get('authorization') ?? '')?.[1], pins.approverSha256)) return refused();
+          const text = await request.text();
+          if (text.length > 64_000) return refused();
+          const { operation, facet } = JSON.parse(text) as { operation: Hex32; facet: VcJwtIssuerFacet };
+          return json({ answer: (asked === 'kept' ? await issuer.host.kept(operation) : await issuer.host.approvedBadge(operation, facet)) ?? null });
         }
         const act = /^\/v1\/estate-issuer\/(status|enrol|change)$/.exec(url.pathname)?.[1];
         const token = /^Bearer ([\w-]{43,128})$/.exec(request.headers.get('authorization') ?? '')?.[1];
@@ -405,6 +428,20 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
       } catch {
         return refused();
       }
+    }
+
+  class EstateMembershipHost extends WorkerEntrypoint<E> {
+    /**
+     * The runtime's three calls, exactly as its relay carried them (`membershipHarness` in the runtime):
+     *   POST https://estate-membership-issuer.internal/v1/estate-membership/{open,record,advance}
+     * with the runtime's own caller token, which the harness checks against its pinned SHA-256. And the operator's
+     * three, under the operator's token:
+     *   POST https://estate-membership-issuer.internal/v1/estate-issuer/{status,enrol,change}
+     * Reached by service binding only: this entrypoint has no route, and the Worker's public `fetch` is another export.
+     */
+    override async fetch(request: Request): Promise<Response> {
+      if (new URL(request.url).origin !== ISSUER_HOST_ORIGIN) return refused();   // only this host's own requests are handed on
+      return this.env.ISSUER_PLACED ? this.env.ISSUER_PLACED.fetch(request) : hostRequest(request, this.env, (p) => this.ctx.waitUntil(p));
     }
 
     // ── The same calls as RPC, for a caller that binds the entrypoint and prefers methods. Each takes the caller's
@@ -425,11 +462,19 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
     }
     /** For the independent approver (evidence/estate-approver.ts `readConnection`): the fixed observation and the
      *  evidence it was opened on. Its own token; null once the credential is signed or the evidence has aged out. */
-    async kept(operation: Hex32, token: string) {
+    async #placed(read: 'kept' | 'badge', body: object, token: string): Promise<unknown> {
+      const answer = await this.env.ISSUER_PLACED!.fetch(new Request(ISSUER_HOST_ORIGIN + '/v1/estate-approval/' + read, {
+        method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+      if (answer.status !== 200) throw Error('membership_issue_refused');
+      return (await answer.json() as { answer: unknown }).answer;
+    }
+    async kept(operation: Hex32, token: string): Promise<Awaited<ReturnType<EstateIssuer['host']['kept']>>> {
+      if (this.env.ISSUER_PLACED) return await this.#placed('kept', { operation }, token) as Awaited<ReturnType<EstateIssuer['host']['kept']>>;
       return (await this.#caller(token, (p) => p.approverSha256)).issuer.host.kept(operation);
     }
     /** For the approver's `readApprovedBadge`: the badge rebuilt from the issuer vault with the facet it resolved. */
-    async approvedBadge(operation: Hex32, facet: VcJwtIssuerFacet, token: string) {
+    async approvedBadge(operation: Hex32, facet: VcJwtIssuerFacet, token: string): Promise<Awaited<ReturnType<EstateIssuer['host']['approvedBadge']>>> {
+      if (this.env.ISSUER_PLACED) return await this.#placed('badge', { operation, facet }, token) as Awaited<ReturnType<EstateIssuer['host']['approvedBadge']>>;
       return (await this.#caller(token, (p) => p.approverSha256)).issuer.host.approvedBadge(operation, facet);
     }
     /** The operator's status read: the issuer (enrolled, founded, the schedule's record) and the clock. */
@@ -465,6 +510,11 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
 
   return {
     EstateMembershipHost, IssuerPublicationClock, IssuerPublicStatus,
+    /** For the Worker's default `fetch`: a request to the private host's own origin, or null. No public address has
+     *  that origin, so it arrives only over a binding; and the caller's token is checked whoever sends it. */
+    placed(request: Request, env: E, background: (p: Promise<unknown>) => void): Promise<Response> | null {
+      return env.ISSUER_PLACED && new URL(request.url).origin === ISSUER_HOST_ORIGIN ? hostRequest(request, env, background) : null;
+    },
     async ensureClock(env: E): Promise<void> {
       if (!env.ESTATE_ISSUER_HOST || !env.ISSUER_CLOCK) return;
       await clockOf(env, estateIssuerPins(env.ESTATE_ISSUER_HOST))!.ensure();

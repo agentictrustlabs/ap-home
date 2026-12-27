@@ -33,6 +33,14 @@
       "types": "./src/near-authority.ts",
       "import": "./src/near-authority.ts"
     },
+    "./service-mac-window": {
+      "types": "./src/service-mac-window.ts",
+      "import": "./src/service-mac-window.ts"
+    },
+    "./call-times": {
+      "types": "./src/call-times.ts",
+      "import": "./src/call-times.ts"
+    },
     "./authority-observations": {
       "types": "./src/authority-observations.ts",
       "import": "./src/authority-observations.ts"
@@ -124,6 +132,7 @@
     "viem": "2.52.2"
   },
   "devDependencies": {
+    "@types/node": "22.19.19",
     "typescript": "~5.7.3"
   }
 }

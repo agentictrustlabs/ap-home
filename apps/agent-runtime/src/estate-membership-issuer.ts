@@ -92,10 +92,10 @@ export interface MembershipIssuerPorts {
 
 /** How often an issuance that is "not yet" is asked again inside one request, and the pause before each new ask
  *  (spec 466 L6). The common case is the issuer's finality reader one block behind this runtime's own reading, on a
- *  chain that seals a block two seconds after a transaction: the first asks are close together. The later ones cover
- *  an issuer whose own act is in flight. 30 s in all. Never under a second: an attempt's id names the
- *  second it was made in, so two asks in one second would be the same attempt. */
-export const NOT_YET_WAITS_MS = [1_000, 1_000, 1_500, 2_000, 3_000, 5_000, 8_000, 8_500] as const;
+ *  chain that seals a block a second after a transaction: the first asks are close together. The later ones cover
+ *  an issuer whose own act is in flight. 30 s in all. An attempt's id names its place in the row as well as its
+ *  second, so two asks in one second are two attempts. */
+export const NOT_YET_WAITS_MS = [250, 250, 500, 1_000, 1_000, 2_000, 3_000, 5_000, 8_000, 9_000] as const;
 /** A signed credential whose delivery is not settled yet: most often another request of the same person is storing it at
  *  this moment, and has finished by the time this answer arrives: so the first ask is made at once. It is asked for again
  *  here (`advance`, the same question a page would ask), this often and no more. */
@@ -149,7 +149,7 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
         const observedAt = Math.floor(ports.now() / 1000);
         opened = await harness.open({ member: order.member, observedAt, expiresAt: observedAt + 300,
           ...(evidence.kind === 'custody-session' ? { custody: evidence.custody } : { type: row.key as Exclude<EstateCredentialTypeKey, 'member'>, receipt: evidence.receipt }),
-          operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt }) as Hex32 });
+          operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt, ...(attempt > 1 ? { attempt } : {}) }) as Hex32 });
         if (opened.state !== 'not_yet') break;
         if (attempt >= NOT_YET_TRIES) {
           console.warn(JSON.stringify({ kind: 'estate_issue_not_yet', type: order.type ?? 'member', tries: attempt,

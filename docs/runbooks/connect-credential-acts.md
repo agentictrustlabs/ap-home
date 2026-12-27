@@ -208,6 +208,7 @@ Bindings and settings of the vault Worker for the host:
 | `ISSUER_OBSERVER_URL` | var | The federation's observer, `POST /v1/observe` and `/v1/observation` |
 | `MEMBERSHIP_ACCREDITATION` | service | `resolve(question)`, Core's accreditation walk |
 | `ISSUER_SENDER` | service | `send({ sender, to, data, nonce })`, the issuer agent's own operation |
+| `ISSUER_PLACED` | service | this vault Worker again, by its default `fetch`. Placement moves only that handler; a named entrypoint runs where its caller runs. Bound, each issuer step crosses once and reads its database from beside it (Ring 0 spec 466 L50). |
 | `RPC_URL` | secret, already set | The estate's reader for its own chain |
 | `COMMONS_RPC_URL` | secret | The estate's reader for AP Commons |
 | `ISSUER_ENROLMENT` | var, testing switch | `open` lets the clock run the enrolment. Remove it once the issuer is enrolled |

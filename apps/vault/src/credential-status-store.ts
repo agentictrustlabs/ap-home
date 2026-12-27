@@ -13,6 +13,9 @@ const issuedPrefix = VAULT_RECORD_PREFIX + 'credential.issued:';
 const hash = (d: string) => /^0x[0-9a-f]{64}$/.test(d);
 type Store = Pick<DemoVault, 'readStored' | 'writeGuarded' | 'page'>;
 
+/** A write of this record is coming: its data key can be asked for now. A hint. It decides nothing and never throws. */
+export interface KeyAhead { keyAhead?(owner: string, resource: string): void }
+
 /** How many of an inventory's records are opened at once. */
 export const INVENTORY_READS = 8;
 /**

@@ -17,7 +17,7 @@ export type JourneyAction =
   | { action: 'accept' | 'decline'; type: BadgeType }
   | { action: 'quote'; name: string }
   /** Ask for a credential about a `.me` name this person already owns. */
-  | { action: 'enrol'; name: string }
+  | { action: 'enrol'; name: string; /** Paid for a moment ago: wait a few seconds for it to arrive. */ justClaimed?: true }
   | { action: 'purchase'; operationId: string; consent: true };
 export type Purchase = { quote: Quote; state: 'quoted' | 'pending' | 'settled' | 'disputed' };
 export type Display = Standing | 'offered' | 'none' | 'declined';

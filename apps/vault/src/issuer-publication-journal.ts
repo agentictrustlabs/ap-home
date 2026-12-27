@@ -57,39 +57,45 @@ export interface ProfileReader {
     Promise<{number:bigint;hash:Hex32;timestamp:bigint}>;
   readContract(input:{address:Address;abi:typeof profile;functionName:'getBytes32Property';
     args:readonly [Address,Hex32];blockNumber:bigint}):Promise<Hex32>;
+  /** A read made at every head, sent beside the head (verified-chain.ts). Optional: a reader without it asks after. */
+  ahead?(read:{address:Address;abi:typeof profile;functionName:'getBytes32Property';args:readonly [Address,Hex32]}):void;
 }
 
 /** Read the latest and finalized state through the installation's approved
  * RPC. An unfinalized change, stale block, reorg or absent finality stops use. */
 /**
- * One reading of the chain at a verified head. The reading is consistent or it is refused: the head it started at is
- * still the head when it ends, and the commitment is the same at both.
- *
- * A block that arrives DURING a reading is `publication_not_final` too. The town's blocks come on a period, and a
- * publication makes many readings over tens of seconds, so one of them crosses a block boundary on almost every act.
- * That reading says nothing against the publication: the same reading is therefore made again, at most `readings`
- * times in all. Each is the whole check from the start; nothing from a refused reading is kept, and a state that is
- * not final is refused every time.
+ * One reading of the chain at a verified head. The reading is consistent or it is refused: the block it started at is
+ * still canonical when it ends, and the commitment is the same at the head it ended on, whichever block that is.
+ * A reading that was refused is made again, at most `readings` times in all. Each is the whole check from the start;
+ * nothing from a refused reading is kept, and a state that is not final is refused every time.
  */
 export function createStatusFinalityReader(config:StatusProfile, client:ProfileReader, now:()=>number, readings=3) {
   const pin = Object.freeze({...config});
   validate(pin);
   if (!Number.isSafeInteger(readings) || readings < 1 || readings > 5) throw Error('invalid_status_profile');
+  client.ahead?.({address:pin.resolver,abi:profile,functionName:'getBytes32Property',args:[pin.issuer,pin.predicate]});
   const once = async (): Promise<Snapshot> => {
-    if (await client.getChainId() !== pin.chainId) throw Error('wrong_status_chain');
-    const [block,tip] = await Promise.all([client.getBlock({blockTag:'finalized'}),client.getBlock({blockTag:'latest'})]);
+    // The chain id is asked beside the head and checked before anything is read at it.
+    const [chainId,block,tip] = await Promise.all([client.getChainId(),client.getBlock({blockTag:'finalized'}),client.getBlock({blockTag:'latest'})]);
+    if (chainId !== pin.chainId) throw Error('wrong_status_chain');
     if (!hash(block.hash) || !hash(tip.hash) || block.number < 0n || tip.number < block.number ||
         tip.timestamp < block.timestamp) throw Error('invalid_status_block');
     const at = (blockNumber:bigint) => client.readContract({address:pin.resolver,abi:profile,
       functionName:'getBytes32Property',args:[pin.issuer,pin.predicate],blockNumber});
     const [commitment,latest] = await Promise.all([at(block.number),at(tip.number)]);
     const [confirmed,again] = await Promise.all([client.getBlock({blockNumber:block.number}),client.getBlock({blockTag:'latest'})]);
+    // A NEW BLOCK IS NOT A CHANGE (spec 466 L46). What this reading must exclude is a commitment that was replaced
+    // while it was being made, not a chain that kept going: at one block a second a reading always spans a block, and
+    // starting it again each time only made a faster chain slower. So when the head has moved on, the commitment is
+    // read once more at that newer head and must be the same one. A head at the same height or below with another
+    // hash is a reorganisation, and refused as before.
+    const settled = again.hash === tip.hash || (hash(again.hash) && again.number > tip.number && await at(again.number) === commitment);
     const observedAtMs = now();
     const time = Number(block.timestamp)*1000;
     const freshUntilMs = time+300_000;
     if (!Number.isSafeInteger(time) || !Number.isSafeInteger(observedAtMs) || time > observedAtMs ||
         !Number.isSafeInteger(freshUntilMs) || observedAtMs >= freshUntilMs || Number(tip.timestamp)*1000 > observedAtMs ||
-        confirmed.hash !== block.hash || again.hash !== tip.hash || latest !== commitment || (!hash(commitment) && commitment!==zero))
+        confirmed.hash !== block.hash || !settled || latest !== commitment || (!hash(commitment) && commitment!==zero))
       throw Error('publication_not_final');
     return {block:block.number,blockHash:block.hash,commitment,observedAtMs,freshUntilMs};
   };

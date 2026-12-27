@@ -193,11 +193,11 @@ export function federatedHome(
   if (nameHolderService && nameIssuerService) {
     enrolments = {
       digest: credentialDigestOf,
-      async locate(name, scope) {
+      async locate(name, scope, standBy) {
         // Public coordinates of a public registration. No session or proof.
         const res = await nameIssuerService.fetch(new Request('https://issuers.internal/locate-name', {
           method:'POST', redirect:'manual', signal:canceled, headers:{'content-type':'application/json'},
-          body:JSON.stringify({name, subject:scope.subject}),
+          body:JSON.stringify({name, subject:scope.subject, ...(standBy ? {standBy:true} : {})}),
         }));
         if (res.status === 404) { await res.body?.cancel(); return null; }
         if (res.status !== 200 || res.redirected) throw Error('credential_service_refused');
@@ -238,6 +238,17 @@ export function federatedHome(
     // This hint confers no authority. Older issuers can ignore the request.
     try {
       const response = await issuerService.fetch(new Request('https://issuers.internal/prepare-email', {
+        method:'POST', redirect:'manual', headers:{'x-ap-audience':audience},
+      }));
+      await response.body?.cancel();
+    } catch { /* Actual issuance always requires an independent live check. */ }
+  }
+  async function prepareName() {
+    // The same hint to the naming issuer (Ring 0 spec 466 L40): its public trust decision is read while the person
+    // chooses a name. The estate's public audience only: no name, no session, no proof.
+    if (!enrolments) return;
+    try {
+      const response = await nameIssuerService!.fetch(new Request('https://issuers.internal/prepare-name', {
         method:'POST', redirect:'manual', headers:{'x-ap-audience':audience},
       }));
       await response.body?.cancel();
@@ -357,6 +368,8 @@ export function federatedHome(
      * with the estate's public audience only. It confers nothing, and the send
      * that may follow runs every check itself. */
     warm: prepareEmail,
+    /** The same for the naming issuer. Nothing where this Home enrols no owned name. */
+    warmName: prepareName,
     async act(action: Parameters<typeof journey.act>[0]) {
       try {
         const view = await journey.act(action);

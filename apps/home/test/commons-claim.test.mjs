@@ -74,6 +74,8 @@ test('Commons checks the owner before offering payment and follows only the subm
       posts.push(body);
       return route.fulfill({json:body.preview ? {ok:true,left:'100'} : {ok:true,payment,signature:'0x00',data:'0x00',credits:address}});
     }
+    // A hint with nothing in it: no name, address or session (Ring 0 spec 466 L45).
+    if (r.url()===origin+'/a2a/custody/ready' && r.method()==='POST' && !r.postData() && !r.headers().authorization) return route.fulfill({status:204});
     failures.push('unexpected request');
     return route.abort();
   });

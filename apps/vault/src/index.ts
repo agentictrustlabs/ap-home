@@ -6,11 +6,16 @@
 import { CATALOG_RECORD } from './catalog-codec.js';
 import { bindIssuerPublication, type PublicationInstallation } from './issuer-publication.js';
 import { isLocalKekRef } from './vault-key';
-import { estateIssuerWorker, type EstateIssuerEnv } from './estate-issuer-worker';
+import type { FreshKeys } from './dek-cache';
+import { ISSUER_HOST_ORIGIN, estateIssuerWorker, type EstateIssuerEnv } from './estate-issuer-worker';
 import { reservedIssuerResource } from './credential-status-store.js';
 import { commitCatalog, getStoredCatalogRecords, readVaultRecordData, writeVaultRecord } from './catalog-store.js';
 import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
 import { Hono } from 'hono';
+import { macRootOf, windowMacProvider, MAC_WINDOW_KEY_ID } from '@ap-home/shared/service-mac-window';
+import { CallLedger, CallRefused } from './call-ledger';
+import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
+import { timedDb } from './timed-db';
 import { gatewaySecrets, scrubResponse } from './secret-scrub.js';
 import { withPosture, withPostureScope, noteObservation, fromEvidence, postureHealth } from './audit-posture.js';
 import {
@@ -25,7 +30,7 @@ import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import type { AkcsProtectionLevel } from '@agenticprimitives/key-custody';
 import { executeGcpProvision, createGcpRestStepExecutor, sanitizeKeyId } from '@agenticprimitives/key-custody/provision-gcp';
 import { declareTool } from '@agenticprimitives/tool-policy';
-import { holderBinding } from './holder-binding.js';
+import { holderBinding, readPresentedClaims } from './holder-binding.js';
 import { runAuditRetention, retentionHealth } from './audit-retention';
 import {
   createConsoleAuditSink,
@@ -52,6 +57,7 @@ import {
   RESOURCE_PERSON_PII,
   RESOURCE_ORG_SENSITIVE,
   VAULT_RECORD_PREFIX,
+  classificationFor,
 } from './vault';
 import { localKekEnabled, localKekRef, resolvePersonVault, buildVaultKeyVerifier, verifyAndStoreBinding, isVaultKeyBound, isVaultKeyBindingCurrent, getVaultKeyAllowedResources, vaultServerId, legacyVaultKeyPolicy, LEGACY_VAULT_KEY_ALLOW, type PersonVault } from './vault-key';
 import { verifyVaultKeyAuthorization } from '@agenticprimitives/key-authorization';
@@ -384,14 +390,28 @@ async function checkGatewayAssertion(
 // spec 278 — gate a SIMPLE vault op (profile read, generic record read/write — paths that
 // don't mint a one-time DecryptGrant) on the per-person binding + vault-key authorization.
 // No binding ⇒ fail closed (VKB-D1). Returns the per-person Vault on allow.
+/** A write whose fresh data key is being made while the chain is asked who may write (spec 466 L38). Used only by the
+ *  call that began it, after every gate, and only for the owner the VERIFIED token names. A refused call drops it. */
+interface BegunWrite { owner: string; resource: string; vault: Promise<PersonVault | null> }
+function beginWrite(env: Env, token: string, args: SetVaultRecordArgs['args']): BegunWrite | undefined {
+  const owner = readPresentedClaims(token)?.delegation.delegator.toLowerCase();
+  if (!owner || !args?.recordType || (args.data ?? null) === null) return undefined;
+  const resource = `${VAULT_RECORD_PREFIX}${args.recordType}`;
+  const vault = resolvePersonVault(env, owner, { freshKeyFor: { resource, classification: classificationFor(resource) } });
+  vault.catch(() => undefined);
+  return { owner, resource, vault };
+}
+
 async function authorizePersonVaultOp(
   env: Env,
   owner: string,
   resource: string,
   op: 'read' | 'write',
   classification: string,
+  begun?: BegunWrite,
+  keys?: FreshKeys,
 ): Promise<{ ok: true; pv: PersonVault } | { ok: false; error: 'vault_key_unauthorized' }> {
-  const pv = await resolvePersonVault(env, owner);
+  const pv = await (begun?.owner === owner.toLowerCase() && begun.resource === resource ? begun.vault : resolvePersonVault(env, owner, { keys }));
   if (!pv) {
     console.warn(`[vault-key] unauthorized: NO BINDING owner=${owner} resource=${resource} op=${op}`);
     return { ok: false, error: 'vault_key_unauthorized' };
@@ -415,13 +435,18 @@ async function authorizePersonVaultOp(
  * binding whose KEK is derived inside this Worker (`local-kek:`) is refused: the issuer's records would then be
  * readable by whoever holds this Worker's dev secret, with no key service in between.
  */
-async function openIssuerVault(env: Env, owner: string, resource: string, op: 'read' | 'write') {
-  const gate = await authorizePersonVaultOp(env, owner, resource, op, 'internal');
+async function openIssuerVault(env: Env, owner: string, resource: string, op: 'read' | 'write', keys?: FreshKeys) {
+  const gate = await authorizePersonVaultOp(env, owner, resource, op, 'internal', undefined, keys);
   if (!gate.ok || !gate.pv.binding.kmsKeyRef || isLocalKekRef(gate.pv.binding.kmsKeyRef)) throw Error('issuer_vault_key_unauthorized');
   return gate.pv.vault;
 }
 // The estate issuer's private entrypoint and its clock (Ring 0 spec 465 §6.2.3). No public route reaches either.
-const issuerWorker = estateIssuerWorker<Env>(openIssuerVault);
+// A key made ahead of an issuer's write decides nothing: `openIssuerVault` still authorizes that write when it is made.
+const issuerWorker = estateIssuerWorker<Env>(Object.assign(openIssuerVault, {
+  keyAhead: async (env: Env, owner: string, resource: string, keys: FreshKeys) => {
+    await resolvePersonVault(env, owner, { keys, freshKeyFor: { resource, classification: classificationFor(resource) } });
+  },
+}));
 export const EstateMembershipHost = issuerWorker.EstateMembershipHost;
 export const IssuerPublicationClock = issuerWorker.IssuerPublicationClock;
 // The public status documents the clock published, for the Worker that serves them at the Home's origin.
@@ -663,8 +688,8 @@ function nearChainReaders(env: NearAuthorityEnv): VaultChainReaders {
   const at = (subject: string) => nearAuthority(env, subject) as NonNullable<ReturnType<typeof nearAuthority>>;
   return vaultChainReaders({
     reader: {
-      isDelegationRevoked: (hash) => at(hash).revoked(scope, hash),
-      isSessionDelegationAccepted: (principal, hash) => at(principal).accepted(scope, principal, hash),
+      isDelegationRevoked: (hash) => timeCall('chain revoked', () => at(hash).revoked(scope, hash)),
+      isSessionDelegationAccepted: (principal, hash) => timeCall('chain accepted', () => at(principal).accepted(scope, principal, hash)),
     },
     cache: { verifySignature: (input) => nearReads(env, 'private-read').verifySignature(input) },
   });
@@ -762,12 +787,30 @@ function withProof(env: Env, base: McpResourceVerifyConfig, invocationProof: Age
   return { ...base, requireInvocationProof: true, universalSignatureValidator: usv as Address };
 }
 
+const ledgered = (config: McpResourceVerifyConfig, ledger: CallLedger | undefined): McpResourceVerifyConfig =>
+  ledger ? { ...config, jtiStore: ledger.uses(config.jtiStore) } : config;
+
+/** A nonce or a token use that was already spent, in the words each has always been refused with. */
+async function callRefused(c: { env: Env; req: { header: (k: string) => string | undefined; path: string }; json: (b: unknown, s: 401) => Response }, e: CallRefused, auditSink: AuditSink): Promise<Response> {
+  const replayed = e.why === 'mac-replayed', correlationId = getCorrelationId(c);
+  await auditSink.write(buildEvent({
+    action: replayed ? 'mcp-runtime.service-mac.reject' : 'mcp-runtime.with-delegation.reject', outcome: 'denied', correlationId,
+    actor: { type: 'service', id: 'a2a-to-mcp' }, subject: { type: 'tool', id: c.req.path.split('/').pop() ?? '' }, audience: c.env.MCP_AUDIENCE,
+    reason: replayed ? 'mac nonce already consumed (replay)' : 'token usage limit exceeded',
+  }));
+  return replayed ? c.json({ error: 'service-mac rejected' }, 401) : c.json({ error: 'auth failed', detail: 'auth-failed', code: 'auth-failed' }, 401);
+}
+
 // Variables stashed on the Hono context by the service-mac middleware
 // so the tool route handlers don't need to re-read the body (Hono
 // consumes the stream on first read).
 interface Variables {
   parsedBody: { token?: string; args?: Record<string, unknown>; invocationProof?: AgenticInvocationProofV1 };
+  /** Set for the record tools: the call's bookkeeping, waited for together (src/call-ledger.ts). */
+  ledger?: CallLedger;
 }
+/** The record tools. Each waits for its ledger before it writes and before it answers. */
+const LEDGERED: ReadonlySet<string> = new Set(['get_vault_record', 'get_vault_records', 'set_vault_record']);
 
 const app = new Hono<{ Bindings: Env; Variables: Variables }>();
 // No chain-gateway key in any response (src/secret-scrub.ts; ported from global-church/gcid 76a3b81f). First, so it
@@ -869,6 +912,8 @@ app.use('/tools/*', async (c, next) => {
         // Present here by the guard above (unset + not agentic-kms returned early).
         config: { sessionSecretHex: c.env.A2A_MAC_SECRET as string },
       });
+  const ledger = LEDGERED.has(route) ? new CallLedger((work) => { try { c.executionCtx.waitUntil(work); } catch { void work.catch(() => undefined); } }) : undefined;
+  const nonces = createD1JtiStore(c.env.DB);
   const result = await verifyServiceMac({
     ctx: {
       audience: c.env.MCP_AUDIENCE,
@@ -877,9 +922,11 @@ app.use('/tools/*', async (c, next) => {
       bodyDigest: bodyDigestHex(rawBody),
     },
     headers: { mac, nonce, timestamp, keyId },
-    provider,
-    jtiStore: createD1JtiStore(c.env.DB),
-    auditSink,
+    // The window form (spec 466 L38). The other is what a runtime released before it sends; both are the key
+    // service's own, and a stamp of one form never passes as the other.
+    provider: keyId === MAC_WINDOW_KEY_ID ? windowMacProvider(provider, Number(timestamp), macRootOf(c.env)) : provider,
+    jtiStore: ledger ? ledger.nonces(nonces) : nonces,
+    auditSink: ledger ? ledger.audit(auditSink) : auditSink,
     correlationId: getCorrelationId(c),
   });
   if (!result.ok) {
@@ -896,6 +943,7 @@ app.use('/tools/*', async (c, next) => {
     }
   }
   c.set('parsedBody', parsed);
+  if (ledger) c.set('ledger', ledger);
   return next();
 });
 
@@ -1418,11 +1466,12 @@ app.post('/tools/get_vault_record', async (c) => {
   if (!body?.token) return c.json({ error: 'token required' }, 400);
   const binding = holderBinding(body.token, 'record');
   if (!binding.ok) return holderRefused(c, binding.reason);
-  const auditSink = buildAuditSink(c.env);
+  const ledger = c.get('ledger');
+  const auditSink = ledger ? ledger.audit(buildAuditSink(c.env)) : buildAuditSink(c.env);
   type Args = { args?: { recordType?: string } };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
+      ledgered(withProof(c.env, boundConfig(c.env, binding), body.invocationProof), ledger),
       async ({ principal, args, recordScopes }) => getVaultRecordRun(c.env, principal, args, recordScopes, 'demo-mcp:get_vault_record'),
       {
         toolName: 'get_vault_record',
@@ -1435,8 +1484,10 @@ app.post('/tools/get_vault_record', async (c) => {
       },
     );
     const result = await handler({ token: body.token, args: body.args ?? {}, invocationProof: body.invocationProof } as Parameters<typeof handler>[0] & { invocationProof?: AgenticInvocationProofV1 });
+    await ledger?.settled();
     return c.json(result as Record<string, unknown>);
   } catch (e) {
+    if (e instanceof CallRefused) return callRefused(c, e, auditSink);
     if (e instanceof McpAuthError) { console.error('[demo-mcp] McpAuthError:', e.message, e.code, (e as any).reason, e.stack); return c.json({ error: 'auth failed', detail: e.message, code: e.code }, 401); }
     return c.json({ error: 'internal error', detail: String(e) }, 500);
   }
@@ -1451,11 +1502,12 @@ app.post('/tools/get_vault_records', async (c) => {
   if (!body?.token) return c.json({ error: 'token required' }, 400);
   const binding = holderBinding(body.token, 'record');
   if (!binding.ok) return holderRefused(c, binding.reason);
-  const auditSink = buildAuditSink(c.env);
+  const ledger = c.get('ledger');
+  const auditSink = ledger ? ledger.audit(buildAuditSink(c.env)) : buildAuditSink(c.env);
   type Args = { args?: { recordTypes?: string[] } };
   try {
     const handler = withDelegation<Args>(
-      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
+      ledgered(withProof(c.env, boundConfig(c.env, binding), body.invocationProof), ledger),
       async ({ principal, args, recordScopes }) => {
         const recordTypes = Array.isArray(args?.recordTypes) ? args!.recordTypes!.filter((r): r is string => typeof r === 'string') : [];
         if (recordTypes.length === 0) return { ok: true, owner: principal, records: {}, served_by: 'demo-mcp:get_vault_records' };
@@ -1491,8 +1543,10 @@ app.post('/tools/get_vault_records', async (c) => {
       },
     );
     const result = await handler({ token: body.token, args: body.args ?? {}, invocationProof: body.invocationProof } as Parameters<typeof handler>[0] & { invocationProof?: AgenticInvocationProofV1 });
+    await ledger?.settled();
     return c.json(result as Record<string, unknown>);
   } catch (e) {
+    if (e instanceof CallRefused) return callRefused(c, e, auditSink);
     if (e instanceof McpAuthError) { console.error('[demo-mcp] McpAuthError:', e.message, e.code); return c.json({ error: 'auth failed', detail: e.message, code: e.code }, 401); }
     return c.json({ error: 'internal error', detail: String(e) }, 500);
   }
@@ -1511,7 +1565,7 @@ type SetVaultRecordArgs = { args?: { recordType?: string; data?: unknown } };
  *  spec 278 write gate on the owner's vault-key authorization, then the seal. Shared by the MAC-protected `/tools`
  *  route the runtime uses and the public native ingress a SELF-HOSTED agent uses (spec 433 W2: a service that keeps
  *  its runs at its own host writes `run.provenance:<runRef>` into ITS vault under its grant + a DEL-001 leaf to its key). */
-async function setVaultRecordRun(env: Env, principal: Address, args: SetVaultRecordArgs['args'], recordScopes: Parameters<typeof recordScopeAllows>[1], servedBy: string): Promise<Record<string, unknown>> {
+async function setVaultRecordRun(env: Env, principal: Address, args: SetVaultRecordArgs['args'], recordScopes: Parameters<typeof recordScopeAllows>[1], servedBy: string, ledger?: CallLedger, begun?: BegunWrite): Promise<Record<string, unknown>> {
   const recordType = args?.recordType;
   if (!recordType) return { ok: false, error: 'recordType required' };
   const resource = `${VAULT_RECORD_PREFIX}${recordType}`;
@@ -1519,10 +1573,12 @@ async function setVaultRecordRun(env: Env, principal: Address, args: SetVaultRec
   if (!recordScopeAllows(env, recordScopes, resource, isTombstone ? 'delete' : 'write')) {
     return { ok: false, error: 'record_scope_denied', served_by: servedBy };
   }
-  const gate = await authorizePersonVaultOp(env, principal, resource, 'write', 'internal');
+  const gate = await authorizePersonVaultOp(env, principal, resource, 'write', 'internal', begun);
   if (!gate.ok) return { ok: false, error: gate.error, served_by: servedBy };
   // The Library index's paged family is reserved, and a paged owner's legacy record is the frozen pre-switch backup
   // (catalog-store.ts): refused in words here, written by the owner's interactions object through `catalog_commit`.
+  // Nothing is written for a call whose nonce, token use or audit row has not been settled.
+  await ledger?.settled();
   const wrote = await writeVaultRecord(gate.pv.vault, principal, recordType, args?.data ?? null);
   if (!wrote.ok) return { ...wrote, served_by: servedBy };
   return { ok: true, owner: principal, recordType, served_by: servedBy };
@@ -1563,11 +1619,14 @@ app.post('/tools/set_vault_record', async (c) => {
   if (!body?.token) return c.json({ error: 'token required' }, 400);
   const binding = holderBinding(body.token, 'record');
   if (!binding.ok) return holderRefused(c, binding.reason);
-  const auditSink = buildAuditSink(c.env);
+  const ledger = c.get('ledger');
+  const auditSink = ledger ? ledger.audit(buildAuditSink(c.env)) : buildAuditSink(c.env);
+  // Only a stamped caller starts one.
+  const begun = ledger ? beginWrite(c.env, body.token, body.args as SetVaultRecordArgs['args']) : undefined;
   try {
     const handler = withDelegation<SetVaultRecordArgs>(
-      withProof(c.env, boundConfig(c.env, binding), body.invocationProof),
-      async ({ principal, args, recordScopes }) => setVaultRecordRun(c.env, principal, args, recordScopes, 'demo-mcp:set_vault_record'),
+      ledgered(withProof(c.env, boundConfig(c.env, binding), body.invocationProof), ledger),
+      async ({ principal, args, recordScopes }) => setVaultRecordRun(c.env, principal, args, recordScopes, 'demo-mcp:set_vault_record', ledger, begun),
       {
         toolName: 'set_vault_record',
         classification: SET_VAULT_RECORD_CLASSIFICATION,
@@ -1579,8 +1638,10 @@ app.post('/tools/set_vault_record', async (c) => {
       },
     );
     const result = await handler({ token: body.token, args: body.args ?? {}, invocationProof: body.invocationProof } as Parameters<typeof handler>[0] & { invocationProof?: AgenticInvocationProofV1 });
+    await ledger?.settled();
     return c.json(result as Record<string, unknown>);
   } catch (e) {
+    if (e instanceof CallRefused) return callRefused(c, e, auditSink);
     if (e instanceof McpAuthError) { console.error('[demo-mcp] McpAuthError:', e.message, e.code, (e as any).reason, e.stack); return c.json({ error: 'auth failed', detail: e.message, code: e.code }, 401); }
     return c.json({ error: 'internal error', detail: String(e) }, 500);
   }
@@ -2559,7 +2620,17 @@ export async function pruneExpiredJtis(db: D1Database, batches = 40, batch = 2_5
 }
 
 export default {
-  fetch: app.fetch,
+  // Ring 0 spec 466 L38: a tool call says where its time went (names and milliseconds only).
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    // The private issuer's step, beside its database (Ring 0 spec 466 L50), with the time of each database trip and
+    // each key-service call on its line: names and milliseconds only.
+    if (new URL(request.url).origin === ISSUER_HOST_ORIGIN)
+      return logCallTimes('issuer-step', new URL(request.url).pathname, async () =>
+        await issuerWorker.placed(request, env.DB ? { ...env, DB: timedDb(env.DB) } : env, (p) => ctx.waitUntil(p)) ?? new Response(null, { status: 404 }));
+    const { pathname } = new URL(request.url);
+    if (!pathname.startsWith('/tools/')) return app.fetch(request, env, ctx);
+    return logCallTimes('vault-call', pathname, async () => app.fetch(request, env.DB ? { ...env, DB: timedDb(env.DB) } : env, ctx));
+  },
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Two steps, IN SEQUENCE on the one D1 (concurrent big deletes drew "D1 DB is overloaded"); a failure in one never
     // blocks the other.

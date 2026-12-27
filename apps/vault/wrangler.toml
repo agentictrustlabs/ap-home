@@ -639,6 +639,11 @@ service = "fr-town-2-finality"
 binding = "MEMBERSHIP_ACCREDITATION"
 service = "fr-town-2-accreditation"
 
+# This Worker again, by its default fetch: the only handler placement moves (Ring 0 spec 466 L50).
+[[env.ap1-estate.services]]
+binding = "ISSUER_PLACED"
+service = "ap1-estate-vault"
+
 [[env.ap1-estate.services]]
 binding = "ISSUER_SENDER"
 service = "ap1-estate-runtime"

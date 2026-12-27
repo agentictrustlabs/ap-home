@@ -61,9 +61,16 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
   const acts = createIssuerStatusActs(status);
   // One harness entry per row of the estate's table, built from the row: its pinned policy, its credential, and its
   // evidence check over THIS host's readers (the operator's chain read, the operator's receipt verifier and ledger).
+  // UNREADABLE IS NOT "NO" (spec 466 L47). A chain read that failed says nothing about the person. It is never taken as
+  // acceptance, and it is answered "not yet", so the runtime asks again inside its bound, instead of a refusal that made
+  // the person's page start the whole issuance over. This host lives for one request; so does this set.
+  const unread = new Set<string>();
   const evidencePorts = (connection: MembershipConnection): EstateEvidencePorts => ({
     now: () => Math.floor(status.now() / 1000),
-    custodies: (_member, custody) => acceptMember(connection, custody),
+    custodies: async (_member, custody) => {
+      try { return await acceptMember(connection, custody); }
+      catch (e) { unread.add(connection.operation); throw e; }
+    },
     ...(mailbox ? { mailbox: { origin: settings.homeOrigin, audience: mailbox.audience, verifyMailboxReceipt: mailbox.verifyMailboxReceipt, receipts: service.receipts } } : {}),
   });
   const entry = (row: EstateCredentialTypeRow): IssuanceType => ({
@@ -73,7 +80,8 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
     accept: async (connection, evidence) => await row.evidence({ estate: connection.estate, chainId: connection.chainId, member: connection.member,
       operation: connection.operation, observedAt: connection.observedAt, evidence }, evidencePorts(connection)) === true,
     // Only the member row reads the chain for its evidence, so only it can be waiting for a block to be final.
-    ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) => await memberSettled(connection.member, connection.observedAt) === false } : {}),
+    ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) =>
+      unread.has(connection.operation) || await memberSettled(connection.member, connection.observedAt).catch(() => false) === false } : {}),
   });
   const service = createMembershipIssuance({
     acts, vault: status.vault, now: status.now, ...(begin ? { begin } : {}), ...(wait ? { wait } : {}),
@@ -126,7 +134,10 @@ export function custodyReader(client: { readContract(input: { address: Address; 
   };
 }
 
-/** Does `custody` custody `account` on chain now? An unreadable chain is "no". The same test, word for word, as the
+/** The word a member's evidence fails with when the chain could not be read (spec 466 L47). Never a "yes", and never a
+ *  "no" about the person either: the issuer answers "not yet" and is asked again, inside the runtime's bound. */
+export const CUSTODY_UNREAD = 'custody_unread';
+/** Does `custody` custody `account` on chain now? An unreadable chain is `custody_unread`, never an answer. The same test, word for word, as the
  *  runtime's `credentialCustodies` (apps/agent-runtime/src/stands-for.ts), which the Home's payment gate and the
  *  membership route ask; restated because that module also carries the runtime's standing reads. */
 async function custodies(reader: CustodyReader, account: Address, custody: MemberCustody): Promise<boolean> {
@@ -135,7 +146,7 @@ async function custodies(reader: CustodyReader, account: Address, custody: Membe
       ? (await reader.isCustodian(account, custody.address as Address)) === true
       : (await reader.hasPasskey(account, custody.digest as Hex)) === true;
   } catch {
-    return false;
+    throw Error(CUSTODY_UNREAD);
   }
 }
 
@@ -143,7 +154,7 @@ async function custodies(reader: CustodyReader, account: Address, custody: Membe
  * `acceptMember`: THE ESTATE'S MEMBER RULE. A member is a person whose sign-in credential custodies their agent on
  * this estate's chain now. It is the one custody test the Home's payment gate and the runtime's membership route ask
  * (`credentialCustodies`, stands-for.ts), read here by the operator instead of taken from the runtime. No roster.
- * An unreadable chain, another chain or another estate is "no".
+ * Another chain or another estate is "no". An unreadable chain throws `custody_unread`: nothing was learned.
  */
 export function memberCustodyRule(pins: { estate: string; chainId: number }, reader: CustodyReader) {
   return async (connection: MembershipConnection, custody: MemberCustody): Promise<boolean> =>

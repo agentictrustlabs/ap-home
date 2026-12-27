@@ -25,6 +25,7 @@ import { useSession } from '../../context/session';
 import { WorkingBar } from '../onboarding/WorkingBar';
 import { secureHomeNoName, signHashFor } from '../../home/onboarding';
 import { addPasskeyCredential, claimName, fetchProfile } from '../../connect-client';
+import { chainReady } from '../../lib/chain-ready';
 import { CENTRAL_AUTH_DOMAIN, nameLabel } from '../../lib/domain';
 import { seedImpactProfileFields } from '../../profile-store';
 import type { Address } from '@agenticprimitives/types';
@@ -81,6 +82,7 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
 
   const start = async () => {
     setBusy(true); setErr(null); setNote(null);
+    chainReady();
     try {
       const r = await fetch('/connect/email/start', {
         method: 'POST', headers: { 'content-type': 'application/json' },

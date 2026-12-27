@@ -64,6 +64,21 @@ function setup(change: { locate?: Response; enrol?: Response; member?: object | 
   return { env, home, consent, holderCalls, issuerCalls, unused, offerRef, memberRef, saved, record: () => structuredClone(data) as Record<string, any> };
 }
 
+it('makes the naming issuer ready with the public audience alone, and says nothing when it cannot', async () => {
+  const f = setup();
+  const asked: Request[] = [];
+  f.env.FEDERATED_NAME_ISSUERS = { async fetch(request) { asked.push(request); throw Error('older issuer'); } };
+  await expect(f.home().warmName()).resolves.toBeUndefined();
+  expect(asked.map(r => [r.url, r.method, r.body, [...r.headers]])).toEqual([
+    ['https://issuers.internal/prepare-name', 'POST', null, [['x-ap-audience', audience]]]]);
+  expect(f.consent).not.toHaveBeenCalled();
+  expect(f.holderCalls).toEqual([]);
+  // A Home that enrols no owned name asks nobody.
+  const { FEDERATED_NAME_HOLDER: _h, FEDERATED_NAME_ISSUERS: _i, ...plain } = f.env;
+  await f.home(plain).warmName();
+  expect(asked).toHaveLength(1);
+});
+
 it('enrols an owned name through the naming holder and issuer only', async () => {
   const f = setup();
   const view = await f.home().act({ action: 'enrol', name: 'sample.me' });
@@ -88,6 +103,16 @@ it('enrols an owned name through the naming holder and issuer only', async () =>
   expect(f.holderCalls[0]!.scope).toEqual({ ...scope, audience, operation: 'enrol', reference: ids.operationId,
     purpose: 'name.register', operationId: ids.operationId });
   expect(f.unused).not.toHaveBeenCalled();
+});
+
+it('asks the issuer to stand by only for a name paid for a moment ago (L44)', async () => {
+  for (const justClaimed of [true, undefined] as const) {
+    const f = setup();
+    await f.home().act({ action: 'enrol', name: 'sample.me', ...(justClaimed ? { justClaimed } : {}) });
+    expect(f.issuerCalls.filter(c => c.path === '/locate-name').map(c => c.body)).toEqual([
+      { name: 'sample.me', subject: scope.subject, ...(justClaimed ? { standBy: true } : {}) }]);
+  }
+  await expect(setup().home().act({ action: 'enrol', name: 'sample.me', justClaimed: false } as never)).rejects.toThrow();
 });
 
 it('reports a name the person does not own, and a considered refusal, without guessing', async () => {

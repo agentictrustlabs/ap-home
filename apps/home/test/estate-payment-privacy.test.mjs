@@ -72,6 +72,8 @@ test('only the selected email rule reads or submits email for naming, AI or KMS'
         posts.push(body);
         return route.fulfill({json:body.preview ? {ok:true,left:'100000000'} : {ok:false,error:'stop at gate'}});
       }
+      // A hint with nothing in it: no name, address or session (Ring 0 spec 466 L45).
+      if (r.url()===origin+'/a2a/custody/ready' && r.method()==='POST' && !r.postData() && !r.headers().authorization) return route.fulfill({status:204});
       failures.push('unexpected request');
       return route.abort();
     });

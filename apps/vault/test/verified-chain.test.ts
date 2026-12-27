@@ -9,7 +9,9 @@ const profile = { chainId: 41, issuer: ('0x' + '1'.repeat(40)) as `0x${string}`,
 const setup = () => {
   const sim = chainSim(41, 'ep_town', T);
   const port = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: sim.rpc });
-  return { sim, port, readFinal: createStatusFinalityReader(profile, port, () => (T + 5) * 1000) };
+  // The journal's reader has a port of its own: it registers the read it makes at every head (spec 466 L49).
+  const own = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: sim.rpc });
+  return { sim, port, readFinal: createStatusFinalityReader(profile, own, () => (T + 5) * 1000) };
 };
 const pins = (sim: ReturnType<typeof chainSim>) => sim.s.calls.filter((c) => c.method === 'eth_call' || c.method === 'eth_getCode').map((c) => c.params[1]);
 
@@ -48,7 +50,7 @@ describe('the chain port over a finality service', () => {
     expect(snapshot).toMatchObject({ block: 10n, blockHash: sim.hashOf(10), commitment: '0x' + '0'.repeat(64) });
     const head = await port.getBlock({ blockTag: 'latest' });
     expect(await port.getCode({ address: profile.resolver, blockNumber: head.number })).toBe('0x6080604052');
-    expect(pins(sim).length).toBeGreaterThanOrEqual(3);
+    expect(pins(sim)).toHaveLength(2);                                  // the commitment once, and the code
     for (const pin of pins(sim)) expect(pin).toEqual({ blockHash: sim.hashOf(10), requireCanonical: true });
   });
 
@@ -73,19 +75,29 @@ describe('the chain port over a finality service', () => {
       if (method === 'eth_call' && !moved) { moved = true; sim.advance(T + 2); }
       return out;
     } });
-    await expect(createStatusFinalityReader(profile, moving, () => (T + 5) * 1000, 1)()).rejects.toThrow('publication_not_final');
-    // The default reader makes the whole reading again after a block arrived during it, and answers at the new head.
-    moved = false;
-    expect((await createStatusFinalityReader(profile, moving, () => (T + 9) * 1000)()).block).toBe(12n);
-    // A head that moves during every reading is refused after the last one.
+    // A block that arrives during the reading and leaves the commitment alone costs one more read of it, at the new
+    // head, and never a second reading (spec 466 L46): the snapshot is still the one of the head it was taken at.
     let reads = 0;
+    const at = sim.s.height;
+    expect((await createStatusFinalityReader(profile, moving, () => (T + 5) * 1000, 1)()).block).toBe(BigInt(at));
+    // A chain that seals a block during every read is read once.
     const restless = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: async (method, params) => {
       const out = await rpc(method, params);
       if (method === 'eth_call') sim.advance(T + 10 + ++reads);
       return out;
     } });
-    await expect(createStatusFinalityReader(profile, restless, () => (T + 60) * 1000)()).rejects.toThrow('publication_not_final');
-    expect(reads).toBe(6);                                              // three readings, two contract reads each
+    await expect(createStatusFinalityReader(profile, restless, () => (T + 60) * 1000, 1)()).resolves.toMatchObject({ block: BigInt(at) + 1n });
+    expect(reads).toBe(2);                                              // at the head it started on, and at the newer one
+    // A commitment replaced during the reading is not final, whichever block it landed in.
+    let changed = 0;
+    const replaced = pinnedChainPort({ chainId: 41, epoch: 'ep_town', finality: sim.finality, rpc: async (method, params) => {
+      const out = await rpc(method, params);
+      if (method !== 'eth_call') return out;
+      sim.advance(T + 20 + ++changed);
+      return changed % 2 === 0 ? '0x' + 'b'.repeat(64) : out;
+    } });
+    await expect(createStatusFinalityReader(profile, replaced, () => (T + 60) * 1000)()).rejects.toThrow('publication_not_final');
+    expect(changed).toBe(6);                                            // three whole readings, then a refusal
     // Settled again, a reader answers at the head the chain stopped on.
     expect((await createStatusFinalityReader(profile, port, () => (T + 60) * 1000)()).block).toBe(BigInt(sim.s.height));
     // `readAtHead` does the same for a single read: the block must still be canonical at its height afterwards.

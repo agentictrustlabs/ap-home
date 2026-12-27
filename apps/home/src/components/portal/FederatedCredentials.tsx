@@ -29,7 +29,7 @@ type Props = {
   /** The .me name this person's agent already presents, when there is one. */
   ownedName?: string;
   /** Renders this Home's own name form for a person with no name. It calls back with the claimed name. */
-  claimName?: (claimed: (name: string) => void) => ReactNode;
+  claimName?: (claimed: (name: string) => void, paid: (name: string) => void) => ReactNode;
   /**
    * The Credentials page on an estate that issues its own Estate Member (Ring 0 spec 465 D11): the page lays the
    * ceremony's parts out in its own cards. With a layout the Commons station is never asked for Estate Member, and the
@@ -186,6 +186,8 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   const joinTried = useRef(0);
   // The name being confirmed and saved, while that runs.
   const [naming, setNaming] = useState('');
+  // The payment for that name was sent a moment ago: the claim's own card stays and says what became of it.
+  const [paidNow, setPaidNow] = useState(false);
   const [otherName, setOtherName] = useState(false);
   // An issuer republishes its status after each new credential. A saved
   // credential that could not be verified is read again, three times at most.
@@ -222,6 +224,7 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setJoining(false);
     setJoinFailed(false);
     setNaming('');
+    setPaidNow(false);
     rechecks.current = 0;
     setRechecking(false);
     setBusy(true);
@@ -325,7 +328,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
   // Ask the issuer to confirm a name this agent owns, then save the credential.
   // The same question is asked again while the issuer is still confirming, and
   // for a name claimed a moment ago that AP Commons has not finalized yet.
-  const getName = async (name: string, justClaimed = false) => {
+  // `paid`: asked the moment the payment is sent, while the claim's card follows that payment (Ring 0 spec 466 L44).
+  // The issuer waits beside the chain for the name to arrive. A name that does not arrive soon is not an error here:
+  // the card says whether it is pending or refunded, and asks again when the name is the person's.
+  const getName = async (name: string, justClaimed = false, paid = false) => {
     if (busy) return;
     const current = generation.current;
     const live = () => current === generation.current;
@@ -333,15 +339,16 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
     setEngaged(true);
     setProblem(false);
     setNaming(name);
+    setPaidNow(paid);
     // How long the same question is asked, not how often: a slow answer never shortens it.
     const began = Date.now();
     let refusals = 0;
     try {
       for (;;) {
         let next: JourneyView | Gate;
-        try { next = await request(token, { action: 'enrol', name }); }
+        try { next = await request(token, { action: 'enrol', name, ...(justClaimed ? { justClaimed: true as const } : {}) }); }
         catch (failure) {
-          if (!(failure instanceof NameNotOwned) || !justClaimed || Date.now() - began > 75_000) throw failure;
+          if (!(failure instanceof NameNotOwned) || !justClaimed || Date.now() - began > (paid ? 20_000 : 75_000)) throw failure;
           await pause(1000);
           if (!live()) return;
           continue;
@@ -363,13 +370,13 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
       }
     } catch (failure) {
       if (!live()) return;
-      if (failure instanceof NameNotOwned) { setProblem('name-not-owned'); return; }
+      if (failure instanceof NameNotOwned) { if (!paid) setProblem('name-not-owned'); return; }
       const next = await request(token, { action: 'status' }).catch(() => null);
       if (!live()) return;
       setProblem(shown(next) && (next.name === 'valid' || next.name === 'offered' ||
         (next.enrolment?.name === name && next.enrolment.state !== 'refused')) ? false : 'name-step');
       setResult(next);
-    } finally { if (live()) { setNaming(''); setBusy(false); } }
+    } finally { if (live()) { setNaming(''); setPaidNow(false); setBusy(false); } }
   };
   useEffect(() => {
     const unsure = !!view && [view.email, view.name, view.member].includes('unknown');
@@ -699,10 +706,10 @@ export function FederatedCredentials({ token, refreshAccess, readSignInEmail, re
           {enrolment?.state === 'refused' && <p role="alert" style={errorText}>The issuer could not confirm that your agent registered {enrolment.name}. You can check again.</p>}
           {problem === 'name-not-owned' && <p role="alert" style={errorText}>AP Commons does not show your agent as the owner of that name.</p>}
         </div>}
-        {!onConnect && !naming && nameOpen && !myName && claimName && !otherName && <div>
+        {!onConnect && (!naming || paidNow) && nameOpen && !myName && claimName && !otherName && <div>
           <p><strong>Name Registered</strong> · Choose your .me name. When it is yours, Home asks AP Commons for the credential and saves it in your vault.</p>
-          {claimName(name => void getName(name, true))}
-          <button type="button" disabled={busy} style={btnSty} onClick={() => setOtherName(true)}>I already own a name</button>
+          {claimName(name => void getName(name, true), name => void getName(name, true, true))}
+          {!naming && <button type="button" disabled={busy} style={btnSty} onClick={() => setOtherName(true)}>I already own a name</button>}
           {problem === 'name-not-owned' && <p role="alert" style={errorText}>AP Commons does not show your agent as the owner of that name yet. Choose Refresh in a moment.</p>}
         </div>}
         {!onConnect && !naming && nameOpen && (otherName || (!myName && !claimName)) &&

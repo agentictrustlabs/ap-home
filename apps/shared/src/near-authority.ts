@@ -12,6 +12,7 @@
 //
 // The object class itself is in the vault's Worker (`apps/vault/src/authority-reads.ts`); the runtime binds the same
 // one, so an answer proved for one is not proved again for the other within the policy's own bound.
+import { timeCall } from './call-times.js';
 import { nearObjects } from './near-objects.js';
 import type { ActAuthorityReads, ChainAuthorityReader, ReadClass } from '@agenticprimitives/chain-state';
 import type { Address, Hex } from 'viem';
@@ -55,7 +56,7 @@ export function nearReads(env: NearAuthorityEnv, cls: ReadClass | 'act'): ActAut
   const refused = failClosedActReads('authority-reads-unavailable', Number(env.CHAIN_ID) || 0);
   type Answer<K extends keyof ActAuthorityReads> = Awaited<ReturnType<ActAuthorityReads[K]>>;
   const ask = async <K extends keyof ActAuthorityReads>(what: K, subject: string, args: Parameters<ActAuthorityReads[K]>): Promise<Answer<K>> => {
-    try { return await (nearAuthority(env, subject) as NearAuthority).read(scope, cls, what, args); }
+    try { return await timeCall(`chain ${what}`, () => (nearAuthority(env, subject) as NearAuthority).read(scope, cls, what, args)); }
     catch { return await (refused[what] as unknown as (...a: unknown[]) => Promise<Answer<K>>)(...args); }
   };
   return {
