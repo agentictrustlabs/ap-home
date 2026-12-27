@@ -50,16 +50,16 @@ describe('the independent approval', () => {
     const connection = { estate: 'hope', chainId: 22, member, operation: attempt, accepted: true, custody: true, credential: { kind: 'eoa' as const, address: hex('7') }, observedAt: 1_000, expiresAt: 1_300 };
     const reservation = { operation: attempt, issuer: 'eip155:22:' + settings.issuer, policyDigest: pins.policyDigest, slots };
     const live = { ...facet, publicKeyJwk: jwk } as never;
-    const badge = approvedMembershipBadge(settings, { connection, reservation }, live);
+    const badge = { ...approvedMembershipBadge(settings, { connection, reservation }), facet: live };
     const checked = checkEstateBadge(order, 22, policy, { connection, badge }, 1_010);
     expect(checked.credentialDigest).toBe(credentialDigestOf(membershipBadge(settings, connection, slots)));
     expect(() => checkEstateBadge(order, 22, policy, { connection, badge }, 1_301)).toThrow();
-    const moved = approvedMembershipBadge(settings, { connection, reservation: { ...reservation, slots: [{ ...slots[0]!, index: 8 }, slots[1]!] } }, live);
-    expect(() => checkEstateBadge(order, 22, policy, { connection, badge: { ...moved, reservation } }, 1_010)).toThrow();
-    const late = approvedMembershipBadge(settings, { connection: { ...connection, observedAt: 1_100 }, reservation }, live);
+    const moved = approvedMembershipBadge(settings, { connection, reservation: { ...reservation, slots: [{ ...slots[0]!, index: 8 }, slots[1]!] } });
+    expect(() => checkEstateBadge(order, 22, policy, { connection, badge: { ...moved, facet: live, reservation } }, 1_010)).toThrow();
+    const late = { ...approvedMembershipBadge(settings, { connection: { ...connection, observedAt: 1_100 }, reservation }), facet: live };
     expect(() => checkEstateBadge(order, 22, policy, { connection: { ...connection, member: hex('3') }, badge }, 1_010)).toThrow();
     expect(checkEstateBadge(order, 22, policy, { connection, badge: late }, 1_110).credentialDigest).not.toBe(checked.credentialDigest);
-    expect(() => approvedMembershipBadge(settings, { connection, reservation: { ...reservation, operation: operation } }, live)).toThrow();
+    expect(() => approvedMembershipBadge(settings, { connection, reservation: { ...reservation, operation: operation } })).toThrow();
   });
 });
 

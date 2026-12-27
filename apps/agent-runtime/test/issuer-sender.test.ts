@@ -116,7 +116,9 @@ describe('the issuer agent’s sender', () => {
     const moved = await world();
     await expect(moved.ask({ nonce: '6' })).rejects.toThrow('issuer_sender_nonce_moved');
     await expect(moved.ask({ nonce: '8' })).rejects.toThrow('issuer_sender_nonce_moved');
-    expect(moved.s.built).toEqual([]);
+    // The operation is built beside the head's reading. A moved nonce is judged before anything is signed or sent.
+    expect(moved.s.signed).toEqual([]);
+    expect(moved.s.submitted).toBe(0);
     // The builder read a newer nonce than the verified head shows (another operation of this agent landed since).
     const raced = await world();
     raced.s.builderNonce = 8n;

@@ -61,14 +61,14 @@ type ApproverReads = {
 };
 /** The one implementation is the runtime's `estateApproverReads` (the approver Worker uses it over the vault host's
  *  RPC); here it runs over the host in process, with custody read through `reads.custody`. */
-export function membershipApproverReads(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept' | 'approvedBadge'>, reads: ApproverReads):
+export function membershipApproverReads(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept'>, reads: ApproverReads):
   Pick<EstateApproverJudgement, 'readConnection' | 'readApprovedBadge'> {
   return estateApproverReads(host, {
     custodies: (member, custody: MembershipCustody) => credentialCustodies(reads.custody, member as Address, custody as ActorCredential),
     facet: reads.facet, ...(reads.mailbox ? { mailbox: reads.mailbox } : {}), ...(reads.now ? { now: reads.now } : {}),
   });
 }
-export function estateMembershipApprover(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept' | 'approvedBadge'>,
+export function estateMembershipApprover(host: Pick<ReturnType<typeof estateMembershipHost>, 'kept'>,
   ports: Omit<EstateApproverPorts, 'judgement'> & ApproverReads) {
   const { custody, facet, mailbox, ...rest } = ports;
   return createEstateBadgeApprover({ ...rest, judgement: () => membershipApproverReads(host, { custody, facet, ...(mailbox ? { mailbox } : {}), now: rest.now }) });

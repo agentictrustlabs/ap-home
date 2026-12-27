@@ -32,7 +32,7 @@ jobs:
       - name: supply chain held closed (lockfile tracked, frozen installs, SHA-pinned actions)
         run: pnpm check:supply-chain
       - name: Check estate readiness provisioning
-        run: pnpm exec tsx --test scripts/estate-oneclick/readiness.test.mts
+        run: pnpm run test:estate-scripts
       - run: pnpm typecheck
       - run: pnpm test
       - name: ap doctor

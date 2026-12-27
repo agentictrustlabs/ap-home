@@ -134,6 +134,24 @@ describe('the membership ceremony', () => {
     for (const bad of [{ action: 'status', types: ['member'], begin: true }, { ...connect, begin: false }, { action: 'connect', begin: true }])
       expect(await make(bad).run).toMatchObject({ message: 'invalid_action' });
   });
+  it('a new agent’s first request starts the estate’s part before her vault answers, once, and uses that one issuance (spec 466 L56)', async () => {
+    const { estateCredentialActions } = await import('../src/estate-membership-home');
+    const issue = vi.fn(async () => ({ pending: true as const }));
+    let answer!: () => void;
+    const vault = new Promise<void>((r) => { answer = r; });
+    const run = (begin: boolean) => estateCredentialActions((row) => ({ ...world(null).ports, row, background: () => {},
+      read: async () => { await vault; return null; }, issuer: { issue } }) as MembershipHomePorts,
+    { action: 'connect', types: ['member'], ...(begin ? { begin: true } : {}) });
+    const later = run(false);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(issue).not.toHaveBeenCalled();                 // any other request reads what she holds first
+    const first = run(true);
+    await vi.waitFor(() => expect(issue).toHaveBeenCalledTimes(1));
+    answer();
+    expect(await first).toMatchObject({ results: { member: { pending: true } } });
+    await later;
+    expect(issue).toHaveBeenCalledTimes(2);               // one for each request, never two for one
+  });
   it('carries "signed" on a pending view only when the estate holds the signed credential', async () => {
     const signed = world(null, { issue: async () => ({ pending: true as const, signed: true as const }) });
     expect(await signed.act('connect')).toEqual({ held: false, pending: true, signed: true });

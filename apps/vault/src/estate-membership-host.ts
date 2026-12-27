@@ -24,7 +24,7 @@ import { createPublicationJournal } from './issuer-publication-journal.js';
 import { createMembershipIssuance, membershipIssuanceEndpoint, type IssuanceEvidence, type IssuanceType, type MemberCustody,
   type MembershipConnection, type MembershipIssuanceOptions } from './estate-membership-issuance.js';
 import { createScheduledPublication, type ScheduledPublicationOptions } from './issuer-scheduled-publication.js';
-import { approvedMembershipBadge, estateCredential, type MembershipIssuerSettings } from '../../agent-runtime/src/estate-membership-issuer.js';
+import { approvedMembershipBadge, estateCredential, type KeptEstateBadge, type MembershipIssuerSettings } from '../../agent-runtime/src/estate-membership-issuer.js';
 import {
   ESTATE_CREDENTIAL_TYPES, type EstateCredentialTypeRow, type EstateEvidencePorts, type VerifyMailboxReceipt,
   type EstateCredentialTypeKey,
@@ -101,15 +101,15 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
     /** For the independent approver's `readApprovedBadge`, with the facet the approver resolved itself. */
     async approvedBadge(operation: `0x${string}`, facet: VcJwtIssuerFacet) {
       const kept = await service.approval(operation);
-      return kept ? approvedMembershipBadge(settings, kept, facet) : null;
+      return kept ? { ...approvedMembershipBadge(settings, kept), facet } : null;
     },
     /** For the approver's `readConnection`: the fixed observation. Acceptance and custody are the approver's own reads. */
     async connection(operation: `0x${string}`) { return (await service.approval(operation))?.connection ?? null; },
     /** The fixed observation with the evidence it was opened on (the credential it was proved by, or the mailbox
      *  receipt) and its row, for the approver's own check of that evidence. */
-    async kept(operation: `0x${string}`): Promise<{ type: keyof typeof ESTATE_CREDENTIAL_TYPES; connection: MembershipConnection; custody?: MemberCustody; evidence: IssuanceEvidence } | null> {
+    async kept(operation: `0x${string}`): Promise<{ type: keyof typeof ESTATE_CREDENTIAL_TYPES; connection: MembershipConnection; custody?: MemberCustody; evidence: IssuanceEvidence; badge: KeptEstateBadge } | null> {
       const k = await service.approval(operation);
-      return k ? { type: k.type, connection: k.connection, ...(k.custody ? { custody: k.custody } : {}), evidence: k.evidence } : null;
+      return k ? { type: k.type, connection: k.connection, ...(k.custody ? { custody: k.custody } : {}), evidence: k.evidence, badge: approvedMembershipBadge(settings, k) } : null;
     },
   };
 }
