@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1460 1400" width="1460" height="1400" role="img" aria-labelledby="t d">
+<title id="t">How Salt Exchange vets an organization: the app, the workspace endpoint, the pilot MCP, the Salt Exchange organization agent at Home, each person’s agent, and the MyOrgWallet issuer</title>
+<desc id="d">A sequence picture with six columns: the Salt Exchange app, the workspace A2A endpoint, the private pilot MCP, the Salt Exchange organization agent at Home that governs the work, the agents of the people and of the applicant organization at Home, and the MyOrgWallet badge issuer. 1: the representative finds the organization in the register and gets a state registration badge, kept in the organization’s vault. 2: the app sends registrations.claim to the endpoint, which records it in the pilot MCP. 3: the endpoint sends work.open to the organization agent with the outcome and one step for the vetter role. 4: a vetter opens the portal; the endpoint reads work.list and the membership role. 5: the vetter’s work.take is checked by Home for role and independence. 6: the endpoint tells the pilot MCP what the vetter holds, and the registration opens only to them; the app asks the issuer for an automated check. 7: the vetter and the representative write to each other through their own agents. 8: the vetter signs a validated registration credential at Home, issued by MyOrgWallet. 9: registrations.validate is checked against the playbook’s criteria and recorded. 10: the endpoint sends work.finish with the vault’s receipt, and the outcome is met.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#8b95b5"/></marker><marker id="b" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#8b95b5"/></marker><marker id="as" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#f472b6"/></marker><marker id="bs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#f472b6"/></marker><marker id="m0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#60a5fa"/></marker><marker id="m0s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#60a5fa"/></marker><marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#a78bfa"/></marker><marker id="m1s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#a78bfa"/></marker><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#fbbf24"/></marker><marker id="m2s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#fbbf24"/></marker><marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#34d399"/></marker><marker id="m3s" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0 0 5l10 5z" fill="#34d399"/></marker>
+<style>text{font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#eef1fb}.h{font-size:30px;font-weight:700}.n{font-size:16px;font-weight:650}.t{font-size:13px;font-weight:600}.k{font-size:12px;font-weight:700}.s{font-size:13px;fill:#9aa5c7}.b{font-size:12px;font-weight:700;letter-spacing:.09em;fill:#9aa5c7}</style></defs>
+<rect width="1460" height="1400" rx="22" fill="#0b1020"/>
+<text x="40" y="52" class="h">How Salt Exchange vets an organization, with the work kept at Home</text>
+<text x="40" y="78" class="s" text-anchor="start">Salt Exchange states the outcome and records the decision. The Salt Exchange organization, at Home, governs who does the work. Each person’s own agent carries their messages.</text>
+<text x="110" y="126" text-anchor="middle" class="b" style="fill:#64748b">APP</text>
+<rect x="76" y="140" width="68" height="68" rx="17" fill="#64748b"/>
+<g transform="translate(92,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9.5h17"/><path d="M6.5 7.3h.010M9 7.3h.010"/></g>
+<text x="110" y="234" text-anchor="middle" class="n">Salt Exchange</text>
+<text x="110" y="252" text-anchor="middle" class="s">two people, two browsers</text>
+<path d="M110 262V1262" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="350" y="126" text-anchor="middle" class="b" style="fill:#60a5fa">A2A · PLAYBOOK</text>
+<rect x="316" y="140" width="68" height="68" rx="17" fill="#60a5fa"/>
+<g transform="translate(332,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="8" width="14" height="10.5" rx="3"/><path d="M12 8V4.5"/><circle cx="12" cy="3.8" r="1"/><circle cx="9.3" cy="13" r="1.2"/><circle cx="14.7" cy="13" r="1.2"/></g>
+<text x="350" y="234" text-anchor="middle" class="n">Workspace endpoint</text>
+<text x="350" y="252" text-anchor="middle" class="s">saltexchange-pilot.workspace</text>
+<path d="M350 262V1262" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="580" y="126" text-anchor="middle" class="b" style="fill:#fbbf24">PRIVATE MCP SERVER</text>
+<rect x="546" y="140" width="68" height="68" rx="17" fill="#fbbf24"/>
+<g transform="translate(562,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5v4.5M15 3.5v4.5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v3.5"/></g>
+<text x="580" y="234" text-anchor="middle" class="n">Pilot MCP</text>
+<text x="580" y="252" text-anchor="middle" class="s">claims, decisions, directory</text>
+<path d="M580 262V1262" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="830" y="126" text-anchor="middle" class="b" style="fill:#f472b6">HOME · GOVERNS THE WORK</text>
+<rect x="796" y="140" width="68" height="68" rx="17" fill="#f472b6"/>
+<g transform="translate(812,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 4.5l8 7"/><path d="M6.5 10v9.5h11V10"/><path d="M10 19.5v-5h4v5"/></g>
+<text x="830" y="234" text-anchor="middle" class="n">Organization agent</text>
+<text x="830" y="252" text-anchor="middle" class="s">saltexchange-pilot.org · its Work</text>
+<path d="M830 262V1262" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="1080" y="126" text-anchor="middle" class="b" style="fill:#34d399">HOME · EACH ONE’S OWN</text>
+<rect x="1046" y="140" width="68" height="68" rx="17" fill="#34d399"/>
+<g transform="translate(1062,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="14" rx="2"/><circle cx="12" cy="11.5" r="3"/><path d="M12 8.5v-1M7 18.5v2M17 18.5v2"/></g>
+<text x="1080" y="234" text-anchor="middle" class="n">Person agents</text>
+<text x="1080" y="252" text-anchor="middle" class="s">inboxes · the applicant’s vault</text>
+<path d="M1080 262V1262" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="1320" y="126" text-anchor="middle" class="b" style="fill:#a78bfa">A2A · ISSUER</text>
+<rect x="1286" y="140" width="68" height="68" rx="17" fill="#a78bfa"/>
+<g transform="translate(1302,156) scale(1.5)" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4.5h4v15h-4zM8.5 4.5h4v15h-4z"/><path d="M14.2 6l3.6-1 3 13.5-3.6 1z"/></g>
+<text x="1320" y="234" text-anchor="middle" class="n">MyOrgWallet</text>
+<text x="1320" y="252" text-anchor="middle" class="s">badge issuer · the register</text>
+<path d="M1320 262V1262" stroke="#3a4670" stroke-width="2" stroke-dasharray="4 7"/>
+<rect x="24" y="272" width="1412" height="180" rx="14" fill="#111933" opacity=".55"/>
+<text x="40" y="294" text-anchor="start" class="b">ASK · THE ORGANIZATION’S REPRESENTATIVE</text>
+<rect x="24" y="464" width="1412" height="156" rx="14" fill="#111933" opacity=".55"/>
+<text x="40" y="486" text-anchor="start" class="b">OPEN · THE WORK IS THE SALT EXCHANGE ORGANIZATION’S, KEPT AT HOME</text>
+<rect x="24" y="632" width="1412" height="378" rx="14" fill="#111933" opacity=".55"/>
+<text x="40" y="654" text-anchor="start" class="b">VET · A MEMBER WHO HOLDS THE VETTER ROLE</text>
+<rect x="24" y="1022" width="1412" height="232" rx="14" fill="#111933" opacity=".55"/>
+<text x="40" y="1044" text-anchor="start" class="b">DECIDE · THE RECORD, AND THE OUTCOME</text>
+<path d="M118 322H1310" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m0)"/>
+<text x="714" y="313" text-anchor="middle" class="t" style="fill:#60a5fa">myorgwallet.org.search · registration-draft</text>
+<text x="714" y="341" text-anchor="middle" class="s">then the steward approves at Home, and the issuer signs</text>
+<circle cx="140" cy="322" r="13" fill="#0b1020" stroke="#60a5fa" stroke-width="2.2"/><text x="140" y="326" text-anchor="middle" class="k">1</text>
+<path d="M1312 368H1090" fill="none" stroke="#a78bfa" stroke-width="2"  marker-end="url(#m1)"/>
+<text x="1200" y="359" text-anchor="middle" class="t" style="fill:#a78bfa">the badge</text>
+<text x="1200" y="387" text-anchor="middle" class="s">kept in the applicant’s vault</text>
+<path d="M118 414H340" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m0)"/>
+<text x="244" y="405" text-anchor="middle" class="t" style="fill:#60a5fa">registrations.claim</text>
+<circle cx="140" cy="414" r="13" fill="#0b1020" stroke="#60a5fa" stroke-width="2.2"/><text x="140" y="418" text-anchor="middle" class="k">2</text>
+<path d="M358 414H570" fill="none" stroke="#fbbf24" stroke-width="2"  marker-end="url(#m2)"/>
+<text x="465" y="405" text-anchor="middle" class="t" style="fill:#fbbf24">tools/call</text>
+<text x="465" y="433" text-anchor="middle" class="s">receipt SX-…</text>
+<path d="M358 514H820" fill="none" stroke="#f472b6" stroke-width="2"  marker-end="url(#as)"/>
+<text x="624" y="505" text-anchor="middle" class="t" style="fill:#f472b6">work.open</text>
+<text x="624" y="533" text-anchor="middle" class="s">the outcome, and one step for the role vetter · as the representative</text>
+<circle cx="380" cy="514" r="13" fill="#0b1020" stroke="#f472b6" stroke-width="2.2"/><text x="380" y="518" text-anchor="middle" class="k">3</text>
+<rect x="699" y="550" width="262" height="50" rx="10" fill="#0b1020" stroke="#f472b6" stroke-width="1.6"/>
+<text x="830" y="566" text-anchor="middle" class="s">records the request, adopts it and</text>
+<text x="830" y="582" text-anchor="middle" class="s">plans it as its own endeavor</text>
+<path d="M118 682H340" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m0)"/>
+<text x="244" y="673" text-anchor="middle" class="t" style="fill:#60a5fa">organizations.portal</text>
+<circle cx="140" cy="682" r="13" fill="#0b1020" stroke="#60a5fa" stroke-width="2.2"/><text x="140" y="686" text-anchor="middle" class="k">4</text>
+<path d="M358 682H820" fill="none" stroke="#f472b6" stroke-width="2"  marker-end="url(#as)"/>
+<text x="610" y="673" text-anchor="middle" class="t" style="fill:#f472b6">work.list · org.membership.role</text>
+<text x="610" y="701" text-anchor="middle" class="s">what this person may take, and what they hold</text>
+<path d="M118 750H820" fill="none" stroke="#f472b6" stroke-width="2"  marker-end="url(#as)"/>
+<text x="484" y="741" text-anchor="middle" class="t" style="fill:#f472b6">work.take</text>
+<text x="484" y="769" text-anchor="middle" class="s">Home checks the vetter role and independence from the requester</text>
+<circle cx="140" cy="750" r="13" fill="#0b1020" stroke="#f472b6" stroke-width="2.2"/><text x="140" y="754" text-anchor="middle" class="k">5</text>
+<path d="M358 818H570" fill="none" stroke="#fbbf24" stroke-width="2"  marker-end="url(#m2)"/>
+<text x="479" y="809" text-anchor="middle" class="t" style="fill:#fbbf24">tools/call · homeHolds</text>
+<text x="479" y="837" text-anchor="middle" class="s">opens only to its holder</text>
+<circle cx="380" cy="818" r="13" fill="#0b1020" stroke="#fbbf24" stroke-width="2.2"/><text x="380" y="822" text-anchor="middle" class="k">6</text>
+<path d="M118 872H1310" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m0)"/>
+<text x="960" y="863" text-anchor="middle" class="t" style="fill:#60a5fa">myorgwallet.org.vet</text>
+<text x="960" y="891" text-anchor="middle" class="s">the register and published attestations, scored</text>
+<path d="M118 942H1070" fill="none" stroke="#34d399" stroke-width="2"  marker-end="url(#m3)"/>
+<text x="654" y="933" text-anchor="middle" class="t" style="fill:#34d399">messaging.send · inbox.get</text>
+<text x="654" y="961" text-anchor="middle" class="s">as each person, through their own agent; Salt Exchange keeps no message</text>
+<circle cx="140" cy="942" r="13" fill="#0b1020" stroke="#34d399" stroke-width="2.2"/><text x="140" y="946" text-anchor="middle" class="k">7</text>
+<path d="M118 1072H1310" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m0)"/>
+<text x="714" y="1063" text-anchor="middle" class="t" style="fill:#60a5fa">myorgwallet.validation.issue</text>
+<text x="714" y="1091" text-anchor="middle" class="s">the vetter signs at Home; the validated credential goes to the applicant’s vault</text>
+<circle cx="140" cy="1072" r="13" fill="#0b1020" stroke="#60a5fa" stroke-width="2.2"/><text x="140" y="1076" text-anchor="middle" class="k">8</text>
+<path d="M118 1134H340" fill="none" stroke="#60a5fa" stroke-width="2"  marker-end="url(#m0)"/>
+<text x="244" y="1125" text-anchor="middle" class="t" style="fill:#60a5fa">registrations.validate</text>
+<circle cx="140" cy="1134" r="13" fill="#0b1020" stroke="#60a5fa" stroke-width="2.2"/><text x="140" y="1138" text-anchor="middle" class="k">9</text>
+<path d="M358 1134H570" fill="none" stroke="#fbbf24" stroke-width="2"  marker-end="url(#m2)"/>
+<text x="465" y="1125" text-anchor="middle" class="t" style="fill:#fbbf24">criteria, then tools/call</text>
+<text x="465" y="1153" text-anchor="middle" class="s">decision recorded · listed</text>
+<path d="M358 1196H820" fill="none" stroke="#f472b6" stroke-width="2"  marker-end="url(#as)"/>
+<text x="624" y="1187" text-anchor="middle" class="t" style="fill:#f472b6">work.finish</text>
+<text x="624" y="1215" text-anchor="middle" class="s">evidence: the vault’s receipt · the outcome is met</text>
+<circle cx="380" cy="1196" r="13" fill="#0b1020" stroke="#f472b6" stroke-width="2.2"/><text x="380" y="1200" text-anchor="middle" class="k">10</text>
+<path d="M342 1236H120" fill="none" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/>
+<text x="230" y="1227" text-anchor="middle" class="s">validated and listed</text>
+<path d="M40 1296h44" stroke="#60a5fa" stroke-width="2" marker-end="url(#m0)"/><text x="98" y="1300" class="s" text-anchor="start">an A2A message: to the workspace, or to the issuer</text>
+<path d="M460 1296h44" stroke="#f472b6" stroke-width="2" marker-end="url(#as)"/><text x="518" y="1300" class="s" text-anchor="start">the organization’s work at Home: work.*</text>
+<path d="M880 1296h44" stroke="#34d399" stroke-width="2" marker-end="url(#m3)"/><text x="938" y="1300" class="s" text-anchor="start">a person’s own messages at Home</text>
+<path d="M40 1324h44" stroke="#fbbf24" stroke-width="2" marker-end="url(#m2)"/><text x="98" y="1328" class="s" text-anchor="start">MCP tool call to the pilot’s records</text>
+<path d="M460 1324h44" stroke="#a78bfa" stroke-width="2" marker-end="url(#m1)"/><text x="518" y="1328" class="s" text-anchor="start">a credential, to its holder’s vault</text>
+<path d="M880 1324h44" stroke="#8b95b5" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#a)"/><text x="938" y="1328" class="s" text-anchor="start">a reply</text>
+<text x="1420" y="1374" text-anchor="end" class="s">faithnet.estate/architecture/papers</text>
+</svg>

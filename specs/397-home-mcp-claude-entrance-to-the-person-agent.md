@@ -314,12 +314,22 @@ she signs as before.
 
 ### 11.1 Who may request `act`
 
-Only a registration the OPERATOR allowed: one that presented `ACT_REGISTRATION_SECRET` (`x-act-registration`) at
-`/oauth/register`, a client id in `ACT_CLIENT_IDS`, or — for a host that registers itself afresh on every attempt
-(Meta Muse did, 2026-10-01) — a registration whose EVERY redirect URI is in `ACT_REDIRECT_URIS`: the redirect URI is
-where the authorization code goes, so naming it names the party, and PKCE binds the code to the requester. The
-flag otherwise lives on the client row and nowhere else. Claude's
-dynamic registration cannot request it (`invalid_scope`); the `home-mcp` client's allowed templates stay
+Only a registration the PERSON allowed, for HERSELF: in her own Home session she allows it
+(`POST /oauth/clients/:id/act`, `Authorization: Bearer <her Home session>`); the Worker learns who she is from the Home's
+own `GET /me/profile` under that session (signature, audience, revocation — the Home's verifier, not a copy) and adds her
+agent to the client row's `act_by`. Her allowance is hers alone: bob's allowance never lets alice act through the same
+registration, and her view of the registrations never shows who else allowed one. No operator secret exists (owner rule:
+the only keys are the key vault's and the town chain's setup keys; one mechanism per job, ADR-0013).
+
+`/oauth/authorize` refuses scope `act` for a registration NOBODY allowed (the Worker never sees her Home cookie, so it
+cannot know who will sign); `/oauth/callback` (and `/oauth/demo-connect`) refuses it, before anything of hers is
+sealed, when the person the id_token names is not among those who allowed it. Two exceptions, both public and neither a
+secret: this Worker's own curated key client (`home-mcp-key`, §11.4 — the person mints every key herself), and — for a
+host that registers itself afresh on every attempt (Meta Muse did, 2026-10-01), so no person can allow the
+registration before it exists — a registration whose EVERY redirect URI is in `ACT_REDIRECT_URIS`: the redirect URI is
+where the authorization code goes, so naming it names the party, and PKCE binds the code to the requester. Nothing in
+the registration body can set any of this. Claude's dynamic registration, which nobody allowed, cannot request it
+(`invalid_scope`); the `home-mcp` client's allowed templates stay
 `ask-as-me` only. A stolen ASK key still cannot pay: the act wires name the ACT key.
 
 ### 11.2 Boundaries
@@ -340,10 +350,11 @@ neither the act wire nor a signature.
 ### 11.4 Hosts that register themselves, and hosts that cannot finish OAuth
 
 A host that registers itself (RFC 7591) from inside its own flow — Meta Muse builds its connector on its own VM —
-cannot present the operator's secret. So the operator **lists** this Worker's registrations (`GET /oauth/clients`)
-and **allows one** for scope `act` (`POST /oauth/clients/:id/act`), both under `x-act-registration`
-(`scripts/home-mcp-act-client.mts list | allow | deny`). The flag lives on the client row; the registration body can
-never set it; the person still signs the act consent at her Home when the host re-authorizes with `ask act`.
+cannot carry anything privileged. So the PERSON, in her own Home session, **lists** this Worker's registrations
+(`GET /oauth/clients`) and **allows one** for scope `act` for herself (`POST /oauth/clients/:id/act`), both under
+`Authorization: Bearer <her Home session>` (`scripts/home-mcp-act-client.mts list | allow | deny`, which signs a demo
+person in). Her allowance lives on the client row's `act_by`; the registration body can never set it; she still signs
+the act consent at her Home when the host re-authorizes with `ask act`.
 
 A host that cannot complete the code exchange and asks for "an API key or a header" gets a **connection key** the
 PERSON mints at `/connect/key` in her own browser: the same authorization at her Home with the Worker as its own

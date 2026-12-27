@@ -10,7 +10,7 @@
 //   GET  ?communityId=… → { listings } (member/steward-gated by the DO; the UI's join card
 //        already tolerates a non-ok roster read)
 //   POST { action:'publish', listing } | { action:'revoke', communityId } → { ok } | { error }
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import type { Address } from '@agenticprimitives/types';
 import type { DirectoryListingV1 } from '@agenticprimitives/fabric/messaging';
 import { importJwks } from '@agenticprimitives/connect';

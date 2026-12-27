@@ -27,6 +27,84 @@ its own host and its own Durable Objects.
 - **Runtimes of its own.** A member's runtime is woken when a message is admitted, paired by a single-use code, and
   continues its own parked run under a chain derived from a standing grant.
 
+## The mailbox challenge (spec 465 §6.3 rule 2)
+
+A private Worker makes, mails and checks the sign-in code, and signs a receipt
+(`MailboxChallengeReceiptV1`, `apps/shared/src/mailbox-receipt.ts`) for a correct one. The Home binds it as
+`MAILBOX_CHALLENGE` and then never holds the expected code. No estate is configured for it: the block below is an
+example and is in no wrangler file.
+
+```toml
+# name = "<estate>-mailbox-challenge"
+# main = "src/evidence/mailbox-challenge-worker.ts"
+# compatibility_date = "2026-09-01"
+# compatibility_flags = ["nodejs_compat"]
+# workers_dev = false
+# preview_urls = false
+# routes = []                              # service binding only
+#
+# [[send_email]]
+# name = "SEND_EMAIL"                      # the mail credential lives here, not on the Home
+#
+# [[durable_objects.bindings]]
+# name = "MAILBOX_CHALLENGES"
+# class_name = "MailboxChallengeDO"        # one object per address commitment
+# [[durable_objects.bindings]]
+# name = "MAILBOX_RECEIPTS"
+# class_name = "MailboxReceiptLedgerDO"    # one object per receipt jti
+# [[migrations]]
+# tag = "v1"
+# new_classes = ["MailboxChallengeDO", "MailboxReceiptLedgerDO"]
+#
+# [vars]
+# EMAIL_FROM = "<sender on a zone onboarded to Email Sending>"
+# MAIL_BRAND = "<the name the mail is signed with>"
+# MAILBOX_ESTATE = "<estate id>"
+# MAILBOX_ORIGIN = "https://<the Home's origin>"
+# MAILBOX_AUDIENCE = "<the estate's issuance audience>"
+# MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"…","y":"…"}'   # public; every consumer pins the same value
+# MAILBOX_RECEIPT_SIGNER = "worker-key"    # or "key-service"
+#
+# Secrets: MAILBOX_COMMITMENT_KEY (32 random bytes, base64url) and, for worker-key, MAILBOX_RECEIPT_PRIVATE_JWK.
+# For key-service: AKCS_BASE_URL, AKCS_TENANT_ID, AKCS_MAILBOX_TOKEN, AKCS_MAILBOX_KEY_ID and a MAILBOX_EVIDENCE
+# service binding. The key service has no rule for this record yet, so worker-key is the one that works today.
+#
+# On the Home's Worker:
+# [[services]]
+# binding = "MAILBOX_CHALLENGE"
+# service = "<estate>-mailbox-challenge"
+# plus vars MAILBOX_RECEIPT_JWK, MAILBOX_RECEIPT_ESTATE, MAILBOX_RECEIPT_ORIGIN, MAILBOX_RECEIPT_AUDIENCE.
+```
+
+## The estate's issuance chain (Ring 0 spec 465 §6.2.3)
+
+An estate credential is signed only under a chain of two delegations: the issuer
+agent's standing wire to an approver key, approved on chain once, and the
+approver's child for one credential, valid 300 seconds and used once. Four
+parties check it, each with its own pins and its own reads. None of them is the
+estate runtime.
+
+| Party | Where | Entry |
+| --- | --- | --- |
+| Standing wire ceremony | operator's console, once | `src/evidence/issuance-standing.ts` `buildIssuanceStanding` |
+| Approver | private Worker, bound only by the authority | `src/evidence/estate-approver-worker.ts`, `wrangler.estate-approver.toml` |
+| Authority (policy) | private Worker, bound only by the runtime as `ESTATE_CREDENTIAL_EVIDENCE` | `src/evidence/estate-authority-worker.ts`, `wrangler.estate-authority.toml` |
+| Estate station | a process on the operator's host, loopback port 8791 | `src/evidence/estate-server.ts` over `estate-evidence-broker.ts` |
+| Estate station, publication | a second process on the operator's host, loopback port 8799 | `src/evidence/estate-publication-server.ts` over `estate-publication-broker.ts` |
+
+The station signs the issuance evidence with the host's managed key and asks the
+key service for the issuing signature itself, with a 30-second token from the
+estate's own exchange. The runtime gets back a signature over one credential
+and holds no caller for the estate's keys. Both wrangler files are templates:
+an estate's release replaces each `replace-` name. Without the
+`ESTATE_CREDENTIAL_EVIDENCE` binding the runtime behaves as before.
+
+The publication process signs the estate's three status lists and its status
+revision for the vault's clock, and an accreditor's status list for a
+configured entry. The approver's key is on the shared key service. Every
+binding, variable, secret and host file is listed in
+[Where each signature is made](../../docs/runbooks/connect-credential-acts.md#where-each-signature-is-made).
+
 ## Deploy: the vault goes first
 
 This runtime reads every owner's Library index through the vault's catalog door (`get_catalog_records` /

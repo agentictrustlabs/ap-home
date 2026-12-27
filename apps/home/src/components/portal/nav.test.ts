@@ -381,3 +381,19 @@ describe('owner 2026-10-01 — the Developer tools pane', () => {
     expect(developerPane().map((g) => g.heading)).toEqual(['Developer tools', 'Evals', 'The kit']);
   });
 });
+
+describe('Credentials (badges) sits directly above Records — for a person and an organization', () => {
+  const ids = (scope: Parameters<typeof buildNav>[2], rel: 'steward' | 'member' | 'self' = 'steward') =>
+    buildNav(whitelabel, {}, scope, rel).flatMap((g) => g.items).map((i) => i.id);
+  it('person and org steward: the row is immediately before Records', () => {
+    for (const scope of [PERSON, ORG_SCOPE]) {
+      const l = ids(scope);
+      expect(l.indexOf('credentials')).toBeGreaterThanOrEqual(0);
+      expect(l.indexOf('credentials') + 1).toBe(l.indexOf('records-all'));
+    }
+  });
+  it('not a service, and not a persona (the page reads the connected person)', () => {
+    expect(ids(SVC_SCOPE)).not.toContain('credentials');
+    expect(ids({ kind: 'persona', agent: '0xcc2a1645a6cc450a48585d86c4631cfa178aa262' })).not.toContain('credentials');
+  });
+});

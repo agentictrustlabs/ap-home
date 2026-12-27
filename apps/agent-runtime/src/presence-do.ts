@@ -9,6 +9,7 @@ type Op =
   | { op: 'beat'; entry: PresenceEntry }
   | { op: 'gone'; app: string; forget?: boolean }
   | { op: 'read' }
+  | { op: 'requests'; app: string; allow?: boolean }
   | { op: 'recent' };
 
 const KEY = 'presence:entries';
@@ -27,6 +28,16 @@ export class PresenceDO {
     const op = (await request.json().catch(() => null)) as Op | null;
     if (!op) return json({ error: 'bad op' }, 400);
     const now = Date.now();
+    // A short-lived permission to display pending requests in one app.
+    // Only the expiry lives here. Losing this object closes the window.
+    if (op.op === 'requests') {
+      const key = 'presence:requests:' + op.app;
+      if (op.allow === true) await this.state.storage.put(key, now + 60 * 60_000);
+      if (op.allow === false) await this.state.storage.delete(key);
+      const until = await this.state.storage.get<number>(key) ?? 0;
+      if (until && until <= now) await this.state.storage.delete(key);
+      return json({ until: until > now ? until : 0 });
+    }
     if (op.op === 'read') return json({ entries: livePresence(await this.entries(), now) });
     const recent = (await this.state.storage.get<RecentEntry[]>(RECENT_KEY)) ?? [];
     if (op.op === 'recent') return json({ recent: foldRecent(recent, { app: '', at: now, until: now }, now) });

@@ -4,6 +4,18 @@ export default defineConfig({
   // A suite that drives the Home's own ceremonies against a real InteractionsDO (grant-store-real-builder) reaches modules
   // that import .tsx files; Next leaves JSX untransformed (`jsx: preserve`), so transform it here as the Home's suite does.
   oxc: { jsx: { runtime: 'automatic' } },
+  // Keep pnpm's git dependency path (which contains a literal #) out of Vite's
+  // URL parser. Node resolves the package's actual exports via the workspace link.
+  plugins: [{
+    name: 'ap-network-native-import',
+    enforce: 'pre',
+    resolveId(id) {
+      if (/^ap-network(\/(friends|proof|ethereum))?$/.test(id)) {
+        const name = id.split('/')[1] ?? 'index';
+        return new URL('./node_modules/ap-network/dist/' + name + '.js', import.meta.url).pathname;
+      }
+    },
+  }],
   resolve: {
     alias: {
       // The workflow adapter imports Cloudflare's runtime modules, which only exist inside a Worker.

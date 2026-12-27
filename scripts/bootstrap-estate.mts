@@ -38,13 +38,14 @@ const token = process.env.CHAIN_APP_TOKEN;
 // WHICH CHAIN. An estate belongs to a town, and a town is a chain (ap-town second-town runbook), so the
 // addresses come from that chain's deployment file rather than from constants — the factory in particular,
 // because a service agent's address is CREATE2 over it and the two chains' factories differ.
-const RPC = arg('--rpc') ?? (token ? `https://rpc.faithnet.io?k=${token}` : '');
+// The town's gateway: CHAIN_GATEWAY_URL when the build names one (a town from its descriptor), else faithchain's.
+const RPC = arg('--rpc') ?? (token ? `${(process.env.CHAIN_GATEWAY_URL ?? 'https://rpc.faithnet.io').replace(/\/$/, '')}/?k=${token}` : '');
 if (!RPC) { console.error('CHAIN_APP_TOKEN (faithchain) or --rpc <url> is required'); process.exit(1); }
 // `--deployment <name>` reads the PUBLISHED package, which is what a product repo should normally do.
 // `--deployment-file <path>` is for a chain whose addresses have not shipped in a release yet — a new town's
 // file exists in Ring 0 before the next publish, and waiting for a release to charter an estate would be the
 // tail wagging the dog. Said as a separate flag rather than a silent fallback, so the log shows which it was.
-const deploymentFile = arg('--deployment-file');
+const deploymentFile = arg('--deployment-file') ?? process.env.DEPLOYMENT_FILE;
 const deploymentName = arg('--deployment') ?? 'faithchain';
 const resolveFrom = createRequire(import.meta.url);
 const deploymentPath = deploymentFile

@@ -26,6 +26,7 @@ export const homeProjectOf = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'ho
 export type EstateDeclaration = {
   id: string;
   homeHost: string;
+  homeProvider?: 'cloudflare' | 'vercel';
   /** The Vercel project that serves the Home, when it is not `<id>-home` (impact-agent's is `imb-home`). Scripts that write
    *  the Home's settings take the project from here (`homeProjectOf`), never from a guess. */
   homeProject?: string;
@@ -47,6 +48,15 @@ export type EstateDeclaration = {
    *  estate; an estate without one gets no statement at all (`scripts/aims-statement.mts` refuses), never one about
    *  another agent. */
   agents?: { harness?: string; interactions?: string; estate?: string; registry?: string };
+  /** OUTPUT of the build's `issuer` step (spec 461 §8.2): the estate's issuer — its agent, its anchored facet
+   *  documents and their anchors (`ap.estate-issuer.v1`, apps/shared/src/estate-issuer.ts). Public data only: the keys
+   *  stay in the key vault. The runtime serves the issuer's DID document and status lists from the derived `ISSUER`. */
+  issuer?: { type: 'ap.estate-issuer.v1'; statusMode: 'bootstrap' | 'vault'; agent: string; chainId: number; attestationRegistry: string; facets: unknown[] };
+  /** Public revision pin and digest of the estate-specific private publisher installation. */
+  issuerPublication?: {
+    service:string; installation:string;
+    revision:{keyId:string; akcsKeyId:string; publicKeyJwk:{kty:'EC';crv:'P-256';x:string;y:string}};
+  };
   /** Spec 450 §2 / §10 — what this estate DECLARES for its AIMS conformance statement. Only absences: an input whose
    *  producer does not exist yet is declared `{ available: false, reason }` here (the generator lets the estate
    *  declaration declare an absence and NEVER a clearing value — an absence holds its condition's blocker). */
@@ -77,6 +87,80 @@ export type EstateDeclaration = {
    *  back AND as one stretch of the chain, and only then deletes them. No `retentionDays`: the runtime Worker is at the
    *  text-binding limit and takes no `AUDIT_RETENTION_DAYS` (the shared default, 30, applies). */
   runtimeAuditArchive?: { bucket: string };
+  /** Spec 460 — what the estate pays for its people, on a town that joined the federation coin. The one-click build's
+   *  `federation` step reads it (scripts/estate-oneclick/federation.mts); absent, the estate pays nothing: a daily cap
+   *  of 1000 APrim on first configuration, the allowance left at 0, no rules. Amounts are whole APrim; `rules` are the
+   *  Home's estate-services rules ({ id, badge, limit, kinds }). Absent amounts are left as they are on chain. */
+  estateServices?: { dailyCap?: string; limit?: string; rules?: unknown[] };
+  /** What an approved credential release bound on this estate's Workers, declared so every builder deploy carries it
+   *  (`releaseBindingFindings`). The builder writes it into the estate's own settings (`--only release-bindings`, and the
+   *  Home's generated config); `check:estate-shape` holds the settings to it. Public values and Worker names only. */
+  releaseBindings?: ReleaseBindings;
+};
+
+/**
+ * RELEASE BINDINGS. A credential release (Email Verified, Name Registered, Estate Member) binds private Workers and
+ * public pins on an estate's runtime and Home. `env-blocks.mts` never copies them from a sibling estate, so before this
+ * declaration they existed only on the live Workers, and a plain `wrangler deploy` of the estate's block removed them
+ * (ap1-estate, 2026-12-25: ten runtime bindings and one Home variable). Declared here, they are the estate's own:
+ *   runtime.vars       plain variables of `[env.<id>.vars]`
+ *   runtime.services   `[[env.<id>.services]]` bindings, binding name to Worker name (no entrypoint)
+ *   home.vars          plain variables of the Cloudflare Home's generated config
+ * The names are a closed list: this is not a second `extras`.
+ */
+export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string> } };
+export const RELEASE_RUNTIME_VAR = /^FEDERATED_(HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/;
+export const RELEASE_RUNTIME_SERVICE = /^(FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|NAME_HOLDER|NAME_ISSUERS)|HOLDER_HOME_AUTH)$/;
+export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL)$/;
+const secretShaped = (text: string) => /"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
+/** What is wrong with a declaration's release bindings. Empty when it declares none. */
+export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): { what: string; detail: string }[] => {
+  const out: { what: string; detail: string }[] = [];
+  const r = d.releaseBindings;
+  if (r === undefined) return out;
+  const bad = (what: string, detail: string) => out.push({ what: `releaseBindings.${what}`, detail });
+  if (!r || typeof r !== 'object' || Object.keys(r).some((k) => k !== 'runtime' && k !== 'home')) { bad('', 'takes runtime and home, nothing else'); return out; }
+  if (Object.keys(r.runtime ?? {}).some((k) => k !== 'vars' && k !== 'services') || Object.keys(r.home ?? {}).some((k) => k !== 'vars')) bad('', 'runtime takes vars and services; home takes vars');
+  const text = (where: string, k: string, v: unknown) => {
+    if (typeof v !== 'string' || !v || /[\n\r]/.test(v) || (v.includes("'") && v.includes('"')) || /\s#/.test(v)) bad(`${where}.${k}`, 'must be one line of text that a TOML string can hold (no line break, not both quote kinds, no " #")');
+    else if (secretShaped(v)) bad(`${where}.${k}`, 'holds something shaped like a secret: a declaration is public');
+  };
+  for (const [k, v] of Object.entries(r.runtime?.vars ?? {})) {
+    if (!RELEASE_RUNTIME_VAR.test(k)) bad(`runtime.vars.${k}`, 'is not a release variable of the runtime (an estate\'s own product choice is an extra)');
+    else if (k in (d.extras ?? {})) bad(`runtime.vars.${k}`, 'is also declared as an extra: declare it once');
+    else text('runtime.vars', k, v);
+  }
+  for (const [k, v] of Object.entries(r.runtime?.services ?? {})) {
+    if (!RELEASE_RUNTIME_SERVICE.test(k)) bad(`runtime.services.${k}`, 'is not a release service binding of the runtime');
+    else if (typeof v !== 'string' || !/^[a-z0-9-]{1,63}$/.test(v) || v === `${d.id}-runtime`) bad(`runtime.services.${k}`, 'must name a Worker other than this estate\'s runtime');
+  }
+  for (const [k, v] of Object.entries(r.home?.vars ?? {})) {
+    if (!RELEASE_HOME_VAR.test(k)) bad(`home.vars.${k}`, 'is not a release variable of the Home');
+    else if (d.homeProvider !== 'cloudflare') bad(`home.vars.${k}`, 'only a Cloudflare Home has a generated config to carry it');
+    else text('home.vars', k, v);
+  }
+  for (const [where, vars] of [['runtime', r.runtime?.vars], ['home', r.home?.vars]] as const) {
+    const v = vars?.FEDERATED_PROTECTED_NAMING;
+    if (v !== undefined && v !== 'true' && v !== 'false') bad(`${where}.vars.FEDERATED_PROTECTED_NAMING`, 'is true or false');
+  }
+  const [rn, hn] = [r.runtime?.vars?.FEDERATED_PROTECTED_NAMING, r.home?.vars?.FEDERATED_PROTECTED_NAMING];
+  if (rn !== undefined && hn !== undefined && rn !== hn) bad('home.vars.FEDERATED_PROTECTED_NAMING', `the Home says ${hn} and the runtime says ${rn}: one switch, one value`);
+  const origin = r.runtime?.vars?.FEDERATED_HOME_ORIGIN;
+  if (origin !== undefined && origin !== `https://${d.homeHost}`) bad('runtime.vars.FEDERATED_HOME_ORIGIN', `must be this estate's Home, https://${d.homeHost}`);
+  const email = r.home?.vars?.ESTATE_EMAIL_CREDENTIAL;
+  if (email !== undefined && email !== 'true' && email !== 'false') bad('home.vars.ESTATE_EMAIL_CREDENTIAL', 'is true or false');
+  return out;
+};
+/** One env's `[[env.<name>.services]]` bindings out of a wrangler.toml: binding name to `service` or `service#entrypoint`. */
+export const wranglerServices = (tomlPath: string, env: string): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const section of readFileSync(tomlPath, 'utf8').split(/(?=^\s*\[)/m)) {
+    if (!section.trimStart().startsWith(`[[env.${env}.services]]`)) continue;
+    const field = (k: string) => new RegExp(`^\\s*${k}\\s*=\\s*["']([^"']+)["']`, 'm').exec(section)?.[1];
+    const binding = field('binding'), service = field('service'), entrypoint = field('entrypoint');
+    if (binding && service) out[binding] = service + (entrypoint ? `#${entrypoint}` : '');
+  }
+  return out;
 };
 
 /** The binding name the vault reads (`env.AUDIT_ARCHIVE`) and the floor its code enforces (src/audit-retention.ts). */
@@ -242,16 +326,16 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
   const start = lines.findIndex((l) => l.trim() === `[env.${env}.vars]`);
   if (start < 0) throw new Error(`${tomlPath} has no [env.${env}.vars] — stamp the estate first`);
   let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) if (lines[i].trim().startsWith('[')) { end = i; break; }
+  for (let i = start + 1; i < lines.length; i++) if (lines[i]!.trim().startsWith('[')) { end = i; break; }
   const want = `${key} = ${value.includes('"') ? `'${value}'` : `"${value}"`}`;
   const before = wranglerVars(tomlPath, env)[key];
   const at = lines.slice(start + 1, end).findIndex((l) => new RegExp(`^${key}\\s*=`).test(l.trim()));
   if (at >= 0) {
-    if (lines[start + 1 + at].trim() === want) return { before, changed: false };
+    if (lines[start + 1 + at]!.trim() === want) return { before, changed: false };
     lines[start + 1 + at] = want;
   } else {
     let last = end - 1;
-    while (last > start && !lines[last].trim()) last--;
+    while (last > start && !lines[last]!.trim()) last--;
     lines.splice(last + 1, 0, want);
   }
   writeFileSync(tomlPath, lines.join('\n'));
@@ -262,13 +346,13 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
 export const AIMS_ABSENT_INPUTS = ['keyService', 'contracts', 'durableResume', 'missingAdapters', 'httpSignatureProfile'] as const;
 export type AimsAbsentInput = (typeof AIMS_ABSENT_INPUTS)[number];
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-/** The absences every estate declares TODAY (2026-12-04), each with the work that ends it. A new estate gets these from
- *  the builder; an input leaves this list only when its producer exists and the estate's statement reads it from there. */
+/** A new estate inherits these absences from the builder. Remove an input only when the estate's statement
+ *  reads it from its producer. */
 export const AIMS_DEFAULT_ABSENCES: Readonly<Record<AimsAbsentInput, string>> = {
-  keyService: "the key service (faithkms) caller profile estate-runtime grants RAW_32_BYTE_DIGEST and EIP7702_AUTHORIZATION to every key it reaches, role keys included, and the key service publishes no signed policy a statement could cite (aims-w2 D11)",
-  contracts: "no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)",
+  keyService: "the key service's signed caller policy (faithkms GET /v1/policy, served by the estate runtime at /key-service/policy) is not read yet: the absence is removed once the key service that publishes it runs, its policy signer is pinned (town profile kms.policySigner) and the estate's runtime caller holds no RAW_32_BYTE_DIGEST or EIP7702_AUTHORIZATION (spec 441 W6)",
+  contracts: "Home lacks a trusted source of automated audit ledger evidence for the deployed contract generation. A separate run must verify closure of applicable findings and passing gates after the production switches are set (ADR-0064).",
   durableResume: "the agent runtime parks runs and resumes them across turns (approvals, act-as-me), and durable resume across turns is PREVIEW until spec 451 (aims-w2 D12)",
-  missingAdapters: "no adapter-census gate is a producer yet; the pinned playbooks load under missingAdapter 'report' until the ~/skills adapter declarations are recompiled by the corpus service and re-pinned (aims-w2 H14)",
+  missingAdapters: "the adapter census (verify-aims-adapter-census) is not green for this estate yet: the pinned playbooks load under missingAdapter 'report' until the ~/skills adapter declarations are republished, recompiled by the corpus service and re-pinned (aims-w2 H14); aims-statement --census replaces this absence once a green census exists",
   httpSignatureProfile: "no door of this estate verifies RFC 9421 signatures: the estate's A2A door admits on agent assertions and the federation doors on request proofs and DPoP (aims-w2 F2, D7)",
 };
 
@@ -299,9 +383,8 @@ export type EstateStage = 'development' | 'production';
 export const DEMO_SETTINGS = ['DEMO_PERSONAS_ENABLED', 'DEMO_PERSONA_SYSTEM_SIGNING'] as const;
 export type DemoSetting = (typeof DEMO_SETTINGS)[number];
 
-/** The demo settings a NEW development estate is declared with: on. Demo people must keep doing on a development
- *  estate everything they do today (spec 448 §0, 2026-12-02). */
-export const DEVELOPMENT_HOME_SETTINGS: Record<DemoSetting, 'true'> = { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' };
+/** A new estate can be internet-facing from its first build. Keep demo identities off. */
+export const DEVELOPMENT_HOME_SETTINGS: Record<DemoSetting, 'false'> = { DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false' };
 
 /** The Home's demo settings, as the declaration decides them. A production estate is off whatever it says (and
  *  `demoSettingFindings` fails it for saying otherwise); a development estate gets exactly what it declares. */
@@ -388,7 +471,10 @@ export const ESTATES_DIR = 'estates';
  */
 export const deploymentRecord = (d: EstateDeclaration): { file: string; record: Deployment | null } => {
   const name = d.deployment ?? d.town;
-  const file = join('node_modules', '@agenticprimitives', 'contracts', `deployments-${name}.json`);
+  // A town that publishes a descriptor: its record is the one the build checked against the town's signature
+  // (scripts/estate-oneclick/town.mts sets DEPLOYMENT and DEPLOYMENT_FILE), not one shipped in the npm package.
+  const own = process.env.DEPLOYMENT_FILE && process.env.DEPLOYMENT === name ? process.env.DEPLOYMENT_FILE : null;
+  const file = own ?? join('node_modules', '@agenticprimitives', 'contracts', `deployments-${name}.json`);
   try { return { file, record: JSON.parse(readFileSync(file, 'utf8')) as Deployment }; } catch { return { file, record: null }; }
 };
 
@@ -428,6 +514,9 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   };
   if (d.agents?.harness) vars.HARNESS_AGENT_SA = d.agents.harness;
   if (d.agents?.interactions) vars.INTERACTIONS_SERVICE_SA = d.agents.interactions;
+  // Spec 461 §8.2 — the issuer the `issuer` step published (compact JSON: a wrangler var is one line).
+  if (d.issuer) vars.ISSUER = JSON.stringify(d.issuer);
+  if (d.issuerPublication) vars.ISSUER_PUBLICATION_PINS=JSON.stringify(d.issuerPublication);
   for (const k of RUNTIME_DECLARED_SETTINGS) {
     const v = d.runtimeSettings?.[k];
     if (v === undefined) continue;
@@ -490,6 +579,21 @@ const CHAIN_JSON_VARS: Record<string, string> = {
 export type Deployment = Record<string, unknown>;
 
 /**
+ * THE TOWN'S PAYMASTER SERVICE, as its record says. A generation-5 town whose record names a paymaster
+ * `verifyingSigner` (AP Studio `town operational-keys` writes it, after the town's chain gateway signs with that key —
+ * ap-town chain-gateway `pm_getPaymasterData`) sponsors only operations its gateway signed once dev mode is off, so its
+ * estates ask the gateway: "chain-gateway". No verifying signer in the record: null, and nothing asks (a dev-mode
+ * paymaster). The record is the setting — the build never probes the gateway or the chain to decide (ADR-0013).
+ */
+export const paymasterServiceForDeployment = (dep: Deployment): 'chain-gateway' | null => {
+  const v = dep.verifyingSigner;
+  if (typeof v !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(v) || /^0x0{40}$/.test(v)) return null;
+  // The gateway computes the generation-5 preimage; a record of another generation is not a town it signs for.
+  if (Number(dep.contractsGeneration) !== 5) return null;
+  return 'chain-gateway';
+};
+
+/**
  * The chain vars an estate on this deployment must carry. A key the deployment does not have is SKIPPED and
  * reported, never emitted empty: a contract address that is present but blank is worse than one that is
  * absent, because the absent one fails at boot and the blank one fails at the first call.
@@ -510,6 +614,9 @@ export const townVarsFromDeployment = (dep: Deployment): { vars: Record<string, 
     if (v && typeof v === 'object') vars[name] = JSON.stringify(v);
     else missing.push(`${name} (${key})`);
   }
+  // Present only when the town's paymaster verifies signatures; absent is a setting too (no service), never "missing".
+  const pm = paymasterServiceForDeployment(dep);
+  if (pm) vars.PAYMASTER_SERVICE = pm;
   return { vars, missing };
 };
 
@@ -562,7 +669,12 @@ export const REQUIRED_KEY_IDS = ['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID'
  * THE SECRETS NO ESTATE MAY HOLD (441 D3). Not "discouraged": a raw private key in a Worker secret is the one
  * divergence between our two estates where one side is simply worse, and the gate names it by name.
  */
+export const evidencePlaintextForbidden = (name: string) =>
+  name === 'CREDENTIAL_EVIDENCE' || name === 'AKCS_CREDENTIAL_ISSUE_TOKEN' || /^(?:ISSUANCE|PRESENTATION)_EVIDENCE_(?:ES256_KEY|ISSUER|AUDIENCE)$/.test(name);
+
 export const FORBIDDEN_SECRETS: Record<string, string> = {
+  ISSUANCE_EVIDENCE_ES256_KEY: 'only the isolated credential evidence authority may use the managed key',
+  PRESENTATION_EVIDENCE_ES256_KEY: 'the holder prover requests an externally authorized device signature',
   A2A_MASTER_PRIVATE_KEY: 'the relayer\'s key belongs in the estate\'s tenant as AKCS_RELAY_KEY_ID',
   A2A_INTERACTIONS_SESSION_PRIVATE_KEY: 'the interactions session key belongs in the tenant as AKCS_INTERACTIONS_KEY_ID',
 };
@@ -611,13 +723,13 @@ export const textBindingFinding = (vars: number, secrets: number, secretsRead: b
 // ORCHESTRATION_* is deliberately NOT here: which model providers and models an estate pays for is a product
 // choice (an extra), not something two estates of one town must agree on. Only the harness's routing SWITCHES
 // are the town's, and those are named exactly below.
-const TOWN_PREFIXES = ['AGENT_', 'ALLOWED_METHODS_', 'ALLOWED_TARGETS_', 'SKILL_', 'PLAN_', 'ASSISTANT_'];
+const TOWN_PREFIXES = ['AGENT_', 'ALLOWED_METHODS_', 'ALLOWED_TARGETS_', 'SKILL_', 'PLAN_', 'ASSISTANT_', 'NAMES_ROOT_'];
 const TOWN_EXACT = new Set([
   'ADOPTED_ONTOLOGY_MANIFEST_DIGEST', 'AKCS_BASE_URL', 'ANSWER_STREAM_DEFAULT', 'APPROVED_HASH_REGISTRY',
   'AP_RUNTIME_AGENT', 'ARD_REGISTRY_ORIGIN', 'CHAIN_ID', 'COMPOSER_MAX_TOKENS', 'CONTRACTS_GENERATION',
   'CUSTODY_POLICY', 'DELEGATION_MANAGER', 'DEMO_SSO_AUD', 'DIGEST_BINDING_ENFORCER', 'ENTRY_POINT',
   'FEDERATION_DOORS', 'INFERENCE_URL', 'KB_RETRIEVAL', 'MOCK_USDC', 'ONTOLOGY_TERM_REGISTRY', 'PAYLOAD_CLASSES_ENFORCER', 'TREASURY_SPEND_POLICY',
-  'OPS_RECORDS_DEFAULT', 'PAYMASTER', 'PAYMASTER_VERIFYING_SIGNER', 'PAYMENT_ENFORCER',
+  'OPS_RECORDS_DEFAULT', 'PAYMASTER', 'PAYMASTER_SERVICE', 'PAYMASTER_VERIFYING_SIGNER', 'PAYMENT_ENFORCER',
   'PERMISSIONLESS_SUBREGISTRIES', 'PERMISSIONLESS_SUBREGISTRY', 'PRICED_SUBREGISTRIES', 'PROFILE_RESOLVER',
   'PUBLIC_GRAPH_URL', 'QUORUM_ENFORCER', 'RECEIPT_ANCHOR_REGISTRY', 'RESOLVE_CONTEXT_DEFAULT',
   'SA_BUDGET_LIMIT_UNITS', 'TIMESTAMP_ENFORCER', 'UNIVERSAL_SIGNATURE_VALIDATOR', 'VALUE_ENFORCER',
@@ -641,8 +753,8 @@ export const wranglerVars = (tomlPath: string, env: string): Record<string, stri
     const m = /^([A-Z_0-9]+)\s*=\s*(.+)$/.exec(t);
     if (!m) continue;
     // strip a trailing comment, then the quotes TOML requires around a string
-    const raw = m[2].replace(/\s+#.*$/, '').trim();
-    out[m[1]] = /^(".*"|'.*')$/.test(raw) ? raw.slice(1, -1) : raw;
+    const raw = m[2]!.replace(/\s+#.*$/, '').trim();
+    out[m[1]!] = /^(".*"|'.*')$/.test(raw) ? raw.slice(1, -1) : raw;
   }
   return out;
 };

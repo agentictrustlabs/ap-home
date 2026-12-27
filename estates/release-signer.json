@@ -1,0 +1,54 @@
+{
+  "type": "ap.release-signer.v1",
+  "vpcServiceId": "01a2af80-f58d-7d00-8781-718a8da48276",
+  "evidence": {
+    "issuer": "https://presentation-release.faithnet.internal",
+    "audience": "akcs-pilot-evidence",
+    "managed": {
+      "keyUrl": "https://kv-akcs-ops-f7255c.vault.azure.net/keys/ap1-email-evidence-v1/0c8fbc2064164240837e516eaf87be71",
+      "clientId": "9a959fc7-0f3e-4fdf-bccb-facba6c946a0",
+      "publicKeyJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "i5v6bI3iBZEqMY9wTzMOc_nOlguLRbx6Crxi-jL8twA",
+        "y": "7UwNbAZi7lXXTXExvQf6jIGveuW0_lrMJJworC9es2g"
+      }
+    }
+  },
+  "revision": {
+    "issuer": "https://email-status-release.faithnet.internal",
+    "audience": "akcs-pilot-email-revision",
+    "managed": {
+      "keyUrl": "https://kv-akcs-ops-f7255c.vault.azure.net/keys/ap1-email-revision-v1/77b9607e9038477584e3efdea904767d",
+      "clientId": "9a959fc7-0f3e-4fdf-bccb-facba6c946a0",
+      "publicKeyJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "xh5Q78AcrTFJKJq1kglRnj4_q3BuWF_JLZPVXPH0ayo",
+        "y": "-vJPr2isJWVfHqv7kJMspNGIGX_IxjDXK6iaSjMPnns"
+      }
+    }
+  },
+  "estates": [
+    {
+      "estate": "ap1-estate",
+      "tokenHash": "7cd65c8ece9a14a860d21305d2951cc04838ba69c8e618b2c09a9318fd2de653",
+      "validFrom": 1798224443,
+      "expiresAt": 1806000743,
+      "issuance": {
+        "subject": "0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799",
+        "issuerKeyId": "issuer-key:vc-jose:ap1-estate-connect-1",
+        "credentialTypes": [
+          "OpenBadgeCredential",
+          "urn:ap:EstateEmailVerified"
+        ]
+      },
+      "revision": {
+        "tenantId": "ap1-estate-issuer-v1",
+        "keyId": "01a2ae10-f128-7ee1-8728-f17b88974107",
+        "publicationKeyId": "issuer-publication:ap1-estate-connect-1",
+        "issuer": "eip155:3432073:0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799"
+      }
+    }
+  ]
+}

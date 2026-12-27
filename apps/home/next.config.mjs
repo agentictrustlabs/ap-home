@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalWindowHeaders } from './src/lib/approval-window-headers.mjs';
+import { agentWebRewrites } from './src/lib/agent-web-rewrites.mjs';
 
 /** @type {import('next').NextConfig} */
 const DEMO_A2A_URL = process.env.DEMO_A2A_URL || 'https://demo-a2a-production.richardpedersen3.workers.dev';
@@ -81,9 +82,15 @@ const nextConfig = {
   // bundles their (ESM) source/dist consistently across server + client.
   // EXT-004: the list grows with every consumed package; a future cleanup wave
   // collapses thin wrappers (EXT-003) which will shrink this list naturally.
+  // `@ap-federation/credential-request` ships TypeScript source that names its modules `./x.js`, as Node's own rules ask.
+  webpack: (config) => {
+    config.resolve.extensionAlias = { ...config.resolve.extensionAlias, '.js': ['.ts', '.tsx', '.js'] };
+    return config;
+  },
   transpilePackages: [
     // the product-shared module ships TypeScript source (spec 399 §4); Next transpiles it like the workspace packages
     '@ap-home/shared',
+    '@ap-federation/credential-request',
     '@agenticprimitives/types',
     '@agenticprimitives/connect',
     '@agenticprimitives/connect-auth',
@@ -103,6 +110,7 @@ const nextConfig = {
   // retained only for solo-dev convenience and is not part of the deployment surface.
   async rewrites() {
     return [
+      ...agentWebRewrites(process.env.NEXT_PUBLIC_AGENT_WEB_ZONE),
       // spec 288 §6 — MCP DATA through the edge when required (matched BEFORE the general /a2a rule). The edge
       // matches `/mcp/*` → demo-a2a; the assertion binds the same path demo-a2a verifies.
       ...(DEMO_EDGE_URL
@@ -110,6 +118,10 @@ const nextConfig = {
         : []),
       ...[['status','issuer/status'],['configuration','issuer/configuration'],['register','issuer/register'],['a2a','a2a']].map(([source,target])=>({source:'/wallet-issuer/'+source,destination:'https://myorgwallet-a2a-faithnet.richardpedersen3.workers.dev/'+target})),
       ...(DEMO_EDGE_URL ? [{ source:'/wallet-agent/:handle',destination:`${DEMO_EDGE_URL}/api/a2a/:handle` }] : []),
+      // The Salt mandate binds this exact estate. Keep the approval endpoint
+      // on that runtime even when the standard proxy uses a workers.dev alias.
+      { source: '/a2a/presence/network-consent', has: [{ type: 'host', value: '(?:www[.])?faithnet[.]me' }],
+        destination: 'https://a2a.faithnet.io/presence/network-consent' },
       { source: '/a2a/:path*', destination: `${DEMO_A2A_URL}/:path*` },
       // spec 278 P5 — vault-key ceremony → demo-mcp (server-side proxy; dodges CORS on /bind). NOT a data read.
       { source: '/mcp-bind/:path*', destination: `${DEMO_MCP_URL}/:path*` },
@@ -118,7 +130,10 @@ const nextConfig = {
   async redirects() {
     // "Contacts" is called "Friends" now. `/contacts` stays a door so an app's one-question window
     // (`/contacts?add=…&from=<app>`) and old bookmarks still land; Next carries the query across.
-    return [...canonicalHostRedirects, { source: '/contacts', destination: '/friends', permanent: false }];
+    return [...canonicalHostRedirects,
+      { source: '/friends', has: [{ type: 'query', key: 'app', value: 'saltexchange' }, { type: 'query', key: 'network', value: '1' }],
+        destination: '/approve-networking?app=saltexchange', permanent: false },
+      { source: '/contacts', destination: '/friends', permanent: false }];
   },
   async headers() {
     return [

@@ -10,8 +10,9 @@
 // The site refuses an unsigned report, a report older than five minutes, and one for an estate that is not
 // building. The secret is shared by exactly two things: this workflow and the site.
 //
-// A report that cannot be delivered is LOGGED and the build carries on: the build is the source of truth and the
-// page catches up on the next report. The final report is retried, because it carries the sealed custody file.
+// A step's next event cannot correct a missing completion in the status page. Retry
+// completion reports after transient failures. Custody checkpoints and handover
+// use their own stricter retry budget and require confirmation.
 
 import { createHmac } from 'node:crypto';
 import { hmacSigner, type Signer } from './signer.mts';
@@ -40,7 +41,7 @@ export function reporter(opts: { site?: string; id: string; secret?: string; sig
   const f = opts.fetchImpl ?? fetch;
   // Strictly increasing: the site refuses a report that is not newer than the last one it accepted for the estate.
   let lastTs = 0;
-  return async function report(r: Report, { retries = 0 } = {}): Promise<boolean> {
+  return async function report(r: Report, { retries = r.state === 'done' || r.state === 'skipped' ? 2 : 0 } = {}): Promise<boolean> {
     log(`[${r.state}] ${r.step}${r.detail ? ` — ${r.detail}` : ''}`);
     if (!opts.site || !signer) return false;
     const body = JSON.stringify(r);

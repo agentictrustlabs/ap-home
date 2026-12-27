@@ -20,12 +20,15 @@ import type { SkillHandler, SkillResult } from '@agenticprimitives/a2a';
 import type { RequiredAuditSink } from '@agenticprimitives/audit';
 import type { Address } from 'viem';
 import { recordedEffect } from './required-audit.js';
+import { doorPosture } from './a2a-door-observations.js';
 
 const r = (why: string) => why;
 
 /** Interactions ops that are AUTHORITY acts — required, recorded before they run. */
 export const REQUIRED_INTERACTIONS_OPS: Readonly<Record<string, string>> = Object.freeze({
   'grant': r('stores the principal\'s interactions grant (a delegation)'),
+  'internal.holder.grant': r('the holder approved a mailbox-only delegation'),
+  'internal.network.authorization': r('activates or removes a scoped personal network signing mandate'),
   'grant.delivery.put': r('stores the delivery grant (a delegation)'),
   'invite.token': r('mints an invitation token — a credential for the invitee'),
   'invite.put': r('a steward writes an invitation — issues a credential'),
@@ -50,6 +53,7 @@ export const REQUIRED_INTERACTIONS_OPS: Readonly<Record<string, string>> = Objec
   'autowork.enable': r('lets the organization\'s agent work endeavors unattended'),
   'autowork.disable': r('stops unattended endeavor work'),
   'org.recordMembership': r('admits a member — a role in the organization'),
+  'credential.receive': r('keeps a credential delivered about this organization — its own object verified it'),
   'org.setMemberRole': r('sets a member\'s role'),
   'org.endMembership': r('ends a membership'),
   'internal.member.setRole': r('the organization\'s agent sets a member\'s role under the steward\'s mandate'),
@@ -100,6 +104,11 @@ export const TELEMETRY_INTERACTIONS_OPS: Readonly<Record<string, string>> = Obje
   'internal.profile.merge': r('profile merge — vault-recorded'),
   'internal.household.record': r('household record — vault-recorded'),
   'internal.email.admit': r('an inbound email admitted to the inbox'),
+  'internal.holder.name': r('consent for a proof about an owned name, under live custody, memory only'),
+  'internal.web-identity.write': r('the person publishes or withdraws her web address — her agent signed what is published, and her vault records both'),
+  'internal.holder.requests': r('a verifier\'s waiting question, kept ten minutes — nothing is shown until the person signs, and that signature is judged and spent by the presenter'),
+  'internal.holder.mailbox': r('private mailbox access under the current grant, writes are recorded by the vault'),
+  'internal.network.state': r('private owner record under an existing network mandate — vault-recorded'),
   'internal.friend.request': r('a friend request note beside its signed grant (the grant is minted under a mandate)'),
   'channels.assistantSkill.put': r('a topic playbook — a playbook is never authority (spec 354)'),
   'channels.archetypeAssignment.put': r('an archetype assignment — a playbook is never authority (spec 354)'),
@@ -136,9 +145,9 @@ export const READ_INTERACTIONS_OPS: ReadonlySet<string> = new Set([
   'internal.consult.eligible', 'internal.consult.grant', 'internal.consult.orgWire', 'internal.coordination.vaultQuery',
   'internal.coordination.vaultRead', 'internal.coordination.vaultSurvey', 'internal.endeavor.state', 'internal.grant.byDigest',
   'internal.grants.audit', 'internal.inbox.read', 'internal.library.packages', 'internal.library.paged', 'internal.library.skillMd',
-  'internal.member.current', 'internal.member.recorded', 'internal.member.role', 'internal.op.lookup', 'internal.readgrant.list',
+  'internal.member.current', 'internal.member.networkWitness', 'internal.member.recorded', 'internal.member.role', 'internal.op.lookup', 'internal.readgrant.list',
   'internal.readgrant.wire', 'internal.resolution.status', 'internal.search.query', 'internal.session.leaf', 'internal.signing.wire',
-  'internal.studygrant.wire', 'internal.wire.current', 'invite.claim', 'invite.get', 'membership.get', 'messaging.wireStatus',
+  'internal.studygrant.wire', 'internal.web-identity.read', 'internal.wire.current', 'invite.claim', 'invite.get', 'membership.get', 'messaging.wireStatus',
   'org.membership.mine', 'org.membership.role', 'readgrant.list', 'record.get', 'record.list', 'relationships.get', 'runtime.host.get', 'runtime.pairing.list',
   'runtime.standing.list', 'runtime.wake.get', 'search.query', 'signing.wireStatus', 'status', 'steward.entitled.get', 'steward.entitlement.list',
   'steward.record.get', 'steward.record.getMany', 'steward.record.list', 'studygrant.list',
@@ -167,6 +176,9 @@ export interface IngressAuditOptions {
   chainId: number;
   delegationManager: Address;
   log?: (line: string) => void;
+  /** spec 450 M13/M16 — the chain reads this task's admission and dispatch rested on (the door's act observations), carried
+   *  in the event's posture. Absent or empty ⇒ the posture says `observations: 0`. */
+  observationsOf?: (ctx: object) => ReadonlyArray<Record<string, string | number | boolean | null>> | undefined;
 }
 
 /** Control flow an A2A handler throws (`requestAuth`, `requestHandoff`): not an error, never swallowed. */
@@ -185,7 +197,7 @@ export function auditedIngress(handlers: SkillHandler[], o: IngressAuditOptions)
         actor: { type: 'service', id: String(ctx.sender).toLowerCase() },
         subject: { type: 'a2a-task', id: String(ctx.taskId) }, correlationId: String(ctx.taskId),
         context: { skill: h.skill, agent: o.agentSA.toLowerCase(), principal: String(ctx.principal).toLowerCase(), sender: String(ctx.sender).toLowerCase(), delegationHash },
-        posture: { basis: 'delegation', observations: 0, via: 'a2a' },
+        posture: doorPosture(o.observationsOf?.(ctx) ?? [], { basis: 'delegation', via: 'a2a' }),
       }, () => h.handle(ctx), (res) => ({ outcome: res.state === 'failed' ? 'error' : 'success', ...(res.state === 'failed' && res.error ? { reason: String(res.error) } : {}), context: { state: res.state } }),
       (e) => (isControlFlow(e) ? { outcome: 'success', reason: String((e as { name?: unknown }).name), context: { state: 'suspended' } } : { outcome: 'error', reason: e instanceof Error ? e.message : String(e) }));
       if (!rec.performed) return { state: 'failed', error: rec.words };

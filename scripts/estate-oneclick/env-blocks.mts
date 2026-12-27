@@ -21,7 +21,7 @@
 // Pure text in, text out. The `cloud-resources` step and the deploy run against what this writes.
 
 import { createHash } from 'node:crypto';
-import { POSTURE, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
+import { evidencePlaintextForbidden, POSTURE, VAULT_DECLARED_SETTINGS, isTownBaseline, readDeclarations, wranglerVars, auditArchiveBucketFor, runtimeAuditArchiveBucketFor, RUNTIME_AUDIT_RETENTION_CRON } from '../estate-shape.mts';
 import { loadTown, type TownProfile } from './town.mts';
 
 export type App = 'runtime' | 'vault' | 'edge' | 'homeMcp';
@@ -141,17 +141,36 @@ function overridesFor(input: StampInput): Record<string, string> {
 // Set by the run once this estate's own agents exist — never copied from the sibling. VAULT_KEY_SERVER_DELEGATE (spec 445)
 // is the estate's OWN interactions service agent: a copy of faithnet's would make every person's vault-key authorization
 // name another estate's agent as its delegate.
-const LATER = new Set(['AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS_AGENT_SA', 'INTERACTIONS_SERVICE_SA', 'VAULT_KEY_SERVER_DELEGATE']);
+const LATER = new Set(['ISSUER', 'AKCS_RELAY_KEY_ID', 'AKCS_INTERACTIONS_KEY_ID', 'HARNESS_AGENT_SA', 'INTERACTIONS_SERVICE_SA', 'VAULT_KEY_SERVER_DELEGATE']);
+
+// A release binds its own issuer pins and private services after provisioning.
+// A shared Cloudflare account does not authorize reusing the sibling's holder.
+const isFederatedCredential = (key: string) =>
+  /^(ISSUER_PUBLICATION|ISSUER_PUBLICATION_PINS|ISSUER_STATUS_VAULT|ISSUER_STATUS_REVISION|AKCS_ISSUER_TOKEN)$/.test(key) ||
+  /^FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/.test(key) ||
+  // Estate membership (scripts/estate-oneclick/estate-membership.mts): this estate's own issuer harness, its caller and its trust reader.
+  /^ESTATE_MEMBERSHIP_(ISSUER|ISSUER_TOKEN|TRUST|TRUST_PINS)$/.test(key) ||
+  // The issuer host inside the vault Worker (stageIssuerHost): this estate's own pins, observer, finality readers, sender and list publisher.
+  /^(ESTATE_ISSUER_HOST|ESTATE_ISSUER_RECORD|ISSUER_REVISION|ESTATE_PUBLICATION|ESTATE_SIGNING|ISSUER_PLACED|ISSUER_ENROLMENT|ISSUER_OBSERVER_URL|(TOWN|COMMONS)_FINALITY(_URL)?|MEMBERSHIP_ACCREDITATION|ISSUER_SENDER)$/.test(key);
 
 function stampVars(body: string[], input: StampInput, dropped: string[]): string[] {
   const overrides = overridesFor(input);
+  if (Object.keys(overrides).some(isFederatedCredential))
+    throw Error('federated credential settings require the approved release');
+  if (Object.keys(overrides).some(evidencePlaintextForbidden))
+    throw Error('credential evidence belongs in a scoped secret binding');
   if (input.app === 'runtime' && input.outboundEmail) {
     overrides.EMAIL_FROM = input.outboundEmail.from;
     overrides.EMAIL_FROM_NAME = input.outboundEmail.name;
   }
   const kept: Array<[string, string]> = [];
   for (const [k, v] of parseVars(body)) {
+    if (isFederatedCredential(k)) { dropped.push(k + ' — another estate’s credential settings'); continue; }
+    if (evidencePlaintextForbidden(k)) { dropped.push(k + ' — credential evidence binding'); continue; }
     if (k in overrides || LATER.has(k)) continue;
+    // The vault's declared settings (pre-reset key bindings) are each estate's own declaration (spec 448): a new
+    // estate has no pre-reset accounts, and check:estate-shape refuses a vault value its declaration does not carry.
+    if (input.app === 'vault' && (VAULT_DECLARED_SETTINGS as readonly string[]).includes(k)) { dropped.push(`${k} — faithnet's declared vault setting, not this estate's`); continue; }
     if (input.siblingExtras.includes(k)) { dropped.push(`${k} — faithnet's product choice (an extra)`); continue; }
     // The runtime is what check:estate-shape reads, and it flags anything it cannot classify. So the runtime takes
     // only what is the TOWN's (the baseline) or what EVERY estate carries; the sibling's other settings stay its own.
@@ -265,6 +284,11 @@ export function stampEnvBlock(toml: string, input: StampInput): StampResult {
       lines = lines.map((l) => l.replace(/^(\s*namespace_id\s*=\s*)"\d+"/, `$1"${namespaceIdFor(input.id, name)}"`));
     }
     if (suffix === '.services') {
+      const binding = /^\s*binding\s*=\s*["']([^"']+)["']/m.exec(lines.join('\n'))?.[1];
+      if (binding && isFederatedCredential(binding)) {
+        dropped.push(binding + ' — another estate’s private credential service');
+        continue;
+      }
       const svc = /service\s*=\s*"([^"]+)"/.exec(lines.join('\n'))?.[1] ?? '';
       if (new RegExp(sib.ownWorkerPattern).test(svc) && !new RegExp(sib.townWorkerPattern).test(svc)) {
         dropped.push(`[${s.name}] binding to ${svc} — ${sib.env}'s own Worker`);
@@ -307,4 +331,17 @@ export function commonRuntimeKeys(): string[] {
   const sets = readDeclarations().map((d) => new Set(Object.keys(wranglerVars(TOML_PATHS.runtime, d.id))));
   if (!sets.length) return [];
   return [...sets[0]].filter((k) => sets.every((s) => s.has(k)));
+}
+
+/**
+ * THE HOME'S FEDERATION SETTINGS (spec 460 §0b′) — the Home is a Vercel project, not a Worker, so its "block" is the set
+ * of settings the build writes to it. Two: the payment gate's key (SENSITIVE, like NAMING_GATE_PRIVATE_KEY beside it)
+ * and the estate-services document (plain: it is public, GET /connect/estate-services serves it). Nothing else changes.
+ */
+export function homeFederationEnv(o: { paymentGateKey?: string; servicesJson: string }): { sensitive: Record<string, string>; plain: Record<string, string> } {
+  // No key: the gate is the estate's vault key (the Home's AKCS caller), so only the services document is written.
+  if (o.paymentGateKey === undefined) { JSON.parse(o.servicesJson); return { sensitive: {}, plain: { ESTATE_SERVICES_JSON: o.servicesJson } }; }
+  if (!/^0x[0-9a-fA-F]{64}$/.test(o.paymentGateKey)) throw new Error('the payment gate key is malformed');
+  JSON.parse(o.servicesJson); // one JSON document, or nothing is written
+  return { sensitive: { ESTATE_PAYMENT_GATE_PRIVATE_KEY: o.paymentGateKey }, plain: { ESTATE_SERVICES_JSON: o.servicesJson } };
 }

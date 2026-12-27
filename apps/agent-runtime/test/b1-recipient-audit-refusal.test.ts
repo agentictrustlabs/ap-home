@@ -44,9 +44,9 @@ const grant = { delegator: ALICE, delegate: SVC, authority: `0x${'0'.repeat(64)}
 const transport = { delegator: ALICE, delegate: ALICE, authority: `0x${'0'.repeat(64)}`, caveats: [{ enforcer: ATE, terms: encodeAllowedTargetsTerms([BOB as `0x${string}`]), args: '0x' }], salt: '8', signature: `0x${'cd'.repeat(65)}` };
 const wire = { delegator: ALICE, delegate: SESSION_KEY, authority: `0x${'0'.repeat(64)}`, caveats: [], salt: '9', signature: `0x${'ef'.repeat(65)}` };
 
-async function world(recipientStoreDown: boolean) {
+async function world(recipientStoreDown: boolean, opts: { queued?: boolean; noStatus?: boolean; noSenderCopy?: boolean } = {}) {
   const store = new Map<string, unknown>();
-  store.set('state', { grant, deliveryGrant: { ...grant, salt: '10' } });
+  store.set('state', { grant, deliveryGrant: opts.noSenderCopy ? undefined : { ...grant, salt: '10' } });
   store.set('messaging.wire', { wire, transport, hash: '0x1', transportHash: '0x2', sessionKey: SESSION_KEY });
   const vault = new Map<string, unknown>();
   const deps: InteractionsDeps = {
@@ -63,14 +63,27 @@ async function world(recipientStoreDown: boolean) {
   const delivered: unknown[] = [];
   const deliver: SkillHandler = { skill: 'messaging.deliver', handle: async (ctx) => { delivered.push(ctx.input); return { state: 'completed' }; } } as SkillHandler;
   const [door] = auditedIngress([deliver], { sink: () => chainedAuditSinkFor(recipient.env), agentSA: BOB, chainId: CHAIN, delegationManager: `0x${'3'.repeat(40)}` as never, log: () => {} });
+  const calls: string[] = [];
+  let input: unknown;
   const A2A_TASKS = {
     idFromName: (n: string) => n,
     get: () => ({ fetch: async (req: Request) => {
-      const rpc = (await req.json()) as { id: unknown; params: { message: { parts: Array<{ data?: unknown }> } } };
+      type Rpc = { id: unknown; method: string; params: { id?: string; message: { parts: Array<{ data?: unknown }> } } };
+      const request = await req.json() as Rpc | { rpc: Rpc; principal: { agent: string } };
+      const rpc = 'rpc' in request ? request.rpc : request;
       const taskId = `0x${'11'.repeat(32)}`;
-      const res = await door!.handle({ taskId, principal: ALICE, sender: ALICE, input: rpc.params.message.parts[0]?.data, delegation: transport } as never);
+      calls.push(rpc.method);
+      if (rpc.method === 'SendMessage') {
+        input = rpc.params.message.parts[0]?.data;
+        if (opts.queued) return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { task: { id: taskId, status: { state: 'TASK_STATE_SUBMITTED' } } } });
+      } else {
+        if (!('rpc' in request) || request.principal.agent !== ALICE || rpc.method !== 'GetTask' ||
+            rpc.params.id !== taskId || new URL(req.url).searchParams.get('agent') !== BOB) throw new Error('Wrong caller or task');
+        if (opts.noStatus) return Response.json({ jsonrpc: '2.0', id: rpc.id, error: { code: -32001, message: 'private error' } });
+      }
+      const res = await door!.handle({ taskId, principal: ALICE, sender: ALICE, input, delegation: transport } as never);
       const task = delegatedTaskAsV1({ task: { taskId, state: res.state, assignee: BOB }, ...(res.error ? { error: res.error } : {}), skill: 'messaging.deliver', principal: ALICE, sender: ALICE } as never);
-      return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { task } }));
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: rpc.method === 'GetTask' ? task : { task } });
     } }),
   };
   const dobj = new InteractionsDO(
@@ -79,10 +92,48 @@ async function world(recipientStoreDown: boolean) {
   );
   const send = async () => dobj.fetch(new Request(`https://do.test/interactions/${ALICE}/messaging.send`, { method: 'POST', body: JSON.stringify({ session: await session(ALICE), recipient: BOB, bodyText: 'hello bob' }) }));
   const sentEvents = () => JSON.stringify([...vault.values()]).match(/"eventType":"sent"/g)?.length ?? 0;
-  return { send, delivered, sentEvents, recipient };
+  return { send, delivered, sentEvents, recipient, calls };
 }
 
 describe('review B1 — a message is never shown as sent that was not delivered', () => {
+  it('confirms the queued task as the original sender before recording one sent event', async () => {
+    const w = await world(false, { queued: true });
+    const r = await w.send();
+    expect(w.calls).toEqual(['SendMessage', 'GetTask']);
+    expect(r.status).toBe(200);
+    expect(w.delivered).toHaveLength(1);
+    expect(w.sentEvents()).toBe(1);
+  });
+
+  it('a later audit refusal leaves no sender copy', async () => {
+    const w = await world(true, { queued: true });
+    const r = await w.send();
+    expect(w.calls).toEqual(['SendMessage', 'GetTask']);
+    expect(r.status).toBe(503);
+    expect(await r.json()).toMatchObject({ code: 'recipient-audit-unrecorded', retryable: true });
+    expect(w.sentEvents()).toBe(0);
+  });
+
+  it('a status read failure says unconfirmed without leaking the error or submitting again', async () => {
+    const w = await world(false, { queued: true, noStatus: true });
+    const r = await w.send();
+    expect(w.calls).toEqual(['SendMessage', 'GetTask']);
+    expect(r.status).toBe(409);
+    const body = await r.json();
+    expect(body).toMatchObject({ code: 'delivery_unconfirmed' });
+    expect(JSON.stringify(body)).not.toContain('private error');
+    expect(w.sentEvents()).toBe(0);
+  });
+
+  it('distinguishes successful delivery from a missing grant for the sender copy', async () => {
+    const w = await world(false, { noSenderCopy: true });
+    const r = await w.send();
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({ code: 'sender_copy_unrecorded', delivered: true });
+    expect(w.delivered).toHaveLength(1);
+    expect(w.sentEvents()).toBe(0);
+  });
+
   it('recipient store healthy: delivered once, the sender records it as sent and answers ok', async () => {
     const w = await world(false);
     const r = await w.send();

@@ -49,8 +49,9 @@ describe('the run a waiting step becomes', () => {
   });
 
   it('is claimable by any steward while unanswered, and becomes theirs once they answer', () => {
-    expect(claimableBy(cp, STEWARD)).toBe(true);
-    expect(claimableBy(cp, OTHER)).toBe(true);
+    expect(claimableBy(cp, STEWARD)).toBe(false);
+    expect(claimableBy(cp, STEWARD, PRINCIPAL)).toBe(true);
+    expect(claimableBy(cp, OTHER)).toBe(false);
     const started = { ...cp, asker: STEWARD, supplied: [{ stepRef: 's0', data: { label: 'corridor' } }] };
     expect(claimableBy(started, STEWARD)).toBe(true);
     expect(claimableBy(started, OTHER)).toBe(false);

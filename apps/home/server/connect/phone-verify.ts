@@ -14,7 +14,8 @@ import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/ser
 import { mintAgentSession, importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { checkPhoneVerification, normalizeE164 } from '../_lib/sms-sender';
-import { readPhoneFacet, recordPhoneFacet, phoneHash, readRotation } from '../../src/lib/kv-indexer';
+import { readPhoneFacet, recordPhoneFacet, unlinkPhoneFacet, phoneHash, readRotation } from '../../src/lib/kv-indexer';
+import { retiredFacet } from '../_lib/retired-facet';
 import { withRecognition } from '../_lib/recognition';
 import { resolveKmsAgent } from '../_lib/kms-resolve';
 import { isSocialCustodyAud } from '../../src/lib/oidc-clients';
@@ -106,7 +107,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const { signer } = await getServer(env);
   const custodyAud = env.DEMO_SSO_AUD ?? 'demo-sso';
 
-  const facet = await readPhoneFacet(env.AUTH_CODES, phone); // prior phone-home OR a linked device home
+  let facet = await readPhoneFacet(env.AUTH_CODES, phone); // prior phone-home OR a linked device home
   const custodyEligible = isSocialCustodyAud(rec.aud, custodyAud);
   const rotation = await readRotation(env.AUTH_CODES, PHONE_ISS, hash);
   let kms = custodyEligible ? await resolveKmsAgent(env, PHONE_ISS, hash, rotation) : ({ ok: false, reason: 'aud not custody-eligible' } as const);
@@ -117,6 +118,17 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (!kms.ok && facet) {
       console.error('[phone-verify] KMS resolve failed for a custody-eligible subject with a facet — refusing to demote', { reason: kms.reason, facet });
       return json({ error: 'custody service temporarily unavailable — request a new code and try again' }, 503);
+    }
+  }
+
+  // Mirror email-verify: a facet naming a home from an earlier contract generation is history, not a link.
+  if (facet && !(kms.ok && facet.toLowerCase() === kms.agentId.toLowerCase())) {
+    const stale = await retiredFacet(env, facet);
+    if (stale === 'unreadable') return json({ error: 'the network could not be read to open your Home — request a new code and try again' }, 503);
+    if (stale) {
+      console.warn('[phone-verify] facet names a home from an earlier contract generation — unlinking it', { facet });
+      await unlinkPhoneFacet(env.AUTH_CODES, phone, facet);
+      facet = null;
     }
   }
 

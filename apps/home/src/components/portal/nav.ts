@@ -182,6 +182,10 @@ export function buildNav(
   // existed to disambiguate from a heading directly above it. When W4 lands the per-family split they
   // become real areas again with no change here.
   groups.push({ items: [
+    // Credentials (badges) — the verifiable credentials this agent HOLDS, above the raw records they are kept in. Your
+    // own home and an organization's: the person page reads the connected person (so not a persona's — same rule as
+    // Friends below), and the organization page reads over the stewardship delegation (so not a member's view).
+    ...(isSelf || active.kind === 'org' ? [{ id: 'credentials', label: 'Credentials', href: href('credentials'), Icon: IdCardIcon, status: 'live' as const }] : []),
     { id: 'records-all', label: 'Records', href: href('records'), Icon: DatabaseIcon, status: 'live' },
     // spec 398 §6.1 — three stores, never one label: personal facts · workspace knowledge · run context, each in its vault.
     { id: 'memory', label: 'Memory', href: href('memory'), Icon: DatabaseIcon, status: 'live' },

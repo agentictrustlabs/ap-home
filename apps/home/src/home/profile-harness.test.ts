@@ -8,7 +8,7 @@ const { saveProfileForm, profileThroughHarness } = await import('./profile-harne
 const ME = `0x${'a'.repeat(40)}` as const;
 const session = { token: 't' };
 const profile = { v: 1 as const, contact: { firstName: ' Pat ', lastName: '', email: 'pat@example.org', about: 'hi', location: { precision: 'country', country: 'US' } } };
-let asked: Array<{ plan: { steps: Array<{ args: Record<string, string> }> } }>;
+let asked: Array<{ message: string; plan: { steps: Array<{ args: Record<string, string> }> } }>;
 const answers = (status: number, body: unknown) => {
   asked = [];
   vi.stubGlobal('fetch', vi.fn(async (_u: string, init: { body: string }) => { asked.push(JSON.parse(init.body)); return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status }); }));
@@ -28,6 +28,13 @@ describe('saving the profile form', () => {
     await save();
     expect(saveImpactProfile).toHaveBeenCalledTimes(1);
     expect(asked[0]!.plan.steps[0]!.args).toEqual({ firstName: 'Pat', email: 'pat@example.org' });
+  });
+  // The capability reads a change back ("Keep it?") unless every value is in the ask's words: the form's ask carries them.
+  it('asks in the person\'s own words: every value it saves is in the message', async () => {
+    answers(200, { reply: { kind: 'done', result: { changed: ['firstName'] } } });
+    await save();
+    const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    for (const v of Object.values(asked[0]!.plan.steps[0]!.args as Record<string, string>)) expect(norm(asked[0]!.message)).toContain(norm(v));
   });
   // Only the runtime's own word that it has no harness agent finishes a save. Everything else is a failed save.
   it.each<[string, number, unknown, string]>([

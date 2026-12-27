@@ -1,46 +1,66 @@
-// OPERATOR SURFACE (spec 397 §11.1 / §11.4) — the two things a client that is not Claude needs from this Worker's
-// operator, and nothing else:
+// THE REGISTRATION SURFACE (spec 397 §11.1 / §11.4) — the two things a client that is not Claude needs, each decided by
+// the PERSON in her own Home session, never by an operator's secret:
 //
-//   1. ALLOW A REGISTRATION FOR SCOPE `act`. A host that registers itself (RFC 7591) cannot present the operator's
-//      secret from inside its own flow — Meta Muse builds its connector on its own VM and registers from there. So the
-//      operator lists the registrations this Worker holds, sees the one the host made (by name, redirect and time),
-//      and flags it. The flag is the ONLY way a dynamic registration ever gets `act`; nothing in the registration
-//      body can set it (`clientMayAct`).
+//   1. ALLOW A REGISTRATION FOR SCOPE `act`, FOR HERSELF. A host that registers itself (RFC 7591) cannot carry
+//      anything privileged in its own flow — Meta Muse builds its connector on its own VM and registers from there.
+//      So the person lists the registrations this Worker holds, sees the one her host made (by name, redirect and
+//      time), and allows it — for HER. Her agent joins the row's `act_by`; nobody else's allowance reaches her, and
+//      hers reaches nobody else. Who she is comes from her Home: `GET <HOME>/me/profile` under her session, the
+//      Home's own verifier (signature, audience, revocation). Nothing in the registration body can set it.
 //   2. A CONNECTION KEY. A host that cannot finish an OAuth code exchange (Muse's custom-connector path asks for "an
 //      API key or a header" when it cannot) gets a bearer the PERSON mints at this Worker in her own browser: the
 //      same authorization flow, the Worker as its own curated client, a long-lived access token shown once. It is a
 //      bearer for THIS resource and nothing else — her agent still verifies her wire on every call, so revoking the
 //      wire at her Home ends the key (verify-home-mcp-revoke), and `/oauth/revoke` ends it too.
 //
-// Both are guarded by `ACT_REGISTRATION_SECRET` (the operator's) or by the person's own browser session with the Home.
+// Either way her act wires still come only from her consent at her Home: allowing a registration lets it ASK for that
+// consent, nothing more.
 import type { ClientRow, Store } from './store.js';
 
 export const KEY_CLIENT_ID = 'home-mcp-key' as const;
 /** A connection key lives as long as the ask-as-me wire it rides on (30 days); the wire's revocation ends it sooner. */
 export const KEY_ACCESS_TTL_SECONDS = 30 * 86_400;
 
-export function operatorAllowed(env: { ACT_REGISTRATION_SECRET?: string }, presented: string | undefined): boolean {
-  const secret = (env.ACT_REGISTRATION_SECRET ?? '').trim();
-  return !!secret && !!presented && presented.trim() === secret;
+const ADDR = /0x[0-9a-fA-F]{40}$/;
+
+/** WHO is calling, by her own Home session: the Home's `/me/profile` verifies it (signature, audience, issuer,
+ *  revocation) and names her agent. No session, a session the Home refuses, or a Home that cannot be reached ⇒ null —
+ *  never a guess (ADR-0013). */
+export async function personFromHomeSession(homeOrigin: string, authorization: string | undefined, fetchImpl: typeof fetch = fetch): Promise<{ ok: true; agent: string } | { ok: false; status: 401 | 502; error: string }> {
+  const token = /^Bearer\s+(\S+)$/i.exec((authorization ?? '').trim())?.[1];
+  if (!token) return { ok: false, status: 401, error: 'your Home session is required (Authorization: Bearer <your Home session>)' };
+  let res: Response;
+  try { res = await fetchImpl(`${homeOrigin.replace(/\/$/, '')}/me/profile`, { headers: { authorization: `Bearer ${token}` } }); }
+  catch { return { ok: false, status: 502, error: 'the Home could not be reached to check your session' }; }
+  if (res.status === 401 || res.status === 403) return { ok: false, status: 401, error: 'your Home refused this session' };
+  if (!res.ok) return { ok: false, status: 502, error: `the Home answered ${res.status} when checking your session` };
+  const body = (await res.json().catch(() => null)) as { profile?: { agent?: unknown } } | null;
+  const agent = String(body?.profile?.agent ?? '').match(ADDR)?.[0]?.toLowerCase();
+  return agent ? { ok: true, agent } : { ok: false, status: 401, error: 'your Home session names no agent' };
 }
 
-/** Registrations as the operator sees them: never a secret hash. */
-export function clientView(r: ClientRow): { client_id: string; client_name: string | null; redirect_uris: string[]; created_at: string; act: boolean; auth: string } {
-  return { client_id: r.client_id, client_name: r.client_name ?? null, redirect_uris: r.redirect_uris, created_at: new Date(r.created_at).toISOString(), act: r.act === true, auth: r.token_endpoint_auth_method };
+/** A registration as ONE person sees it: whether SHE allowed it for herself — never a secret hash, never who else did. */
+export function clientView(r: ClientRow, agent: string): { client_id: string; client_name: string | null; redirect_uris: string[]; created_at: string; act: boolean; auth: string } {
+  const mine = (r.act_by ?? []).includes(agent.toLowerCase()) || (r.act === true && r.client_id === KEY_CLIENT_ID);
+  return { client_id: r.client_id, client_name: r.client_name ?? null, redirect_uris: r.redirect_uris, created_at: new Date(r.created_at).toISOString(), act: mine, auth: r.token_endpoint_auth_method };
 }
 
-export async function listClients(store: Store): Promise<ReturnType<typeof clientView>[]> {
+export async function listClients(store: Store, agent: string): Promise<ReturnType<typeof clientView>[]> {
   const rows = await store.listClients();
-  return rows.sort((a, b) => b.created_at - a.created_at).map(clientView);
+  return rows.sort((a, b) => b.created_at - a.created_at).map((r) => clientView(r, agent));
 }
 
-/** Flip scope-`act` permission on ONE registration. Refuses an id this Worker never registered. */
-export async function setClientAct(store: Store, clientId: string, allow: boolean): Promise<{ ok: true; client: ReturnType<typeof clientView> } | { ok: false; error: string }> {
+/** She allows (or takes back) scope `act` on ONE registration, FOR HERSELF. Refuses an id this Worker never registered,
+ *  and the Worker's own curated client (allowed for everyone; nothing to change). */
+export async function setClientAct(store: Store, clientId: string, agent: string, allow: boolean): Promise<{ ok: true; client: ReturnType<typeof clientView> } | { ok: false; error: string }> {
   const row = await store.getClient(clientId);
   if (!row) return { ok: false, error: `no registration ${clientId}` };
-  const next: ClientRow = { ...row, act: allow };
+  if (clientId === KEY_CLIENT_ID) return { ok: false, error: `${KEY_CLIENT_ID} is this Home MCP's own client; scope act is not set on it per person` };
+  const me = agent.toLowerCase();
+  const others = (row.act_by ?? []).filter((a) => a !== me);
+  const next: ClientRow = { ...row, act_by: allow ? [...others, me] : others };
   await store.putClient(next);
-  return { ok: true, client: clientView(next) };
+  return { ok: true, client: clientView(next, me) };
 }
 
 /** The Worker's OWN client for connection keys: curated (act allowed), public, redirecting to its own done page. */

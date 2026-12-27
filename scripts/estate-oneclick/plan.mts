@@ -10,22 +10,33 @@
 //   estate  the OWNER's GitHub (their copy of ap-home), run by the owner — builds everything on their Cloudflare and
 //           Vercel, and seals the custody file to the owner
 //   finish  the town's GitHub again, when the estate is up — registers its .estate name and lists it in the town
+//
+// `federation` (spec 460) runs where the estate's own keys are — the hosted build, or the OWNER's estate part — right
+// after `estate-name`, because the treasury it makes hangs under the estate agent that step creates. On a town that has
+// not joined the federation coin it is skipped and changes nothing.
+//
+// `issuer` (spec 461 §8.2) runs right after `vault-custody`: the issuer agent signs its facets through the key vault,
+// which is its custodian only from then on. Hosted, it comes before `town`; on the owner's accounts the town makes the
+// issuer's keys and caller in `town-access` and the owner's estate part does the rest. A key service that cannot yet
+// sign status lists leaves it WAITING (the build goes on; `build again` finishes it), never failed or faked.
 
+// Only the town can report accreditation. Registry listing precedes the town's
+// scoped grant. Every retry asks for a fresh observation of the anchored result.
 export type Part = 'all' | 'town' | 'estate' | 'finish';
 export type Hosting = 'town' | 'own';
 
 export const HOSTED_STEPS = [
   'home-address', 'declare', 'workers-config', 'cloud-resources', 'key-vault', 'chain-access', 'agents', 'secrets',
-  'deploy', 'custody', 'names', 'home', 'estate-name', 'town', 'check', 'save', 'handover',
+  'deploy', 'custody', 'names', 'home', 'estate-name', 'federation', 'vault-custody', 'issuer', 'town', 'accredit', 'check', 'save', 'handover',
 ] as const;
 
 export const OWN_STEPS = {
   town: ['town-access'],
   estate: [
     'home-address', 'declare', 'workers-config', 'cloud-resources', 'key-vault', 'chain-access', 'agents', 'secrets',
-    'deploy', 'custody', 'home', 'estate-name', 'check', 'save', 'handover',
+    'deploy', 'custody', 'home', 'estate-name', 'federation', 'vault-custody', 'issuer', 'check', 'save', 'handover',
   ],
-  finish: ['town-name', 'town', 'names'],
+  finish: ['town-name', 'town', 'accredit', 'names'],
 } as const;
 
 /** The steps one part runs, in order ('handover' is the builder's last act, not a step in the table). */

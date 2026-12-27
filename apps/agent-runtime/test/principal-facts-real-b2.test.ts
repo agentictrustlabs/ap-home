@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { judgeApprovals } from '@agenticprimitives/orchestration';
-import { principalFactsFor, EDGE_READ_BATCH } from '../src/principal-facts.js';
+import { principalFactsFor, relationshipStatus, EDGE_READ_BATCH } from '../src/principal-facts.js';
 
 const fx = JSON.parse(readFileSync(new URL('./fixtures/faithnet-principal-facts.json', import.meta.url), 'utf8')) as {
   chainId: number; contracts: Record<string, string>; accounts: Array<{ kind: string; label: string; address: string }>;
@@ -109,5 +109,25 @@ describe('F8 — the edge fan-out is chunked', () => {
     expect(reads).toBe(50);
     expect(peak).toBeLessThanOrEqual(EDGE_READ_BATCH);
     expect(peak).toBeGreaterThan(1);
+  });
+});
+
+describe('Faithchain generation 4 AgentRelationship status', () => {
+  it.each(['none', 'proposed', 'confirmed', 'active', 'revoked'].map((status, raw) => ({raw, status})))(
+    'decodes $raw as $status', ({raw, status}) => expect(relationshipStatus(raw)).toBe(status),
+  );
+  it('rejects an unsupported or malformed lifecycle instead of silently interpreting it', async () => {
+    for (const value of [-1, 2.5, 5, 255, '3', null, undefined]) expect(() => relationshipStatus(value)).toThrow(/unsupported/);
+    const f = principalFactsFor({
+      relationships: '0x' + 'e'.repeat(40),
+      getCode: async () => '0x6080604052',
+      derivedTypeOf: async () => 'person', primaryNameOf: async () => 'x.me',
+      readContract: async ({ functionName }) => {
+        if (functionName === 'getEdgesBySubject') return ['0x' + '1'.repeat(64)];
+        if (functionName === 'getEdge') return { object_: '0x' + '1'.repeat(40), relationshipType: '0x' + '0'.repeat(64), status: 5 };
+        return 1n;
+      },
+    })!;
+    await expect(f.factsOf('0x' + 'a'.repeat(40))).rejects.toThrow(/unsupported/);
   });
 });

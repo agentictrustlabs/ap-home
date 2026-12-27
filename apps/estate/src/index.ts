@@ -87,10 +87,11 @@ export default {
       });
     }
     // The architecture posts: public, static, written in this repository. A picture under /architecture/ is an asset.
-    const a = /^\/architecture(?:\/([a-z0-9-]*))?$/.exec(path);
+    // Papers are a second tab: /architecture/papers lists them, /architecture/papers/<slug> is one.
+    const a = /^\/architecture(?:\/(papers)(?:\/([a-z0-9-]+))?|\/([a-z0-9-]*))?$/.exec(path);
     if (a && (req.method === 'GET' || req.method === 'HEAD')) {
       const input = { name: env.ESTATE_NAME, origin: env.PUBLIC_ORIGIN };
-      const html = a[1] ? architecturePost(input, a[1]) : architectureIndex(input);
+      const html = a[1] ? (a[2] ? architecturePost(input, a[2], true) : architectureIndex(input, 'papers')) : a[3] ? architecturePost(input, a[3]) : architectureIndex(input);
       if (html) return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } });
     }
     return env.ASSETS.fetch(req);

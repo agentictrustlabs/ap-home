@@ -1,3 +1,14 @@
+import { MailboxAccess, type MailboxRequest } from './federated-mailbox.js';
+import { HolderReadReuse } from './holder-read-reuse.js';
+import { NameAccess, type NameAccessRequest } from './federated-name-access.js';
+import { memberIssuer, nameIssuer } from './federated-holder-runtime.js';
+import { credentialDigestOf } from '@agenticprimitives/verifiable-credentials';
+import { HOLDER_MAILBOX, type HolderMailbox } from './federated-holder.js';
+import { holderScope } from './federated-holder-runtime.js';
+import { credentialCustodies } from './stands-for.js';
+import { mayActForDeps } from './index.js';
+import { FEDERATED_HOME } from './federated-credentials';
+import { ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeOfRecord } from '@ap-home/shared/estate-credential-types';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
 // (idFromName = lowercase org/person SA): every board/directory mutation for that principal flows
@@ -26,14 +37,16 @@ import { CONTACT_FIELD_ARGS, contactField, precisionOf } from '@agenticprimitive
 import { createPublicClient, http, decodeAbiParameters, type Address, type Hex } from 'viem';
 import { chainFor, chainIdOf } from './chain';
 import { isInteractionsOp } from './interactions-op.js';
+import { waitingRequests, type WaitingCall } from './credential-requests.js';
+import { WEB_IDENTITY_RECORD, currentWebIdentity, servedWebIdentity, writeWebIdentity, type WebIdentityRecord, type WebIdentityWrite } from './agent-web-identity.js';
 import { kinTermFor, householdRoleFor } from '@agenticprimitives/ontology';
 import { hashDelegation, decodeTimestampTerms, decodeVaultRecordScopeTerms, vaultRecordScopeAllows, VAULT_RECORD_SCOPE_ENFORCER, SESSION_AUDIENCE_ENFORCER, decodeSessionAudienceTerms, type Delegation, type VaultRecordScopeGrant, currentWireOf, LINEAGE_RECORD_PREFIX, type DelegationLineageV1 } from '@agenticprimitives/delegation';
 import { PrincipalGatewayDO } from '@agenticprimitives/fabric/cloudflare';
 import { governorOf, WORKSPACE_GOVERNOR_RECORD } from '@agenticprimitives/context';
-import { oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
+import { APP_NETWORK_SCOPES, PERSONAL_NETWORK_RECORD, NETWORK_GRANT_SCOPE, oversightContractsFromEnv, stewardWritableRecord, INTERACTIONS_GRANT_SCOPES, INBOX_DELIVERY_GRANT_SCOPES, scopeRequirement, groupsMeetRequirement, type ScopeRequirement } from '@ap-home/shared';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
 import type { ActAuthorityReads } from '@agenticprimitives/chain-state';
-import { estateAuthority, observedWireChecks, privateReadsOf, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
+import { actReadsOf, estateAuthority, observedWireChecks, privateReadsOf, type AuthorityEnv, type EstateAuthority } from '@ap-home/shared/authority-observations';
 import { buildMountedGatewayDeps, coldVerdictFor } from './gateway-mount.js';
 import { countedOp, countVaultCall } from '@agenticprimitives/harness';
 import { loadPlaybook, playbookOrBare } from './playbook-aliases.js';
@@ -90,7 +103,7 @@ import { generateMessageId, messageBodyResource, type MessageEnvelopeV2 } from '
 import { mentionsIn, resolveMentions, topicThreadId, topicContextRef } from './mentions.js';
 import { emptyIndex, indexDoc, searchIndex, SEARCH_INDEX_KEY, type SearchDocV1, type SearchIndexV1 } from './work-search.js';
 // spec 341 §5.1b — outbound delivery, performed here because this is where the signing key is.
-import { deliverOutbound, OutboundDeliveryFailed, wireTargets } from './outbound-delivery.js';
+import { deliverOutbound, OutboundDeliveryFailed, DeliveryUnconfirmed, wireTargets } from './outbound-delivery.js';
 import { messagingScopeCovers, messagingScopeDepsFromEnv } from './messaging-scope.js';
 import { wrapSessionSignature } from '@agenticprimitives/a2a';
 // spec 341 §7 — the in-Worker marker, split off the custody secret.
@@ -101,21 +114,30 @@ import { interactionsOpClass } from './audit-classes.js';
 import { PAIRING_KEY, PAIRING_INDEX_KEY, PAIRING_TTL_MS, PAIRING_CAP, mintCode, parsePairingOptions, claim as pairingClaim, complete as pairingComplete, take as pairingTake, isExpired as pairingExpired, checkProof as pairingCheckProof, noteMiss as pairingNoteMiss, confirmationOf as pairingConfirmationOf, PAIRING_MISS_KEY, type PairingStateV1 } from './runtime-pairing.js';
 import { parseRuntimeHost, memberWakeSecret, RUNTIME_HOST_KEY, RUNTIME_WAKES_KEY, RUNTIME_WAKE_PREFIX, RUNTIME_WAKES_CAP, type WakeReceiptV1 } from './runtime-wake.js';
 import type { A2aTransport } from '@agenticprimitives/a2a';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming.js';
 import type { Vault } from '@agenticprimitives/vault';
 
 import { caip10, demoSessionHolds, verifyHomeSession, verifyRelyingIdToken } from './custody-oidc.js';
 import { verifyBridgeCall, nonceStoreFromKv, type NonceStore } from './bridge-hmac';
 // Hoisted-function import from index.js — the documented safe cycle (see a2a-task-do.ts:38).
-import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, harnessDeps, keyServiceCustodianOf, type Env, type IncomingDelegation } from './index.js';
+import { buildAuditSink, callMcpToolBound, interactionsSessionAccount, interactionsSignPersonal, interactionsSessionKeyConfigured, fireEndeavorEventTriggers, afterEndeavorCommit, harnessDeps, keyServiceCustodianOf, type Env, type IncomingDelegation } from './index.js';
 import { mayActFor, stewardshipOver, sessionCredentialOf, type Actor, type ActorCredential, type MayActForDeps } from './stands-for.js';
-import { checkSessionWireShape } from '@agenticprimitives/a2a';
+import { checkSessionWireShape, parseSessionWrappedSignature } from '@agenticprimitives/a2a';
 import { namedTargetOr } from './wire-target.js';
 import { SERVICE_SIGNING_WIRE_KEY, SERVICE_SIGNING_WIRE_SKILLS, serviceSigningWireError, serviceWireKey, serviceWireTarget, wireCovering, type ServiceSigningWireRecord } from './agent-signing-wire.js';
+import { APP_WORK_OPS, handleAppWorkOp } from './app-work.js';
 import { handleEndeavorOp, reduceEventLog, coordinationEventsResource, COORDINATION_REQUESTS_RESOURCE, type CoordinationRequestsDocV1, type EndeavorOpDeps } from './endeavors.js';
 import type { CoordinationEventV1 } from '@agenticprimitives/coordination';
 import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
+import { networkEnrollment, NETWORK_AUTH_OP, selfService } from './network-enrollment.js';
+import { GovernorWitnessUnavailable, NETWORK_MEMBER_OP, recordedNetworkWitness } from './network-membership.js';
+import { PREFERENCES_RECORD } from '@agenticprimitives/context';
+import { mergePreferences } from './public-name-preferences.js';
+import { networkState, STATE_OP } from './network-state.js';
 import { vaultServerId } from './vault-server-id.js';
+import { receiveCredential } from './credential-receive.js';
+import { recordedRoleAt } from './myorgwallet-issuance.js';
+import { RECEIVED_CREDENTIAL_PREFIX, saltExchangeGovernor } from '@ap-home/shared/myorgwallet-issuer';
 import { FRIEND_REQUESTS_CAP, asOffer, type FriendRequestNoticeV1 } from './friend-offers.js';
 
 const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ name: 'delegationHash', type: 'bytes32' }], outputs: [{ name: 'revoked', type: 'bool' }] }] as const;
@@ -373,6 +395,38 @@ const MESSAGING_DELIVER_SKILL = 'messaging.deliver';
 // content write at demo-mcp. Removing it restores exactly the behaviour the two paragraphs above describe.
 export const REQUIRED_SCOPES = ['vault:conversation.index', 'vault:conversation.topic:*', 'vault:message.body:topic:*', 'vault:inbox.data', 'vault:directory.data', 'vault:relationships.data', 'vault:member.profile:*', 'vault:org.membership:*', 'vault:message.body:dm:*', 'vault:impact-profile', 'vault:skills.data', 'vault:home.manifest', 'vault:control-events.data'] as const;
 
+const HOLDER_RECORD_REQUIREMENT = scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + FEDERATED_HOME]);
+// The estate's own credentials a person holds: one holder-private record per row of the estate's credential type
+// table (@ap-home/shared/estate-credential-types), each with its own additive grant scope and its own ceremony flag.
+const ESTATE_CREDENTIAL_RECORDS = ESTATE_CREDENTIAL_TYPE_KEYS.map((key) => ESTATE_CREDENTIAL_TYPE_NAMES[key]);
+/** Is this one of the estate's own held credential records (member, email, …)? */
+const estateCredentialRecord = (key: unknown): boolean => estateCredentialTypeOfRecord(String(key ?? '').trim()) !== null;
+const ESTATE_RECORD_REQUIREMENT: Record<string, readonly ScopeRequirement[]> = Object.fromEntries(
+  ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + row.holderRecord])]));
+/** The holder-private records, and the one flag each record's own ceremony sends. A request names exactly one. */
+const PRIVATE_HOLDER_FLAG: Record<string, string> = { [FEDERATED_HOME]: 'federatedHome',
+  ...Object.fromEntries(ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, row.holderFlag])) };
+const privateHolderRecord = (body: Record<string, unknown>): string | null => {
+  const recordType = String(body.recordType ?? '').trim();
+  const flag = Object.hasOwn(PRIVATE_HOLDER_FLAG, recordType) ? PRIVATE_HOLDER_FLAG[recordType] : undefined;
+  return flag && body[flag] === true && Object.values(PRIVATE_HOLDER_FLAG).every((f) => f === flag || body[f] === undefined) ? recordType : null;
+};
+const holderGrantRequired = (recordType: string = FEDERATED_HOME) => json({ok:false, recordType, needsEnable:true}, 409);
+class HolderVaultRefusal extends Error {
+  constructor(readonly kind: 'grant' | 'key') { super('holder vault refused'); }
+}
+function checkHolderReply(resource: string, resp: Response, out: {ok?:boolean; error?:string}) {
+  if ((resource !== FEDERATED_HOME && !estateCredentialRecord(resource)) || (resp.ok && out.ok === true)) return;
+  if (out.error === 'record_scope_denied' || out.error === 'session_leaf_required') throw new HolderVaultRefusal('grant');
+  if (out.error === 'vault_key_unauthorized') throw new HolderVaultRefusal('key');
+}
+const WROTE_REVISION_MS = 60_000;
+function holderVaultFailure(e: unknown, recordType: string = FEDERATED_HOME) {
+  if (e instanceof HolderVaultRefusal) return e.kind === 'grant' ? holderGrantRequired(recordType) :
+    json({ok:false, recordType, vaultKeyRequired:true}, 409);
+  return json({ok:false, recordType}, 503);
+}
+
 /** What a stored interactions grant must carry: the REQUIRED_SCOPES resources, each with the access the grant the Home
  *  and the genesis planes BUILD gives it (`INTERACTIONS_GRANT_SCOPES` = the fabric core + `@ap-home/shared`'s extension)
  *  — read-only DM bodies included. Never a second hand-written access list (the 2026-12-02 rollout defect). */
@@ -626,6 +680,8 @@ export const RELYING_APP_OPS: ReadonlySet<string> = new Set([
   'directory.list', 'directory.publish', 'directory.remove', 'directory.revoke', 'directory.setLocalName',
   'messaging.send', 'messaging.wireStatus',
   'record.get', 'record.list', 'record.put',
+  // Work the organization governs for its registered app (`app-work.ts`): refused unless the app is the one registered here.
+  'work.open', 'work.list', 'work.take', 'work.release', 'work.finish', 'work.close',
 ]);
 
 
@@ -677,6 +733,29 @@ export class InteractionsDO {
     return run;
   }
 
+
+  /** The same queue, for ONE record that only its own ceremony reads and writes: its check of the revision and its
+   *  write still never interleave with another write of that record, and other records do not wait for them. */
+  private readonly recordQueues = new Map<string, Promise<unknown>>();
+  /** The revision this agent itself last wrote of such a record, for a minute (spec 466 L20). It is the record's only
+   *  writer, so a save compares with it and does not first read back what the last save wrote. Forgotten before every
+   *  write of the record and kept only once the vault has acknowledged one, so a failed or foreign write is read. */
+  private readonly wroteRevision = new Map<string, { revision: number; until: number }>();
+  private async revisionNow(g: IncomingDelegation, recordType: string, absent: number): Promise<number> {
+    const held = this.wroteRevision.get(recordType);
+    if (held && Date.now() < held.until) return held.revision;
+    const current = await this.readDoc<{ revision: number } | null>(g, recordType, null);
+    return current === null ? absent : current.revision;
+  }
+  private async writeRevision(g: IncomingDelegation, recordType: string, next: { revision?: number }): Promise<void> {
+    await this.writeDoc(g, recordType, next);
+    this.wroteRevision.set(recordType, { revision: next.revision!, until: Date.now() + WROTE_REVISION_MS });
+  }
+  private serializeRecord<T>(recordType: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.recordQueues.get(recordType) ?? Promise.resolve()).then(fn, fn);
+    this.recordQueues.set(recordType, run.then(() => undefined, () => undefined));
+    return run;
+  }
 
   private pub() {
     return createPublicClient({ chain: chainFor(this.env), transport: http(this.env.RPC_URL) });
@@ -1221,7 +1300,12 @@ export class InteractionsDO {
         // the record was 4.7 MB and sending it exhausted this object's memory on every Library save. Its pages too.
         const resp = await callTool('set_vault_record', { recordType: resource, data: isIndexData(resource) ? compactCatalog(data) : data, ...extra });
         const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; code?: string; detail?: string };
-        if (resp.ok && out.ok !== false) return;
+        checkHolderReply(resource, resp, out);
+        if (resp.ok && out.ok !== false) {
+          if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || estateCredentialRecord(resource)) && out.ok !== true)
+            throw Error('invalid holder vault acknowledgement');
+          return;
+        }
         if (isRetryableVaultToolFailure(resp.status, out)) {
           if (attempt < 3) { await new Promise((r) => setTimeout(r, InteractionsDO.VAULT_THROTTLE_BACKOFF_MS * (attempt + 1))); continue; }
           throw InteractionsDO.vaultThrottledError('write');
@@ -1240,6 +1324,7 @@ export class InteractionsDO {
       for (let attempt = 0; attempt < 4; attempt++) {
         const resp = await callTool('get_vault_record', { recordType: resource });
         const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; data?: T | null; error?: string; code?: string };
+        checkHolderReply(resource, resp, out);
         if (!resp.ok) {
           // Transient throughput reject (stage-2 limiter) ⇒ back off + retry; never an auth verdict.
           if (isRetryableVaultToolFailure(resp.status, out)) {
@@ -1254,6 +1339,9 @@ export class InteractionsDO {
         // A record-scope denial is a verdict, not a blip: said once, not retried.
         if (out.ok === false && out.error === 'record_scope_denied') throw new Error('record_scope_denied');
         if (out.ok === false) { lastErr = out.error ?? 'vault read unauthorized'; if (attempt < 3) { await new Promise((r) => setTimeout(r, 120)); continue; } throw new Error(lastErr); }
+        // The private holder records can be initialized only on an explicit empty response.
+        if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || estateCredentialRecord(resource)) && (out.ok !== true || out.data === undefined))
+          throw Error('invalid holder vault response');
         // Whoever stored it, the caller gets the plain index (a compact record from this side, or the vault service's own expansion).
         return out.data === null || out.data === undefined ? null : { data: (isIndexData(resource) ? expandCatalog(out.data) : out.data) as T };
       }
@@ -1787,6 +1875,7 @@ export class InteractionsDO {
   }
 
   private async writeDoc(grant: IncomingDelegation, resource: string, data: unknown): Promise<void> {
+    this.wroteRevision.delete(resource);
     try {
       await this.vaultFor(grant).write({ owner: '', resource, data, classification: 'internal' } as never);
     } catch (e) {
@@ -1839,7 +1928,7 @@ export class InteractionsDO {
    * app authorization policy and stay where they are: no generic "required enforcers" list can say
    * "allowedMethods must be ABSENT" or "these terms must name the governance registries".
    */
-  private async verifyWire(wire: IncomingDelegation, expectedDelegator: string, sessionSa: Address): Promise<boolean> {
+  private async verifyWire(wire: IncomingDelegation, expectedDelegator: string, sessionSa: Address, reads = this.authorityReads()): Promise<boolean> {
     return verifyDelegationWire({
       wire: wire as unknown as DelegationWireLike,
       expectedDelegator,
@@ -1847,7 +1936,7 @@ export class InteractionsDO {
       enforcers: enforcersFromEnv(this.env as unknown as Record<string, string | undefined>),
       checks: {
         digest: (d) => hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address),
-        ...observedWireChecks(this.authorityReads()),
+        ...observedWireChecks(reads),
       },
     });
   }
@@ -2473,7 +2562,8 @@ export class InteractionsDO {
     const w = incoming!;
     const target = serviceWireTarget(w, atEnf)!; // the shape check above proved it names exactly one
     const prior = (await this.state.storage.get(serviceWireKey(target))) as ServiceSigningWireRecord | undefined;
-    if (w.signature.toLowerCase().startsWith('0x51')) return json({ error: 'the signing wire must be signed by the service agent\'s custodian (ERC-1271), never session-wrapped' }, 400);
+    // The whole wrapped form, not its first byte: 1 in 256 ordinary signatures begins with 0x51.
+    if (parseSessionWrappedSignature(w.signature)) return json({ error: 'the signing wire must be signed by the service agent\'s custodian (ERC-1271), never session-wrapped' }, 400);
     const d: Delegation = { ...w, salt: BigInt(w.salt), caveats: w.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
     const digest = hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
     if (!(await this.erc1271(principal as Address, digest, w.signature as Hex))) {
@@ -2589,12 +2679,46 @@ export class InteractionsDO {
    * (handled by the fail-closed session_leaf_required path), not a reason to force a re-issue. (2026-10-03,
    * found live: alice's pre-408 org leaves 409-stormed the Work page; see the org-leaf-decay incident.)
    */
-  private sessionLeafAudienceOk(st: StoredState): boolean {
+  private sessionLeafAudienceOk(st: StoredState, requiredDelegate?: string): boolean {
     const leaf = this.activeLeaf(st) ?? this.leafLadder(st)[0];
-    if (!leaf) return true;
+    if (!leaf) return requiredDelegate === undefined;
     const c = (leaf.caveats ?? []).find((x) => (x.enforcer ?? '').toLowerCase() === SESSION_AUDIENCE_ENFORCER.toLowerCase());
     if (!c?.terms) return false;
-    try { return decodeSessionAudienceTerms(c.terms as Hex).length > 0; } catch { return false; }
+    try {
+      const delegates = decodeSessionAudienceTerms(c.terms as Hex);
+      return requiredDelegate === undefined ? delegates.length > 0 :
+        delegates.some(address => address.toLowerCase() === requiredDelegate.toLowerCase());
+    } catch { return false; }
+  }
+
+  /**
+   * WHY A STORED DELIVERY GRANT CANNOT ADMIT MAIL, or null when it can. The same two bounds `grant.delivery.put`
+   * applies before storing one, re-read at the moment of asking, because both move after the grant was stored: the
+   * estate's delivery agent (NEW-H6 pins it; a grant stored before the pin moved names the old one, and the vault
+   * refuses a session leaf presented to it) and the grant's own window.
+   */
+  private deliveryGrantStale(wire: IncomingDelegation): string | null {
+    const expected = (this.env.DELIVERY_SERVICE_SA ?? this.env.INTERACTIONS_SERVICE_SA ?? '').toLowerCase();
+    if (/^0x[0-9a-f]{40}$/.test(expected) && wire.delegate.toLowerCase() !== expected) return 'delivery-agent-changed';
+    const ts = (this.env.TIMESTAMP_ENFORCER ?? '').toLowerCase();
+    const cav = (wire.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === ts);
+    if (cav?.terms) {
+      try {
+        const { validUntil } = decodeTimestampTerms(cav.terms as Hex);
+        if (Number(validUntil) !== 0 && Number(validUntil) < Math.floor(Date.now() / 1000)) return 'expired';
+      } catch { return 'window-unreadable'; }
+    }
+    return null;
+  }
+
+  /** The owner may have approved Networking for longer than the current vault
+   * session. Let Home renew that session without treating expired access as usable. */
+  private async networkSessionReady(st: StoredState, grant: IncomingDelegation): Promise<boolean> {
+    if (!this.grantIsCurrent(grant)) return false;
+    if (!interactionsSessionKeyConfigured(this.env)) return true;
+    const leaf = this.activeLeaf(st);
+    return !!leaf && leaf.delegator.toLowerCase() === grant.delegator.toLowerCase() &&
+      this.sessionLeafAudienceOk(st, grant.delegate) && await this.sessionLeafMatchesSigner(st);
   }
 
   /** The deterministic ways a PRESENT leaf ladder is stale (every rung expired · wrong signer · no spec-408
@@ -2774,13 +2898,16 @@ export class InteractionsDO {
    * its own Cloudflare account (CF-1042) — the loopback is the deployment's constraint, not a
    * weakening of the check. Nothing here carries a shared secret; the wire is the authority.
    */
-  private a2aTransport(): A2aTransport {
+  private a2aTransport(sender?: string): A2aTransport {
     return {
       rpc: async (target, req) => {
         const t = String(target).toLowerCase();
         const stub = this.env.A2A_TASKS.get(this.env.A2A_TASKS.idFromName(t));
+        // GetTask requires the authenticated sender as a party. Only this worker supplies
+        // the verified principal, using the same in-worker envelope as consult-rail.rpcAs.
+        const payload = sender && req.method === 'GetTask' ? { rpc: req, principal: { agent: sender } } : req;
         const resp = await stub.fetch(new Request(`https://a2a-task-do/rpc?agent=${t}`, {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req),
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
         }));
         return (await resp.json()) as never;
       },
@@ -2832,6 +2959,9 @@ export class InteractionsDO {
    *    3. before pinning: a stored grant must be the principal's own — an object holding somebody else's grant is
    *       refused, not pinned, so an inconsistent object shows up as an error instead of being made permanent. */
   private ownPrincipal: string | null = null;
+  private readonly holderMailbox = new MailboxAccess();
+  private readonly holderReads = new HolderReadReuse();
+  private readonly holderName = new NameAccess();
   private async isOwnPrincipal(principal: string): Promise<{ ok: true } | { ok: false; why: string }> {
     const named = (this.state.id as { name?: string } | undefined)?.name?.toLowerCase();
     if (named && /^0x[0-9a-f]{40}$/.test(named) && named !== principal) return { ok: false, why: `addressed as ${named}, asked to act as ${principal}` };
@@ -2922,6 +3052,86 @@ export class InteractionsDO {
     const rawBody = await request.text();
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(rawBody) as Record<string, unknown>; } catch { /* empty body ok */ }
+    // No raw credential record in a display, inventory, tool, steward or app
+    // read. The dedicated ceremony also needs the in-Worker check below.
+    const holderRecord = (key: unknown) => [FEDERATED_HOME, HOLDER_MAILBOX].includes(String(key ?? '').trim()) || estateCredentialRecord(key);
+    // Consent for a proof about a name the person already owns (ap-federation
+    // spec 464). No record is read or written: the authority is the actor's
+    // live custody of this account, checked on every access
+    // (against an answer at most a few seconds old: holder-read-reuse.ts).
+    if (op === 'internal.holder.name') {
+      if (!isInternalCall(request, this.env) || request.method !== 'POST')
+        return json({ok:false,error:'Private holder service'},403);
+      // Not in this object's write queue (Ring 0 spec 466 L49): nothing here is stored, and in that queue one proof's
+      // seven questions each waited behind every inbox and channel write of the same person. Single use does not need
+      // it: each ticket's state is judged and moved in one step, after the last wait (federated-name-access.ts).
+      return (async () => {
+        const subject = 'eip155:' + this.env.CHAIN_ID + ':' + principal;
+        const scope = holderScope(this.env, subject);
+        const input = body as NameAccessRequest;
+        const out = await this.holderName.run(nameIssuer(this.env), scope, input, {
+          custody: actor => this.holderReads.custody(input.action, actor, () => credentialCustodies(mayActForDeps(this.env), principal as Address,actor)),
+          custodyDigest: actor => credentialDigestOf({type:'ap.name.custody.v1',subject,actor}),
+        }, Date.now, memberIssuer(this.env));
+        return json({ok:true,...out});
+      })().catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
+    }
+    // Credential requests waiting for this person (Ring 0 spec 467). Serving-plane state: lost, a verifier asks again.
+    if (op === 'internal.holder.requests') {
+      if (!isInternalCall(request, this.env) || request.method !== 'POST') return json({ ok: false, error: 'Private holder service' }, 403);
+      return this.serialize(async () => json({ ok: true, ...await waitingRequests(this.state.storage, body as unknown as WaitingCall, Math.floor(Date.now() / 1000)) }))
+        .catch(() => json({ ok: false, error: 'Private holder service' }, 403));
+    }
+    // The person's choice to answer at her own web address (Ring 0 spec 469 §4): her vault holds it, this object serves a copy.
+    if (op === 'internal.web-identity.read' || op === 'internal.web-identity.write') {
+      if (!isInternalCall(request, this.env) || request.method !== 'POST') return json({ ok: false, error: 'Private web identity service' }, 403);
+      if (op === 'internal.web-identity.read' && body.served === true) return json({ ok: true, record: await servedWebIdentity(this.state.storage) });
+      return this.serializeRecord(WEB_IDENTITY_RECORD, async () => {
+        const g = (((await this.state.storage.get('state')) ?? {}) as StoredState).grant;
+        const vault = g && g.delegator.toLowerCase() === principal && this.grantIsCurrent(g) ? {
+          read: () => this.readDoc<WebIdentityRecord | null>(g, WEB_IDENTITY_RECORD, null),
+          write: (r: WebIdentityRecord) => this.writeDoc(g, WEB_IDENTITY_RECORD, r),
+        } : null;
+        return json({ ok: true, ...(op === 'internal.web-identity.read' ? { record: await currentWebIdentity(this.state.storage, vault) }
+          : await writeWebIdentity(this.state.storage, vault, body as unknown as WebIdentityWrite)) });
+      }).catch(() => json({ ok: false, error: 'Web identity storage unavailable' }, 503));
+    }
+    if (op === 'internal.holder.mailbox' || op === 'internal.holder.grant') {
+      if (!isInternalCall(request, this.env) || request.method !== 'POST' ||
+          (op === 'internal.holder.grant') !== (body.action === 'grant'))
+        return json({ok:false,error:'Private holder service'},403);
+      return this.serialize(async () => {
+        const scope = holderScope(this.env, 'eip155:' + this.env.CHAIN_ID + ':' + principal);
+        const grantKey = 'holder.mailbox.grant';
+        const delegationDigest = (wire: IncomingDelegation) => hashDelegation({
+          ...wire, salt:BigInt(wire.salt), caveats:wire.caveats.map(c=>({...c,args:c.args??'0x'})),
+        } as Delegation,chainIdOf(this.env),this.env.DELEGATION_MANAGER as Address).toLowerCase();
+        const input = body as MailboxRequest;
+        // One approval is many serialized actions. See holder-read-reuse.ts.
+        const out = await this.holderMailbox.run(this.env, scope, input, this.holderReads.ports(input.action, delegationDigest, {
+          load: () => this.state.storage.get<IncomingDelegation>(grantKey),
+          store: wire => this.state.storage.put(grantKey,wire),
+          custody: actor => credentialCustodies(mayActForDeps(this.env), principal as Address,actor),
+          verify: wire => this.verifyWire(wire,principal,this.env.INTERACTIONS_SERVICE_SA as Address,
+            this.deps?.authorityReads ?? actReadsOf(this.env as unknown as AuthorityEnv)),
+          delegationDigest,
+          read: wire => this.readDoc<HolderMailbox | null>(wire,HOLDER_MAILBOX,null),
+          write: (wire,next) => this.writeDoc(wire,HOLDER_MAILBOX,next),
+        }));
+        return json({ok:true,...out});
+      }).catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
+    }
+    if ((holderRecord(body.recordType) || (Array.isArray(body.recordTypes) && body.recordTypes.some(holderRecord))) &&
+        (privateHolderRecord(body) === null || body.recordTypes !== undefined ||
+          (op !== 'internal.coordination.vaultRead' && op !== 'internal.coordination.vaultWrite')))
+      return json({ ok: false, error: 'Private holder record' }, 403);
+    // The owner can inspect their record with their own Home session. App
+    // grants, coordination tools and stewards cannot read raw relationship books.
+    const privateNetworkKey = (key: unknown) => String(key ?? '').trim() === PERSONAL_NETWORK_RECORD;
+    if ((op.startsWith('internal.coordination.') || op.startsWith('steward.record.')) &&
+      (privateNetworkKey(body.recordType) || (Array.isArray(body.recordTypes) && body.recordTypes.some(privateNetworkKey)))) {
+      return json({ok:false, error:'Owner record'}, 403);
+    }
     // WHERE AN OP'S TIME GOES, on request (`timings: true`): milliseconds from this point to the end of each named
     // stage, returned beside the answer as `ms`. Numbers only — nothing the op read. A caller that waits on a topic
     // read or a post can then say which hop it waited on, instead of "the board was slow".
@@ -2940,7 +3150,20 @@ export class InteractionsDO {
       // SA's approved-hash branch). Fail-closed: an unverifiable grant is never stored.
       const d: Delegation = { ...wire, salt: BigInt(wire.salt), caveats: wire.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
       const digest = hashDelegation(d, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
-      if (!(await this.erc1271(wire.delegator as Address, digest, wire.signature as Hex))) {
+      // Spec 466 L36. The grant's signature, its revocation and each session leaf's signature are separate questions to the
+      // chain, so they are asked together once this caller may store at all, and judged below in the order they always were.
+      const leavesWire = Array.isArray(body.sessionLeaves) ? (body.sessionLeaves as IncomingDelegation[]) : undefined;
+      const single = body.sessionLeaf as IncomingDelegation | undefined;
+      const candidates = (leavesWire && leavesWire.length ? leavesWire : single ? [single] : []).filter((l) => l?.signature);
+      const grantSigned = this.erc1271(wire.delegator as Address, digest, wire.signature as Hex);
+      const grantRevoked = this.wireRevoked(digest);
+      const leafSigned = (async () => Promise.all(candidates.map((lw) => {
+        if (lw.delegator.toLowerCase() !== wire.delegator.toLowerCase()) return false; // refused below, before its signature
+        const ld: Delegation = { ...lw, salt: BigInt(lw.salt), caveats: lw.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
+        return this.erc1271(lw.delegator as Address, hashDelegation(ld, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address), lw.signature as Hex);
+      })))();
+      for (const asked of [grantSigned, grantRevoked, leafSigned]) asked.catch(() => undefined); // each is judged below
+      if (!(await grantSigned)) {
         return json({ error: 'grant signature failed verification against the delegator' }, 403);
       }
       // A stored grant replaces the principal's whole interactions plane, and this op takes no session (the enable
@@ -2948,7 +3171,7 @@ export class InteractionsDO {
       // or one that does not carry the current scope set (an older or a narrower wire — a per-app read grant shares this
       // delegate), is refused rather than stored stale (audit P3-6).
       if (!this.grantIsCurrent(wire) || !this.grantCoversStrict(wire, INTERACTIONS_STORE_REQUIREMENT)) return json({ error: 'this wire does not carry the interactions scope set — not stored' }, 409);
-      if (await this.wireRevoked(digest)) return json({ error: 'this grant is revoked on chain — not stored' }, 403);
+      if (await grantRevoked) return json({ error: 'this grant is revoked on chain — not stored' }, 403);
       // NEW-H6: the delegate is the configured interactions service SA. `vaultFor` runs every op as requester =
       // grant.delegate, so a grant to any OTHER delegate would route the principal's vault surface through it. Unset
       // configuration refuses (audit P3-6): no pin is not "any delegate".
@@ -2966,18 +3189,14 @@ export class InteractionsDO {
       // Route A (spec 423 §2.1) — accept a LADDER (`sessionLeaves`) or a single legacy leaf (`sessionLeaf`). Each
       // rung is verified ERC-1271 against the principal (== grant delegator) before storing, so the DO never signs
       // under a junk leaf; demo-mcp re-checks the binding at enforceBinding. Absent ⇒ server-mint bridge.
-      const leavesWire = Array.isArray(body.sessionLeaves) ? (body.sessionLeaves as IncomingDelegation[]) : undefined;
-      const single = body.sessionLeaf as IncomingDelegation | undefined;
-      const candidates = (leavesWire && leavesWire.length ? leavesWire : single ? [single] : []).filter((l) => l?.signature);
       if (candidates.length) {
         const verified: IncomingDelegation[] = [];
-        for (const lw of candidates) {
+        const signed = await leafSigned;
+        for (const [i, lw] of candidates.entries()) {
           if (lw.delegator.toLowerCase() !== wire.delegator.toLowerCase()) {
             return json({ error: 'session leaf delegator must equal the grant delegator (the principal) — NEW-C1' }, 400);
           }
-          const ld: Delegation = { ...lw, salt: BigInt(lw.salt), caveats: lw.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })) } as Delegation;
-          const ldigest = hashDelegation(ld, chainIdOf(this.env), this.env.DELEGATION_MANAGER as Address);
-          if (!(await this.erc1271(lw.delegator as Address, ldigest, lw.signature as Hex))) {
+          if (!signed[i]) {
             return json({ error: 'session leaf signature failed verification against the principal (NEW-C1)' }, 403);
           }
           verified.push(lw);
@@ -3096,10 +3315,14 @@ export class InteractionsDO {
         recordScopes: (() => {
           try {
             const cav = (st.grant?.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
-            return cav?.terms ? [...new Set(decodeVaultRecordScopeTerms(cav.terms as Hex).flatMap((g2) => g2.resources))].sort() : [];
+            return cav?.terms ? [...new Set(decodeVaultRecordScopeTerms(cav.terms as Hex).flatMap((g2) => g2.resources))].filter(scope=>!APP_NETWORK_SCOPES.includes(scope as typeof APP_NETWORK_SCOPES[number])).sort() : [];
           } catch { return []; }
         })(),
-        deliveryGranted: !!st.deliveryGrant,
+        // USABLE, not merely present (found live 2026-12-15): a delivery grant naming a delivery agent this estate has
+        // since retired stayed "granted", so the Home never re-issued it, while the vault refused every inbound write
+        // under it — nothing sent to that person arrived. A stale grant reports false, and says why.
+        deliveryGranted: !!st.deliveryGrant && this.deliveryGrantStale(st.deliveryGrant) === null,
+        ...(st.deliveryGrant && this.deliveryGrantStale(st.deliveryGrant) ? { deliveryStale: this.deliveryGrantStale(st.deliveryGrant) } : {}),
         // The migration, visible from outside. A ladder whose rungs can only be read by grepping the
         // source is one nobody checks before promoting — and promotion is exactly the decision that
         // needs the evidence in front of it. `divergences` carries outcomes, INCLUDING `equal`: a report
@@ -3133,7 +3356,7 @@ export class InteractionsDO {
     // envelope as the custody bridge); the a2a messaging skills merge deliveries here in-Worker
     // (`internal.deliver` — the public route refuses `internal.*`, so only Worker code reaches it).
     // The standing DELIVERY grant is write-only: it can no longer read anyone's mail.
-    if (op === 'inbox.get' || op === 'gateway.inbox.get' || op === 'inbox.put' || op === 'inbox.body.get' || op === 'inbox.body.getMany' || op === 'internal.deliver' || op === 'internal.dm.body.put' || op === 'internal.channels.read' || op === 'internal.channels.post' || op === 'internal.channels.create' || op === 'internal.assistantSkill.get' || op === 'internal.invite.decline' || op === 'internal.library.skillMd' || op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite' || op === 'internal.coordination.lease' || op === 'internal.library.catalogEdit' || op === 'internal.library.paged' || op === 'internal.readgrant.list' || op === 'internal.readgrant.wire' || op === 'internal.studygrant.wire' || op === 'internal.profile.merge' || op === 'internal.household.record' || op === 'internal.friend.request' || op === 'internal.email.admit' || op === 'internal.coordination.vaultSurvey' || op === 'internal.coordination.vaultQuery' || op === 'internal.inbox.read' || op === 'internal.inbox.post' || op === 'internal.consult.context' || op === 'internal.consult.eligible' || op === 'internal.consult.orgWire' || op === 'internal.session.leaf' || op === 'internal.consult.grant' || op === 'internal.member.current' || op === 'internal.member.recorded' || op === 'internal.member.role' || op === 'internal.member.setRole' || op === 'internal.archetype.grant' || op === 'internal.archetype.hosts' || op === 'internal.library.packages' || op === 'internal.endeavor.request' || op === 'internal.endeavor.proposePlan' || op === 'internal.endeavor.state' || op === 'internal.endeavor.create' || op === 'internal.endeavor.adoptPlan' || op === 'internal.endeavor.satisfyStep' || op === 'internal.endeavor.satisfy' || op === 'internal.endeavor.post' || op === 'internal.applications.append' || op === 'internal.resolution.request' || op === 'internal.resolution.settle' || op === 'internal.resolution.grant' || op === 'internal.resolution.approve' || op === 'internal.resolution.revoke' || op === 'internal.resolution.status' || op === 'internal.resolution.project' || op === 'internal.runtime.wake.put' || op === 'internal.runtime.pairing.claim' || op === 'internal.runtime.pairing.take' || op === 'internal.search.query' || op === 'internal.grants.audit' || op === 'internal.grant.byDigest' || op === 'internal.wire.current' || op === 'internal.op.lookup' || op === 'controlevents.append' || op === 'dm.body.put' || op === 'invite.get' || op === 'invite.put' || op === 'applications.get' || op === 'applications.put' || op === 'content.get' || op === 'content.getMany' || op === 'content.put' || op === 'issuer.facet.put') {
+    if (op === 'inbox.get' || op === 'gateway.inbox.get' || op === 'inbox.put' || op === 'inbox.body.get' || op === 'inbox.body.getMany' || op === 'internal.deliver' || op === 'internal.dm.body.put' || op === 'internal.channels.read' || op === 'internal.channels.post' || op === 'internal.channels.create' || op === 'internal.assistantSkill.get' || op === 'internal.invite.decline' || op === 'internal.library.skillMd' || op === STATE_OP || op === NETWORK_AUTH_OP || op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite' || op === 'internal.coordination.lease' || op === 'internal.library.catalogEdit' || op === 'internal.library.paged' || op === 'internal.readgrant.list' || op === 'internal.readgrant.wire' || op === 'internal.studygrant.wire' || op === 'internal.profile.merge' || op === 'internal.household.record' || op === 'internal.friend.request' || op === 'internal.email.admit' || op === 'internal.coordination.vaultSurvey' || op === 'internal.coordination.vaultQuery' || op === 'internal.inbox.read' || op === 'internal.inbox.post' || op === 'internal.consult.context' || op === 'internal.consult.eligible' || op === 'internal.consult.orgWire' || op === 'internal.session.leaf' || op === 'internal.consult.grant' || op === 'internal.member.current' || op === NETWORK_MEMBER_OP || op === 'internal.member.recorded' || op === 'internal.member.role' || op === 'internal.member.setRole' || op === 'internal.archetype.grant' || op === 'internal.archetype.hosts' || op === 'internal.library.packages' || op === 'internal.endeavor.request' || op === 'internal.endeavor.proposePlan' || op === 'internal.endeavor.state' || op === 'internal.endeavor.create' || op === 'internal.endeavor.adoptPlan' || op === 'internal.endeavor.satisfyStep' || op === 'internal.endeavor.satisfy' || op === 'internal.endeavor.post' || op === 'internal.applications.append' || op === 'internal.resolution.request' || op === 'internal.resolution.settle' || op === 'internal.resolution.grant' || op === 'internal.resolution.approve' || op === 'internal.resolution.revoke' || op === 'internal.resolution.status' || op === 'internal.resolution.project' || op === 'internal.runtime.wake.put' || op === 'internal.runtime.pairing.claim' || op === 'internal.runtime.pairing.take' || op === 'internal.search.query' || op === 'internal.grants.audit' || op === 'internal.grant.byDigest' || op === 'internal.wire.current' || op === 'internal.op.lookup' || op === 'controlevents.append' || op === 'dm.body.put' || op === 'invite.get' || op === 'invite.put' || op === 'applications.get' || op === 'applications.put' || op === 'content.get' || op === 'content.getMany' || op === 'content.put' || op === 'issuer.facet.put') {
       // Owner-facing residency ops accept the OWNER's session OR the bridge (spec 323 W4 — a portable
       // Home needs no secret). invite.* are substrate steward/redeem flows → bridge only. internal.*
       // are in-Worker (a2a deliver skill / spec 327 assistant pipeline) → no external gate.
@@ -3197,6 +3420,42 @@ export class InteractionsDO {
       }
       const st0 = ((await this.state.storage.get('state')) ?? {}) as StoredState;
       let g = st0.grant;
+      if (op === STATE_OP || op === NETWORK_AUTH_OP) {
+        const storageApproved = !!g && g.delegator.toLowerCase() === principal &&
+          (!this.env.TIMESTAMP_ENFORCER || this.leafWindowLive(g) === true) &&
+          this.grantCoversStrict(g, scopeRequirement([NETWORK_GRANT_SCOPE], APP_NETWORK_SCOPES));
+        const enabled = storageApproved && await this.networkSessionReady(st0, g!);
+        // Internal-only enrollment, independent of the narrower vault grant.
+        // This object is the sole writer and the only process signing with this key.
+        if (body.enrollment || op === NETWORK_AUTH_OP) {
+          if (!selfService(this.env)) return json({ok:false},403);
+          return this.serialize(async () => {
+            try {
+              const result = await networkEnrollment(this.state.storage,principal as Address,body.enrollment as Record<string,unknown>,
+                (owner,digest,signature)=>this.deps?.erc1271?.(owner,digest,signature) ??
+                  verifySignatureClassified(this.pub(),{signer:owner,digest,signature},{usv:this.env.UNIVERSAL_SIGNATURE_VALIDATOR}),
+                enabled,op===NETWORK_AUTH_OP);
+              return json({ok:true,...result,...(storageApproved && !enabled ? {storageApproved:true} : {})});
+            } catch { return json({ok:false,error:'Network authorization unavailable'},403); }
+          });
+        }
+        // Only the verified owner's approval screen can request this private status.
+        if (body.consentStatus === true) return json({ok:true, enabled});
+        if (!enabled) return json({ok:false, error:'network_storage_approval_required'}, 428);
+      }
+      // A grant may lack this additive record while remaining current for all
+      // other interactions. Ask its holder to renew it before reading or writing.
+      if (body.federatedHome === true && body.recordType === FEDERATED_HOME &&
+          (!g || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, HOLDER_RECORD_REQUIREMENT)))
+        return holderGrantRequired();
+      const estateRecord = privateHolderRecord(body);
+      if (estateRecord && estateCredentialRecord(estateRecord) &&
+          (!g || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, ESTATE_RECORD_REQUIREMENT[estateRecord]!)))
+        return holderGrantRequired(estateRecord);
+      // The one read of every estate credential record (spec 466 V4): no grant, or a stale one, asks for renewal as
+      // each record's own read does.
+      if (op === 'internal.coordination.vaultRead' && body.estateCredentials === true && (!g || !this.grantIsCurrent(g)))
+        return holderGrantRequired(ESTATE_CREDENTIAL_RECORDS[0]!.holderRecord);
       if (!g) return json({ error: 'no interactions grant — enable interactions for this agent first' }, 409);
       if (!this.grantIsCurrent(g)) return json({ error: 'interactions grant is stale — re-enable (scope widened this wave)' }, 409);
       // spec 341 §4.3 — WHICH grant this read runs under is decided by WHO the verified caller is, once,
@@ -3455,8 +3714,64 @@ export class InteractionsDO {
           }
         }
 
+        if (op === STATE_OP) {
+          // The same in-Worker gate and active per-owner vault grant as the
+          // inbox. A peer exchange never holds the writer between messages.
+          return this.serialize(async () => {
+            try {
+              // Recheck under the same writer lock as revocation. A pending
+              // read or commit cannot resume under a removed or replaced key.
+              if (selfService(this.env)) {
+                const status = await networkEnrollment(this.state.storage,principal as Address,{kind:'read'},
+                  async()=>false,true,false);
+                if (!status.active || status.active.keyId !== body.keyId || !status.witness ||
+                    status.witness.expiresAt <= Date.now()) return json({ok:false,error:'Network unavailable'},403);
+              }
+              const out = await networkState(principal.toLowerCase(), body, (key) => this.readDoc(g!, key, null),
+                (key, value) => this.writeDoc(g!, key, value));
+              return json(out);
+            } catch {
+              return json({ok:false, error:'Network record unavailable'}, 503);
+            }
+          });
+        }
+
         if (op === 'internal.coordination.vaultWrite') {
           const recordType = String(body.recordType ?? '').trim();
+          // The holder journey has no general harness effect. Only the scoped A2A
+          // ceremony can update this exact record, in revision order.
+          if (recordType === FEDERATED_HOME && body.federatedHome === true) {
+            if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
+            const next = body.record as { type?: string; subject?: string; revision?: number } | undefined;
+            if (next?.type !== 'ap.home-federated-credentials.v1' ||
+                next.subject !== 'eip155:' + this.env.CHAIN_ID + ':' + principal.toLowerCase() ||
+                !Number.isSafeInteger(next.revision)) return json({ ok: false, error: 'invalid holder record' }, 400);
+            return this.serializeRecord(recordType, async () => {
+              if (next.revision !== await this.revisionNow(g, recordType, 0) + 1)
+                return json({ ok: false, error: 'holder record changed' }, 409);
+              await this.writeRevision(g, recordType, next);
+              return json({ ok: true, recordType });
+            }).catch(holderVaultFailure);
+          }
+          // A credential of the estate's own that a person holds (membership, email verified: one record per row of
+          // the estate's table). Only its own ceremony writes it, one revision at a time, and only a record of this
+          // person on this estate, of that row's record type. The credential inside was verified by that ceremony.
+          const estateRow = ESTATE_CREDENTIAL_RECORDS.find((row) => row.holderRecord === recordType);
+          if (estateRow && body[estateRow.holderFlag] === true) {
+            if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
+            const next = body.record as { type?: string; subject?: string; estate?: string; revision?: number } | undefined;
+            if (next?.type !== estateRow.holderRecordType ||
+                next.subject !== 'eip155:' + this.env.CHAIN_ID + ':' + principal.toLowerCase() ||
+                !this.env.ESTATE_ID || next.estate !== this.env.ESTATE_ID ||
+                !Number.isSafeInteger(next.revision)) return json({ ok: false, error: 'invalid holder record' }, 400);
+            // The person's two estate credentials are kept side by side (spec 466): one record, one queue.
+            return this.serializeRecord(recordType, async () => {
+              if (next.revision !== await this.revisionNow(g, recordType, -1) + 1)
+                return json({ ok: false, error: 'holder record changed' }, 409);
+              await this.writeRevision(g, recordType, next);
+              return json({ ok: true, recordType });
+            }).catch((e) => holderVaultFailure(e, recordType));
+          }
           if (!EFFECT_WRITABLE_RECORDS.some((p) => recordType.startsWith(p))) {
             return json({ ok: false, error: `internal.coordination.vaultWrite may not write "${recordType}" — declared-effect artifacts only` }, 403);
           }
@@ -3474,7 +3789,15 @@ export class InteractionsDO {
             return json({ ok: false, error: `a service keeps no "${recordType}" of its own — a client's study records live in the client's vault, under the client's grant` }, 403);
           }
           try {
-            await this.writeDoc(g, recordType, body.record);
+            if (recordType === PREFERENCES_RECORD) {
+              await this.serialize(async () => {
+                const current = await this.readDoc<unknown>(g, recordType, null);
+                const merged = mergePreferences(current, body.record, body.namingOnly === true);
+                await this.writeDoc(g, recordType, merged);
+              });
+            } else {
+              await this.writeDoc(g, recordType, body.record);
+            }
             await this.recordOperation(body, 'write', recordType); // spec 410 §3 — so a retry finds this write before writing again
             return json({ ok: true, recordType });
           } catch (e) {
@@ -3907,6 +4230,44 @@ export class InteractionsDO {
           return json({ ok: true, wire: rec.wire, hash: rec.hash, clientId: rec.clientId });
         }
 
+        if (op === 'internal.coordination.vaultRead' && body.estateCredentials !== undefined) {
+          // THE ESTATE'S OWN CREDENTIALS A PERSON HOLDS, IN ONE VAULT READ (Ring 0 spec 466 §11.4 V4). The Credentials
+          // page reads every row of the estate's table; one read per row was one delegated vault call per row. This is
+          // the same ceremony's read of the same records, sent as one `get_vault_records` call. The caller names
+          // NOTHING: the set is the estate's table, never a list from the request, so this is no general batch read
+          // of holder records (that stays refused above). Each row keeps its own rule and its own answer: a row the
+          // grant does not carry asks for renewal (`needsEnable`), exactly as its single read does, and the others
+          // are still served.
+          if (body.estateCredentials !== true || body.recordType !== undefined || body.recordTypes !== undefined ||
+              Object.values(PRIVATE_HOLDER_FLAG).some((flag) => body[flag] !== undefined))
+            return json({ ok: false, error: 'Private holder record' }, 403);
+          const rows = ESTATE_CREDENTIAL_RECORDS.map((row) => row.holderRecord);
+          const carried = rows.filter((recordType) => this.grantCoversStrict(g, ESTATE_RECORD_REQUIREMENT[recordType]!));
+          const records: Record<string, { ok: true; data: unknown } | { ok: false; needsEnable: true }> =
+            Object.fromEntries(rows.filter((r) => !carried.includes(r)).map((r) => [r, { ok: false, needsEnable: true }]));
+          if (!carried.length) return json({ ok: true, estateCredentials: true, records });
+          try {
+            for (let attempt = 0; ; attempt++) {
+              const resp = await this.mcpVaultTool(g, 'get_vault_records', { recordTypes: carried });
+              const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; records?: Record<string, unknown>; error?: string; code?: string };
+              for (const recordType of carried) checkHolderReply(recordType, resp, out);
+              if (!resp.ok || out.ok !== true || !out.records || typeof out.records !== 'object') {
+                // The same call again on a throughput reject, as every vault read here; never another call.
+                if (isRetryableVaultToolFailure(resp.status, out) && attempt < 3) { await new Promise((r) => setTimeout(r, InteractionsDO.VAULT_THROTTLE_BACKOFF_MS * (attempt + 1))); continue; }
+                throw Error('invalid holder vault response');
+              }
+              for (const recordType of carried) {
+                // A record the vault left out is one its own scope check refused: renewal, never "nothing held".
+                records[recordType] = Object.hasOwn(out.records, recordType) && out.records[recordType] !== undefined
+                  ? { ok: true, data: out.records[recordType] ?? null } : { ok: false, needsEnable: true };
+              }
+              return json({ ok: true, estateCredentials: true, records });
+            }
+          } catch (e) {
+            // One call, one failure: every row is unread. The first row names the answer's kind (renewal, key, unavailable).
+            return holderVaultFailure(e, carried[0]!);
+          }
+        }
         if (op === 'internal.coordination.vaultRead') {
           const recordType = String(body.recordType ?? '').trim();
           if (!recordType) return json({ error: 'recordType required' }, 400);
@@ -3919,11 +4280,13 @@ export class InteractionsDO {
             const held = this.heldLibraryDoc(recordType);
             if (held) return json({ ok: true, recordType, data: held.data });
             const data = await this.readDoc<unknown>(g, recordType, null);
+            if (recordType === FEDERATED_HOME || estateCredentialRecord(recordType)) return json({ok:true, recordType, data});
             console.log(`[334§6 vaultRead] ${recordType} ok hasData=${data !== null && data !== undefined}`);
             if (LIBRARY_DOC.test(recordType) && libraryDocSize(data) <= LIBRARY_DOC_KEEP_MAX) this.libraryDocs.set(recordType, { data, until: Date.now() + LIBRARY_DOC_MS });
             return json({ ok: true, recordType, data });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
+            if (recordType === FEDERATED_HOME || estateCredentialRecord(recordType)) return holderVaultFailure(e, recordType);
             // WHAT "NEEDS ENABLING" LOOKS LIKE FROM HERE. A scope denial is one shape; the other is an
             // agent whose interactions plane was never provisioned at all — its vault has no grant, so
             // the MCP hop fails to AUTHENTICATE rather than to authorize ("auth failed"). Both are the
@@ -3947,7 +4310,7 @@ export class InteractionsDO {
           if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
           try {
             const records = await this.vaultFor(g).list('');
-            const rows = records.map((r) => ({ recordType: r.resource, updatedAt: r.updatedAt }));
+            const rows = records.filter(r => !privateNetworkKey(r.resource) && !holderRecord(r.resource)).map((r) => ({ recordType: r.resource, updatedAt: r.updatedAt }));
             return json({ ok: true, records: rows, count: rows.length });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
@@ -4447,6 +4810,35 @@ export class InteractionsDO {
             current.push(addr);
           }
           return json({ ok: true, current });
+        }
+        if (op === NETWORK_MEMBER_OP) {
+          // Only this governor can prove admission from its own records. No directory
+          // lookup, role claim, raw delegation, invitation or personal data is returned.
+          if (!selfService(this.env)) return json({ok:false},403);
+          // Current Fabric grants put invitation READ on the organization's interactions
+          // grant. Earlier split grants put it on delivery. Select by signed read scope on
+          // this estate before making a call. A failed read cannot switch grants.
+          const canRead = (wire: IncomingDelegation | undefined, resource: string): wire is IncomingDelegation =>
+            !!wire && wire.delegator.toLowerCase() === principal &&
+            this.grantCoversStrict(wire, [{ resource, ops: ['read'] }]);
+          try {
+            const witness = await recordedNetworkWitness(this.env, principal, body.member,
+              resource => {
+                if (!canRead(g, 'vault:org.membership:*')) throw new GovernorWitnessUnavailable('grantRequired');
+                return this.readDoc(g, resource, null);
+              },
+              resource => {
+                const wire = canRead(g, 'vault:org.invite:*') ? g : st0.deliveryGrant;
+                if (!canRead(wire, 'vault:org.invite:*')) throw new GovernorWitnessUnavailable('grantRequired');
+                return this.readDoc(wire, resource, null);
+              });
+            return json({ok:true,witness});
+          } catch (error) {
+            const reason = error instanceof GovernorWitnessUnavailable ? error.reason :
+              error instanceof Error && /^(?:session_leaf_required|record_scope_denied)(?: |$)/.test(error.message)
+                ? 'grantRequired' : 'governorReadUnavailable';
+            return json({ok:false,reason}, reason === 'grantRequired' ? 409 : 503);
+          }
         }
         if (op === 'internal.member.recorded') {
           // A GOVERNED WORKSPACE'S BOARD ASKS ITS GOVERNOR (the owner's rule, 2026-10-02): a workspace holds no
@@ -5125,6 +5517,29 @@ export class InteractionsDO {
     const audit = buildAuditSink(this.env);
 
     try {
+      if (op === 'credential.receive') {
+        // A CREDENTIAL ABOUT THIS ORGANIZATION, HANDED TO ITS OWN OBJECT (credential-receive.ts). The session says only
+        // that a signed-in person brought it: they need no standing here and gain none. Everything that admits it is
+        // checked in this object: MyOrgWallet's live issuer grant and signature, this organization as the subject, a
+        // validated registration and nothing else, and a validator the Salt Exchange governor records as a vetter. It is
+        // then written under this organization's own grant. Not in RELYING_APP_OPS: no app reaches it with a person's
+        // id_token. `check: true` asks only whether this object's grant can keep such a record, before anything is issued.
+        const receivable = this.grantCoversStrict(grant, scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + RECEIVED_CREDENTIAL_PREFIX + '*']));
+        if (!receivable) return json({ ok: false, needsEnable: true, error: 'this organization’s storage grant predates delivered credentials — its steward opens FaithNet Home once to renew it' }, 409);
+        if (body.check === true) return json({ ok: true, receivable: true });
+        return this.serialize(async () => {
+          const out = await receiveCredential({
+            client: createPublicClient({ chain: chainFor(this.env), transport: http(this.env.RPC_URL) }) as never,
+            list: async () => (await this.vaultFor(grant).list('')).map((r) => r.resource),
+            write: (recordType, record) => this.writeDoc(grant, recordType, record),
+            roleOf: (validator) => recordedRoleAt(this.env as never, saltExchangeGovernor, validator),
+          }, principal, body);
+          if (out.body.received === true) {
+            await audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: 'interactions.credential.receive', outcome: 'success', actor: { type: 'user', id: sessionSa.toLowerCase() }, subject: { type: 'credential', id: String(out.body.hash) }, context: { principal } } as never).catch(() => undefined);
+          }
+          return json(out.body, out.status);
+        });
+      }
       if (op === 'org.recordMembership') {
         // THE ORGANIZATION RECORDS WHOM IT ADMITTED — spec 325's OrganizationMembership, in its own
         // vault, keyed `org.membership:member:<sa>` (finding ORG-MEM-1).
@@ -5692,6 +6107,49 @@ export class InteractionsDO {
       //    note): a grant signed before the coordination wave is denied per-record at demo-mcp
       //    (`record_scope_denied`) — surfaced here as an explicit 409 re-enable signal, never a 500 and
       //    never a weaker read path.
+      // ── WORK THIS ORGANIZATION GOVERNS FOR ITS REGISTERED APP (`app-work.ts`). The app signs a person in and says what
+      //    needs doing and when its outcome is met; the organization adopts, assigns and records, as the managing
+      //    principal of its own endeavors. Only the app registered with THIS organization reaches it, for a person
+      //    it authenticated: a Home session has the Work page, and another organization's app has its own door. ──
+      if (APP_WORK_OPS.has(op)) {
+        if (!skillsClientId || !workspaceReaders.some((r) => r.issuer === this.env.BROKER_ISS && r.chain === String(this.env.CHAIN_ID)
+            && r.clientId === skillsClientId && r.governor === principal)) {
+          return json({ error: 'this app is not registered to run work for this organization', code: 'app_not_registered' }, 403);
+        }
+        if (await this.sessionLeafStale(((await this.state.storage.get('state')) ?? {}) as StoredState)) {
+          return json({ ok: false, error: 'the organization’s signing session has expired — a steward must re-enable its storage at Home', needsReEnable: true, code: 'session_leaf_required' }, 409);
+        }
+        try {
+          return await handleAppWorkOp({
+            principal,
+            client: skillsClientId,
+            onCommitted: (endeavorId, events, state) => { this.state.waitUntil(afterEndeavorCommit(this.env, principal as Address, endeavorId, events as never, state).catch(() => undefined)); },
+            principalCaip: caip10(chainIdOf(this.env), principal as Address),
+            sessionSa,
+            sessionCaip,
+            readDoc: <T,>(resource: string, empty: T): Promise<T> => this.readDoc<T>(grant, resource, empty),
+            writeDoc: (resource: string, data: unknown): Promise<void> => this.writeDoc(grant, resource, data),
+            serialize: <T,>(fn: () => Promise<T>): Promise<T> => this.serialize(fn),
+            memberName: async () => null,
+            isSteward: async () => false,
+            memberRole: async () => {
+              const answer = await this.membershipAnswer(grant, principal, sessionSa.toLowerCase());
+              const role = answer.membership?.roleAssignment.assignedRole;
+              return !answer.ended && typeof role === 'string' ? role : null;
+            },
+            verifySignature: (account, digest, signature) => this.erc1271(account as Address, digest as Hex, signature as Hex),
+            writeAudit: (action, subject, timestamp) =>
+              audit.write({ id: crypto.randomUUID(), timestamp: timestamp ?? new Date().toISOString(), action, outcome: 'success', actor: { type: 'user', id: sessionSa }, subject }).then(() => undefined),
+            putTopicBody: async () => undefined,
+          }, op, body);
+        } catch (e) {
+          if (/record_scope_denied/.test(e instanceof Error ? e.message : String(e))) {
+            return json({ ok: false, error: 'this organization’s storage permission predates Work — a steward must re-enable its storage at Home', needsReEnable: true, code: 'coordination_scope' }, 409);
+          }
+          throw e;
+        }
+      }
+
       if (op.startsWith('endeavor.')) {
         // Spec 408 §2.1 / org-leaf-decay (2026-10-03) — PRE-FLIGHT THE SIGNING LEAF. The org's 1-year
         // interactions grant can be perfectly current while the DEL-001 session leaf that fuels the read
@@ -6592,11 +7050,8 @@ export class InteractionsDO {
               recipientSA: recipient as Address,
               chainId: chainIdOf(this.env),
               transportGrant: rec.transport,
-              signAsPerson: async (h: Hex) => {
-                const acct = await interactionsSessionAccount(this.env);
-                if (!acct.sign) throw new Error('interactions-session KMS account lacks raw-digest sign');
-                return wrapSessionSignature(rec.wire, await acct.sign({ hash: h }));
-              },
+              // Session-wrapped, signed as an EIP-191 message (PERSONAL_SIGN_DIGEST — spec 441 W6).
+              signAsPerson: async (h: Hex) => wrapSessionSignature(rec.wire, await interactionsSignPersonal(this.env, h)),
               payload: {
                 message: applicationMessage,
                 org: recipient,
@@ -6652,17 +7107,18 @@ export class InteractionsDO {
             // authorizes it is wrapped in alongside (`0x51`). The recipient unwraps and re-verifies
             // every leg per message — delegator is the claimed sender, the sig recovers to the
             // delegate, the wire is ERC-1271-valid and unrevoked.
-            signAsPerson: async (h: Hex) => {
-              const acct = await interactionsSessionAccount(this.env);
-              if (!acct.sign) throw new Error('interactions-session KMS account lacks raw-digest sign');
-              return wrapSessionSignature(rec.wire, await acct.sign({ hash: h }));
-            },
+            // Signed as an EIP-191 message (PERSONAL_SIGN_DIGEST): the recipient's session-wire check recovers that
+            // form, and this key holds a delegate seat, so it never signs a raw digest (spec 441 W6).
+            signAsPerson: async (h: Hex) => wrapSessionSignature(rec.wire, await interactionsSignPersonal(this.env, h)),
             payload: { envelope: envelope as never, bodyText: new TextDecoder().decode(bodyBytes), conversation: descriptor },
             skill: MESSAGING_DELIVER_SKILL,
-            transport: this.a2aTransport(),
+            transport: this.a2aTransport(principal),
           });
           taskId = out.taskId;
         } catch (e) {
+          if (e instanceof DeliveryUnconfirmed) {
+            return json({ error: e.message, code: 'delivery_unconfirmed' }, 409);
+          }
           const reason = e instanceof Error ? e.message : String(e);
           await audit.write({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), action: 'interactions.messaging.send', outcome: 'denied', actor: { type: 'user', id: sessionSa }, subject: { type: 'message', id: envelope.id }, reason }).catch(() => undefined);
           // NOT caught into a weaker path. The in-Worker `internal.deliver` marker would land this
@@ -6683,7 +7139,10 @@ export class InteractionsDO {
         // their own view of the thread under the interactions grant. Same pair of writes the
         // assistant reply path performs, serialized behind the same single-writer mutex.
         const dgSend = st.deliveryGrant;
-        if (!dgSend) return json({ error: 'delivered, but no delivery grant to record your own copy — enable inbox delivery' }, 409);
+        if (!dgSend) return json({ error: 'delivered, but no delivery grant to record your own copy — enable inbox delivery', code: 'sender_copy_unrecorded', delivered: true, messageId: envelope.id, conversationId: envelope.conversationId }, 409);
+        // THE MESSAGE IS ALREADY WITH THE RECIPIENT HERE. A sender whose own storage refuses (a lapsed signing session,
+        // `session_leaf_required`) used to get a bare 500, which reads as "not sent" and invites a second copy. Said
+        // as what it is: delivered, the sender's copy not kept, and why.
         return this.serialize(async () => {
           const doc = (await this.readDoc<InboxDataV1>(grant, INBOX_RESOURCE, null as never)) ?? { version: 1, envelopes: [], events: [], draftCases: [], caseEvents: [], cards: {} } as unknown as InboxDataV1;
           let bin = '';
@@ -6700,7 +7159,7 @@ export class InteractionsDO {
           await audit.write({ id: crypto.randomUUID(), timestamp: envelope.createdAt, action: 'interactions.messaging.send', outcome: 'success', actor: { type: 'user', id: sessionSa }, subject: { type: 'message', id: envelope.id } });
           await this.recordOperation(body, 'send', envelope.id);
           return json({ ok: true, messageId: envelope.id, conversationId: envelope.conversationId, taskId });
-        });
+        }).catch((e: unknown) => json({ error: `delivered, but your own copy could not be kept: ${e instanceof Error ? e.message : String(e)}`, code: 'sender_copy_unrecorded', delivered: true, messageId: envelope.id, conversationId: envelope.conversationId }, 409));
       }
 
       // ── Topic participation ops (restricted topics; tbox/messaging.ttl §Topic participation) ──
@@ -6965,6 +7424,7 @@ export class InteractionsDO {
         if (sessionSa.toLowerCase() !== principal) return json({ error: 'this record belongs to the principal — self access only' }, 403);
         const recordType = String(body.recordType ?? '');
         if (!recordType) return json({ error: 'recordType required' }, 400);
+        if (privateNetworkKey(recordType) && (skillsClientId || op === 'record.put')) return json({ok:false,error:'Owner record'},403);
         // spec 341 §4.3b — A RELYING APP READS UNDER ITS OWN GRANT.
         //
         // This is what lets an app read a person's PRIVATE CAPABILITY RECORD (`skills.data`) without

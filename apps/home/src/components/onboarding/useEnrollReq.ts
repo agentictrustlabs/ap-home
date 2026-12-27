@@ -516,7 +516,7 @@ export function useEnrollReq(): EnrollApi {
  * site-login pipeline — one signature, a bare `?code`, nothing stored — which looks like success from
  * the outside. service-agent-wire was added to three of the six and lost twice to the other three.
  */
-export const CEREMONY_TEMPLATES = ['content-signer', 'subscription-collect', 'service-agent-wire', 'peer-session'] as const;
+export const CEREMONY_TEMPLATES = ['content-signer', 'subscription-collect', 'service-agent-wire', 'peer-session', 'workspace-playbook'] as const;
 
 /**
  * Templates that DEPLOY A NEW AGENT rather than minting a site-login grant.

@@ -23,11 +23,16 @@ import { CHAIN, CHAIN_ID, CONTRACTS } from "./chain";
 import { classifiedSignatureVerifier } from "@ap-home/shared/classified-signature";
 import { canonicalize } from "@agenticprimitives/privacy-credentials";
 import {
+  validatedRegistrationType,
+  validationDraftProblem,
   verifyWorkspaceCredential,
   workspaceHash,
   type WorkspaceCredential,
 } from "@ap-home/shared/myorgwallet-issuer";
-import { requestWorkspaceCredential } from "./myorgwallet-workspace";
+import {
+  requestWorkspaceCredential,
+  requestWorkspaceValidation,
+} from "./myorgwallet-workspace";
 import {
   entryPointAbi,
   type PackedUserOperation,
@@ -50,15 +55,24 @@ const deliveryId = (hash: Hex) =>
 export type WalletIntent = {
   action:
     | "issue"
+    // The badge for how the person signed in to Home: a verified email address, or a Google account.
+    | "signin"
     | "linkedin"
+    | "google"
+    | "email"
+    | "phone"
     | "publish"
     | "browse"
     | "import"
     | "authorize-workspace"
     | "issuer-review"
-    | "personal";
+    | "personal"
+    // A second party validates an organization's registration: `person` is the validator, `holderOrg` the subject.
+    | "validate";
   holderOrg?: Address;
   outcome?: "ready" | "cancelled" | "failed";
+  /** A sign-in badge the app asks Home to save without a further click, when the session can sign unprompted. */
+  auto?: boolean;
   publicationType?: string;
   ticket?: string;
   handle?: string;
@@ -81,17 +95,22 @@ export function parseWalletIntent(raw: string): WalletIntent {
     !p ||
     ![
       "issue",
+      "signin",
       "linkedin",
+      "google",
+      "email",
+      "phone",
       "publish",
       "browse",
       "import",
       "authorize-workspace",
       "issuer-review",
       "personal",
+      "validate",
     ].includes(p.action) ||
     !isAddress(p.person) ||
     (p.holderOrg !== undefined &&
-      (!["issue", "publish", "personal"].includes(p.action) ||
+      (!["issue", "publish", "personal", "validate"].includes(p.action) ||
         !isAddress(p.holderOrg) ||
         p.holderOrg.toLowerCase() === p.person.toLowerCase() ||
         /^0x0{40}$/i.test(p.holderOrg))) ||
@@ -99,7 +118,8 @@ export function parseWalletIntent(raw: string): WalletIntent {
       (!isAddress(p.org) || p.person.toLowerCase() === p.org.toLowerCase())) ||
     p.person.toLowerCase() === WALLET_ISSUER.toLowerCase() ||
     !/^[a-zA-Z0-9-]{32,64}$/.test(p.state) ||
-    (["issue", "issuer-review"].includes(p.action) &&
+    (p.action === "validate" && !p.holderOrg) ||
+    (["issue", "issuer-review", "validate"].includes(p.action) &&
       (typeof p.statement !== "string" ||
         !p.statement.trim() ||
         p.statement.length > 2000 ||
@@ -135,14 +155,26 @@ export function parseWalletIntent(raw: string): WalletIntent {
       ))
   )
     throw Error("Invalid credential fields.");
+  if (p.action === "validate") {
+    // The validator is the signed-in person; the claims must name them and the registration they checked.
+    const problem =
+      p.type !== validatedRegistrationType
+        ? "A validation asks for a validated registration."
+        : validationDraftProblem(
+            { type: p.type, statement: p.statement, validFrom: p.validFrom, claims: p.claims ?? {} },
+            p.person,
+          );
+    if (problem) throw Error(problem);
+  }
   // Display and sign the same action-specific fields. A draft cannot override its review with an attached document.
-  const drafting = p.action === "issue" || p.action === "issuer-review";
+  const drafting = ["issue", "issuer-review", "validate"].includes(p.action);
   return {
     state: p.state,
     person: p.person,
     ...(p.holderOrg && { holderOrg: p.holderOrg.toLowerCase() as Address }),
     action: p.action,
-    ...(p.action === "linkedin" &&
+    ...(p.action === "signin" && p.auto === true && { auto: true }),
+    ...(["linkedin", "google", "email"].includes(p.action) &&
       ["ready", "cancelled", "failed"].includes(p.outcome) && {
         outcome: p.outcome,
       }),
@@ -163,6 +195,54 @@ export function parseWalletIntent(raw: string): WalletIntent {
     org: p.action === "browse" ? p.org : WALLET_ISSUER,
     issuer: "organization",
   };
+}
+async function deliverTo(token: string, org: Address, body: object) {
+  const r = await fetch("/connect/credential-delivery", {
+    method: "POST",
+    cache: "no-store",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ org, ...body }),
+  });
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok || !v.ok)
+    throw Error(
+      v.needsEnable
+        ? "This organization cannot receive a validation yet. Its steward opens FaithNet Home once to renew its storage, then you can validate."
+        : v.error || "The organization could not take the validated registration.",
+    );
+  return v as { hash?: Hex };
+}
+/** Can this organization's own object keep a delivered credential? Asked before anything is signed or issued. */
+export const organizationReceives = (token: string, org: Address) =>
+  deliverTo(token, org, { check: true });
+/** The validator approves; MyOrgWallet issues about the organization; the organization's own object verifies and keeps
+ *  it. Home writes no vault here: it carries the credential to that object and reports what it answered. */
+export async function issueValidatedRegistration(
+  token: string,
+  via: Via,
+  p: WalletIntent,
+): Promise<{ hash: Hex; validator: Address }> {
+  if (p.action !== "validate" || !p.holderOrg)
+    throw Error("Open a validation request.");
+  const validator = p.person.toLowerCase() as Address;
+  const draft = {
+    type: p.type,
+    statement: p.statement,
+    validFrom: p.validFrom,
+    claims: p.claims ?? {},
+  };
+  await organizationReceives(token, p.holderOrg);
+  const bundle = await requestWorkspaceValidation(
+    validator,
+    p.holderOrg,
+    draft,
+    await signHashFor(via, p.person, { token }),
+  );
+  const hash = workspaceHash(bundle.sdJwt);
+  const kept = await deliverTo(token, p.holderOrg, bundle);
+  if (kept.hash !== hash)
+    throw Error("The organization kept a different credential than the one issued.");
+  return { hash, validator };
 }
 function parties(p: Pick<WalletIntent, "issuer" | "org" | "person">) {
   return p.issuer === "personal"
@@ -301,7 +381,9 @@ async function holderCatalog(
     );
   if (!org && requireVault && catalog.source !== "vault")
     throw Error(
-      "Home could not confirm the personal vault. Open your Home library and sync the vault.",
+      catalog.canSync === true && catalog.artifacts.length > 0
+        ? "Open Library and choose Move to my vault to sync your saved items."
+        : "Home could not confirm the Library catalog. Check vault access in Records, then reload Credentials.",
     );
   return catalog.artifacts;
 }
@@ -461,8 +543,13 @@ export async function listHolderCredentialReferences(
           hash,
           type: result.document.type.at(-1)!,
           ...(result.document.type.at(-1) === "SocialAccountCredential" &&
-            (result.document.credentialSubject.claims as Record<string, unknown> | undefined)?.platform === "LinkedIn" &&
-            { platform: "LinkedIn" }),
+            ["LinkedIn", "Google"].includes(
+              String((result.document.credentialSubject.claims as Record<string, unknown> | undefined)?.platform),
+            ) && {
+              platform: (result.document.credentialSubject.claims as Record<string, string>).platform as
+                | "LinkedIn"
+                | "Google",
+            }),
           issuer: "myorgwallet" as const,
         });
       continue;

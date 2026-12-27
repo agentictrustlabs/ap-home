@@ -11,6 +11,7 @@ import type { Address } from '@agenticprimitives/types';
 import { useSession } from '../../../context/session';
 import { SectionShell } from '../SectionShell';
 import { BusyButton } from '../../shared/BusyButton';
+import { appOf } from './MyWorkView';
 import { Loading } from '../../shared/Loading';
 import { resolveVia, signHashFor } from '../../../home/onboarding';
 import { agentLabel, shortId } from '../../../home/use-inbox';
@@ -98,9 +99,11 @@ export function OrgWorkEndeavorDetail({ org, endeavorId }: { org: Address; endea
 
   const myAllocations = (detail?.allocations ?? []).filter(
     (a) => a.participant.toLowerCase().endsWith(me) &&
-      (a as { status?: string }).status !== 'committed' &&
+      (a as { status?: string }).status !== 'committed' && !a.taken &&
       !(detail?.commitments ?? []).some((c) => c.allocationRef === a.allocationId && c.status === 'active'),
   );
+  /** A step this person took in an app: they hold it, and it is finished in the app. */
+  const myTaken = (detail?.allocations ?? []).find((a) => a.participant.toLowerCase().endsWith(me) && a.taken && (a as { status?: string }).status === 'allocated');
   const myPendingDecisions = (detail?.decisions ?? []).filter(
     (d) => d.status === 'pending' && d.approver.toLowerCase().endsWith(me),
   );
@@ -256,6 +259,7 @@ export function OrgWorkEndeavorDetail({ org, endeavorId }: { org: Address; endea
     if (phase === 'closed') return { text: 'This endeavor was closed without completing.' };
     if (myPendingDecisions.length > 0) return { text: 'A decision is waiting on you — respond below.', strong: true };
     if (myAllocations.length > 0) return { text: 'Work was assigned to you — review the steps and commit below.', strong: true };
+    if (myTaken && !detail.plan?.steps.filter((s) => myTaken.steps.includes(s.stepId)).every((s) => s.satisfied)) return { text: `You took this in ${appOf(myTaken.taken!.app).name}. Finish it there; the result is recorded here.`, strong: true };
     if (phase === 'needs-plan') {
       return isSteward
         ? { text: "No plan yet. Draft the steps below — the organization's agent may also suggest a draft shortly after adoption.", strong: true }

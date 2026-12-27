@@ -19,6 +19,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { A2aTaskDO, type A2aTaskDeps } from '../src/a2a-task-do.js';
+import { observedActReads } from './helpers/observed-chain.js';
 
 const AGENT = '0x1111111111111111111111111111111111111111';
 const CALLER = '0x2222222222222222222222222222222222222222';
@@ -52,11 +53,9 @@ const env = (over: Record<string, unknown> = {}) => ({
   ...over,
 }) as unknown as ConstructorParameters<typeof A2aTaskDO>[1];
 
-/** Signatures always verify, nothing is revoked — so a refusal below is never a crypto artifact. */
-const permissive: A2aTaskDeps = {
-  async verifySignature() { return true; },
-  async isRevoked() { return false; },
-};
+/** The chain says every signature verifies and nothing is revoked (the REAL observation cache over a stand-in chain), so
+ *  a refusal below is never a crypto artifact. */
+const permissive: A2aTaskDeps = { authorityReads: observedActReads({ isValidSig: () => true }) };
 
 let st: ReturnType<typeof fakeState>;
 let task: A2aTaskDO;
@@ -181,9 +180,9 @@ describe('the internal op is unreachable from outside (spec 327 §4)', () => {
 });
 
 describe('the injected seam is an injection point, not a bypass', () => {
-  // Production constructs the DO with two arguments, so `deps` is undefined and verification falls
-  // through to the resilient chain reader (or the inline ERC-1271 fallback). Asserted because a seam
-  // reachable from config would be a way to turn off signature verification in production.
+  // Production constructs the DO with two arguments, so `deps` is undefined and every check reads the estate's act reads
+  // (or fail-closed reads that refuse). Asserted because a seam reachable from config would be a way to turn off
+  // signature verification in production.
   it('a DO built without deps does not take the injected path', async () => {
     const prod = new A2aTaskDO(fakeState() as unknown as DurableObjectState, env());
     // Framing still works — the seam is only consulted for on-chain checks — but any verification now

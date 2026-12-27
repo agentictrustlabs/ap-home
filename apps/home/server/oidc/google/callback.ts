@@ -20,6 +20,7 @@ import { isSocialCustodyAud, isAllowedRelyingOrigin } from '../../../src/lib/oid
 import { startedInThisBrowser, withRecognition } from '../../_lib/recognition';
 import { getServer, json, resolveOrigin, type FnContext } from '../../_lib/server-broker';
 import { connectorBridge } from '../../connect/connector-calendar';
+import { finishGoogleBadge, type GoogleBadgeStash } from '../../connect/account-badge';
 
 /**
  * App-layer (ADR-0021) return-URL policy: in addition to the exact-match
@@ -84,12 +85,15 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     reviewSearch?: string;
     linkToken?: string;
     /** Spec 400 W4 / 402 W2 — a CONNECTOR authorization for the signed-in person, not a sign-in. */
-    purpose?: 'calendar' | 'connector';
+    purpose?: 'calendar' | 'connector' | 'account-badge';
     connector?: string;
     provider?: string;
     person?: string;
     returnTo?: string;
   };
+
+  // A MyOrgWallet Google badge is not a sign-in: it is bound to the Home session and browser that started it.
+  if (stash.purpose === 'account-badge') return finishGoogleBadge({ request, env }, stashKey, stashRaw, stash as unknown as GoogleBadgeStash);
 
   // Spec 445 W7 — A SIGN-IN FINISHES ONLY IN THE BROWSER THAT STARTED IT. `state` is checked against the server's store, so a
   // return link someone prepared for their own account would otherwise sign any browser that opens it in as them. Before the

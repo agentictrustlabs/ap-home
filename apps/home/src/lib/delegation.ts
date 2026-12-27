@@ -25,7 +25,7 @@ import {
 import type { Address, Hex } from '@agenticprimitives/types';
 import { interactionsGrantScopes } from '@agenticprimitives/fabric/interactions';
 import { CHAIN_ID, CONTRACTS, OVERSIGHT_CONTRACTS } from './chain';
-import { INBOX_DELIVERY_GRANT_SCOPES, INTERACTIONS_APP_SCOPES, oversightMintTargets } from '@ap-home/shared';
+import { INBOX_DELIVERY_GRANT_SCOPES, personalInteractionScopes, type PersonalNetworkConsent, oversightMintTargets } from '@ap-home/shared';
 import { DELIVERY_SERVICE_SA, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID } from './inbox-delivery';
 
 type SignHash = (hash: Hex) => Promise<Hex>;
@@ -454,6 +454,7 @@ function buildInteractionsStruct(
   interactionsServiceSA: Address,
   mcpServerId: string,
   validitySeconds: number,
+  network?: PersonalNetworkConsent,
 ): { delegation: Delegation; digest: Hex } {
   const validUntil = Math.floor(Date.now() / 1000) + validitySeconds;
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -468,7 +469,7 @@ function buildInteractionsStruct(
     // the platform never names a domain record; the org's playbook does. Then the same namespace read+write
     // for steward SEEDING of a sandbox org's vault (the agent never reaches this — its read path is a
     // different op, and the write op is steward-gated; see APP_OWN_NAMESPACE_SEED_SCOPES).
-    buildVaultRecordScopeCaveat(interactionsGrantScopes(mcpServerId, INTERACTIONS_APP_SCOPES)),
+    buildVaultRecordScopeCaveat(interactionsGrantScopes(mcpServerId, personalInteractionScopes(principal, network))),
     buildCaveat(CONTRACTS.timestampEnforcer, encodeTimestampTerms(0, validUntil)),
     buildCaveat(CONTRACTS.valueEnforcer, encodeValueTerms(0n)),
   ];
@@ -483,8 +484,9 @@ export async function issueInteractionsDelegation(
   mcpServerId: string,
   signHash: SignHash,
   validitySeconds = 60 * 60 * 24 * 365,
+  network?: PersonalNetworkConsent,
 ): Promise<Delegation> {
-  const { delegation, digest } = buildInteractionsStruct(principal, interactionsServiceSA, mcpServerId, validitySeconds);
+  const { delegation, digest } = buildInteractionsStruct(principal, interactionsServiceSA, mcpServerId, validitySeconds, network);
   delegation.signature = await signHash(digest); // the steward's credential authorizes the execution point
   return delegation;
 }

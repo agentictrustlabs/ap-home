@@ -9,20 +9,25 @@ import { buildDeclaration } from './estate-oneclick/declaration.mts';
 
 const base: EstateDeclaration = { id: 'x', homeHost: 'www.x.test', zone: 'x.test', town: 'faithchain' };
 
-test('every existing estate is declared development with both demo settings on (spec 448 §D)', () => {
+// A one-click estate is built with demo access and signing off (the test below). The estates that were declared
+// before the one-click build keep both on. Each one-click estate on master is named here, so a hand-kept estate
+// that turned its demo settings off would still fail.
+const ONE_CLICK = new Set(['ap1-estate']);
+test('every existing estate is declared development; hand-kept ones with both demo settings on, one-click ones with both off (spec 448 §D)', () => {
   const decls = readDeclarations();
   assert.ok(decls.length >= 7);
   for (const d of decls) {
     assert.deepEqual(demoSettingFindings(d), [], d.id);
     assert.equal(d.stage, 'development', d.id);
-    assert.deepEqual(deriveHomeVars(d), { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' }, d.id);
+    const on = ONE_CLICK.has(d.id) ? 'false' : 'true';
+    assert.deepEqual(deriveHomeVars(d), { DEMO_PERSONAS_ENABLED: on, DEMO_PERSONA_SYSTEM_SIGNING: on }, d.id);
   }
 });
 
-test('a one-click estate is declared development with both demo settings on', () => {
+test('a new one-click estate keeps demo access and signing off', () => {
   const d = buildDeclaration({ name: 'Grace Chapel', requestedBy: `0x${'a'.repeat(40)}`, workersSubdomain: 'acct' }) as unknown as EstateDeclaration;
   assert.deepEqual(demoSettingFindings(d), []);
-  assert.deepEqual(deriveHomeVars(d), { DEMO_PERSONAS_ENABLED: 'true', DEMO_PERSONA_SYSTEM_SIGNING: 'true' });
+  assert.deepEqual(deriveHomeVars(d), { DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false' });
 });
 
 test('a production estate with either demo setting "true" fails the shape (spec 448 §P)', () => {
@@ -156,10 +161,10 @@ test('review B1 — the Home receives the STAGE always and the demo steward only
   assert.equal(deriveVars({ ...base, stage: 'production' }).ESTATE_STAGE, 'production');
 });
 
-test('review F2 — the builder provisions the demo steward itself, and the grant is short-lived', async () => {
+test('public builders never provision synthetic owners or stewards and local grants stay short-lived', async () => {
   const src = readFileSync(new URL('./estate-oneclick/run.mts', import.meta.url), 'utf8');
-  assert.match(src, /scripts\/provision-demo-steward\.mts', '--estate', request\.id/);
-  assert.doesNotMatch(src, /operatorNotes\.push\(`Demo steward/, 'never a manual operator step');
+  assert.doesNotMatch(src, /scripts\/(?:provision-demo-steward|estate-oneclick\/demo-people)\.mts/);
+  assert.match(src, /DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false'/);
   const { demoStewardGrantDays } = await import('./estate-shape.mts');
   assert.equal(demoStewardGrantDays(undefined), 30);
   assert.throws(() => demoStewardGrantDays('3650'));

@@ -42,7 +42,7 @@ const raw = existsSync(file) ? readFileSync(file, 'utf8') : '';
 const estateRpc = /^RPC_URL=(.*)$/m.exec(raw)?.[1]?.trim().replace(/^(['"])(.*)\1$/, '$2');
 const rpc = process.env.TOWN_RPC_URL || estateRpc;
 if (!rpc) throw new Error('TOWN_RPC_URL or the estate RPC_URL is required');
-const d = getDeployments(town.chain.name as Parameters<typeof getDeployments>[0]) as ReturnType<typeof getDeployments> & { agentNameResolver?: Address; contractsGeneration?: number | string };
+const d = (process.env.DEPLOYMENT_FILE ? JSON.parse(readFileSync(process.env.DEPLOYMENT_FILE, 'utf8')) : getDeployments(town.chain.name as Parameters<typeof getDeployments>[0])) as ReturnType<typeof getDeployments> & { agentNameResolver?: Address; contractsGeneration?: number | string };
 if (Number(d.chainId) !== town.chain.id) throw new Error('the pinned deployment is not this town\'s chain');
 const resolver = d.agentNameResolver;
 if (!resolver) throw new Error('the pinned deployment names no agent name resolver');

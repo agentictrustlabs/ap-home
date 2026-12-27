@@ -47,10 +47,11 @@ function hasEnrollParams(): boolean {
 }
 
 function Gate({ children }: { children: ReactNode }) {
-  const { phase, session, agentName, agentAddress, agentDeployed, notice, clearNotice, refreshProfile } = useSession();
+  const { phase, session, agentName, agentAddress, agentDeployed, settingUp, notice, clearNotice, refreshProfile } = useSession();
   const [mounted, setMounted] = useState(false);
   const pathname = usePathname();
   const walletApproval = mounted && pathname === '/wallet-record' && appRequestOf()?.act === 'wallet-record';
+  const focusedApproval = walletApproval || pathname === '/approve-networking';
   const [enroll, setEnroll] = useState(false);
   const [pendingEnroll, setPendingEnroll] = useState(false);
   // spec 257 W3 — a one-shot "Welcome back" beat shown the first time a fresh Google sign-in
@@ -93,12 +94,12 @@ function Gate({ children }: { children: ReactNode }) {
   // next time they open their home, and is a no-op for already-bound members.
   const healedRef = useRef(false);
   useEffect(() => {
-    if (healedRef.current) return;
+    if (healedRef.current || settingUp) return; // a new person's own setup is binding the key at this moment
     if (phase !== 'authed' || !isOidcHome || !agentDeployed || !agentAddress || !session?.token) return;
     healedRef.current = true;
     const via = sessionViaLc === 'youversion' || sessionViaLc === 'email' || sessionViaLc === 'phone' ? sessionViaLc : 'google';
     void activateVaultIfNeeded(agentAddress, via, { token: session.token }).catch(() => { /* non-fatal */ });
-  }, [phase, isOidcHome, agentDeployed, agentAddress, session?.token, session?.via]);
+  }, [phase, isOidcHome, agentDeployed, agentAddress, settingUp, session?.token, session?.via]);
 
   // Stale-header self-heal: a home that just claimed its name (any surface — OTP secure-home, the
   // claim cards) can land in the portal while the server's reverse-resolve still lags, so the topbar
@@ -160,7 +161,7 @@ function Gate({ children }: { children: ReactNode }) {
   // must fall through to the portal, where it claims a public name by choice (ClaimPublicNameCard).
   else if (isOidcHome && !agentDeployed) content = <GoogleSecureHome />;
   // spec 257 W3 — "Welcome back, <handle>" beat for a returning Google member (existing home).
-  else if (walletApproval) {
+  else if (focusedApproval) {
     content = <main className="portal-root portal-root--focused" style={{ padding: '1.25rem', overflowWrap: 'anywhere' }}><ReadyProvider>{children}</ReadyProvider></main>;
   } else if (showGoogleWelcomeBack) {
     content = (
@@ -183,7 +184,12 @@ function Gate({ children }: { children: ReactNode }) {
         onContinue={() => window.close()}
       />
     );
-  } else content = <PortalShell>{children}</PortalShell>;
+  } else {
+    // A NEW PERSON'S HOME OPENS WHEN HER AGENT EXISTS (Ring 0 spec 466). Her vault key and grant land a few seconds later.
+    // Until then no page that reads her vault is shown: it would be refused and offer her a renewal she does not need.
+    // Credentials says so itself.
+    content = <PortalShell>{settingUp && pathname !== '/credentials' ? <p role="status">Setting up your vault…</p> : children}</PortalShell>;
+  }
 
   return (
     <>
@@ -195,7 +201,7 @@ function Gate({ children }: { children: ReactNode }) {
       )}
       {content}
       {/* REVIEW2 HOME-integration B1 — the one offer to re-issue an organization's grant that predates a record scope. */}
-      {phase === 'authed' && !walletApproval && <GrantScopeOfferHost />}
+      {phase === 'authed' && !focusedApproval && !settingUp && <GrantScopeOfferHost />}
     </>
   );
 }

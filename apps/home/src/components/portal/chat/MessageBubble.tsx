@@ -4,6 +4,7 @@ import { MessageContent } from './message-content';
 
 export function MessageBubble({
   mine,
+  directMessage,
   body,
   time,
   verified,
@@ -15,6 +16,7 @@ export function MessageBubble({
   onAuthorClick,
 }: {
   mine: boolean;
+  directMessage?: boolean;
   body?: string | null;
   time: string;
   verified?: boolean;
@@ -60,7 +62,7 @@ export function MessageBubble({
         </button>
       )}
       <div className={bubbleClass}>
-        <MessageContent body={body} />
+        <MessageContent body={body} incomingDm={directMessage && !mine} />
         <span className="chat-bubble__time">
           {time}
           {verified ? ' ✓' : ''}

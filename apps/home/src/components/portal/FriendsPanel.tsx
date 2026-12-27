@@ -52,6 +52,54 @@ function TypeSelect({ value, onChange, label: aria }: { value: FriendType; onCha
   );
 }
 
+// A link may ask about a pending-request display window. It cannot open one.
+function RequestVisibility({token}: {token: string}) {
+  const [state, setState] = useState<{until: number; busy?: boolean; error?: boolean}>({until: 0});
+  const target = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('app');
+  const client = target === 'saltexchange' ? whitelabel.relyingApps.find(a => a.client_id === target) : undefined;
+  const check = useCallback(async (allow?: boolean, signal?: AbortSignal) => {
+    if (!client) return;
+    setState(s => ({...s, busy: true}));
+    try {
+      const response = await fetch('/a2a/presence/friend-requests?app=' + encodeURIComponent(client.client_id), {
+        headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'},
+        ...(allow !== undefined ? {method: 'POST', body: JSON.stringify({allow})} : {}),
+        ...(signal ? {signal} : {}),
+      });
+      const result = await response.json() as {ok?: boolean; until?: number};
+      if (!response.ok || !result.ok || typeof result.until !== 'number') throw Error();
+      if (!signal?.aborted) setState({until: result.until});
+    } catch {
+      if (!signal?.aborted) setState(s => ({until: s.until, error: true}));
+    }
+  }, [client, token]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void check(undefined, controller.signal);
+    return () => controller.abort();
+  }, [check]);
+  useEffect(() => {
+    if (!state.until) return;
+    const id = setTimeout(() => setState({until: 0}), Math.max(0, state.until - Date.now()));
+    return () => clearTimeout(id);
+  }, [state.until]);
+  if (!client) return null;
+  const active = state.until > Date.now();
+  return (
+    <Section title={'Requests in ' + client.name}>
+      <Meta>{active
+        ? 'You can return to ' + client.name + '. Request visibility ends at ' + new Date(state.until).toLocaleTimeString() + '.'
+        : client.name + ' can already show mutual friends. You can also let it show incoming and sent requests and ended friendships for one hour.'}
+        {' '}This includes names, addresses, dates, relationship labels and available profile photos. Only you can accept or remove a friend here.
+      </Meta>
+      {state.error && <ErrorNote>Could not confirm visibility. Check again before returning.</ErrorNote>}
+      <Button disabled={state.busy} size="sm" onClick={() => void check(state.error ? undefined : !active)}>
+        {state.busy ? 'Checking…' : state.error ? 'Check again' : active ? 'Stop showing requests' : 'Show requests for one hour'}
+      </Button>
+    </Section>
+  );
+}
+
 export function FriendsPanel() {
   const { session, agentAddress, agentName, profile } = useSession();
   const [enabling, setEnabling] = useState<'idle' | 'busy' | 'failed'>('idle');
@@ -266,6 +314,7 @@ export function FriendsPanel() {
 
   return (
     <>
+      <RequestVisibility key={agentAddress} token={session.token} />
       {closing && <Meta>Done — taking you back.</Meta>}
       {err && <ErrorNote>{err}</ErrorNote>}
       {/* Spec 401 §10 — a storage grant signed before friendship records existed cannot write them: the older friend

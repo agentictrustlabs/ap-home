@@ -4,6 +4,9 @@ import { canonicalize } from "@agenticprimitives/privacy-credentials";
 import { keccak256, toBytes } from "viem";
 import { getClient, clientAllowsRedirect } from "../../src/lib/oidc-clients";
 import { personFromBearer } from "../_lib/person-bearer";
+import { whitelabel as registry } from "../../src/whitelabel/config";
+/** MyOrgWallet, and the apps registered to ask at /wallet-record. */
+const walletAskers = () => new Set(["myorgwallet", ...registry.relyingApps.filter((a) => a.walletRecordConfig).map((a) => a.client_id)]);
 import { connectorSession } from "../_lib/connector-session";
 import { getServer, type FnContext } from "../_lib/server-broker";
 
@@ -143,7 +146,7 @@ export async function startOrReview({
       apps: "listed",
       route: "linkedin-badge",
     });
-    if (who?.via !== "app" || who.client !== "myorgwallet")
+    if (who?.via !== "app" || !who.client || !walletAskers().has(who.client))
       return response(
         { error: "Start your LinkedIn badge in MyOrgWallet." },
         403,
@@ -366,7 +369,11 @@ export async function finishLinkedIn({
       }
     }
     return back("ready");
-  } catch {
+  } catch (e) {
+    console.warn(
+      "LinkedIn callback failed:",
+      e instanceof Error ? e.message : "unknown error",
+    );
     return back("failed");
   }
 }

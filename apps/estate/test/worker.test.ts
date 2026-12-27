@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import worker, { readHeartbeat, relay, type Env } from '../src/index.js';
-import { POSTS } from '../src/architecture.js';
+import { PAPERS, POSTS } from '../src/architecture.js';
 
 const env = { ASSETS: { fetch: async () => new Response('asset') }, ESTATE_ID: 'faithnet', ESTATE_NAME: 'faithnet.estate', HOME_ORIGIN: 'https://www.faithnet.me', A2A_ORIGIN: 'https://a2a.test', PUBLIC_ORIGIN: 'https://faithnet.estate' } as unknown as Env;
 const post = (path: string, origin: string | null, body = '{}') => new Request(`https://faithnet.estate${path}`, { method: 'POST', headers: origin ? { origin } : {}, body });
@@ -95,6 +95,30 @@ describe('the architecture posts', () => {
     const harness = await (await get('/architecture/agent-harness')).text();
     expect(harness).toContain('<h3>A model, or code</h3>');
     expect(harness).not.toContain('<h3>Who acts</h3>');
+  });
+  it('shows posts and papers as two tabs, and serves each paper with its steps under /architecture/papers', async () => {
+    const posts = await (await get('/architecture')).text();
+    expect(posts).toContain('<a href="/architecture" aria-current="page">Posts</a><a href="/architecture/papers">Papers</a>');
+    const res = await get('/architecture/papers');
+    expect(res.status).toBe(200);
+    const list = await res.text();
+    expect(list).toContain('<a href="/architecture">Posts</a><a href="/architecture/papers" aria-current="page">Papers</a>');
+    expect(list).toContain('<link rel="canonical" href="https://faithnet.estate/architecture/papers">');
+    expect(PAPERS.length).toBeGreaterThan(0);
+    for (const paper of PAPERS) {
+      expect(list).toContain(`href="/architecture/papers/${paper.slug}"`);
+      const html = await (await get(`/architecture/papers/${paper.slug}`)).text();
+      expect(html).toContain(`<h1>${paper.title}</h1>`);
+      expect(html).toContain(`<link rel="canonical" href="https://faithnet.estate/architecture/papers/${paper.slug}">`);
+      expect(html).toContain('<a href="/architecture/papers">Papers</a>');
+      for (const step of paper.steps ?? []) {
+        expect(html).toContain(`id="step-${step.id}"`);
+        expect(step.at[1]).toBeLessThan(paper.picture.height);
+      }
+    }
+    // a paper is not a post, and a post is not a paper
+    expect(await (await get(`/architecture/${PAPERS[0]!.slug}`)).text()).toBe('asset');
+    expect(await (await get('/architecture/papers/agent-harness')).text()).toBe('asset');
   });
   it('leaves a picture and an unknown post to the assets (a 404 there, never an empty page here)', async () => {
     expect(await (await get('/architecture/agent-harness-flow.svg')).text()).toBe('asset');

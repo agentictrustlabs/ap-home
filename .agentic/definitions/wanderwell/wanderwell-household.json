@@ -109,6 +109,11 @@
         ]
       },
       "idempotency": "one-per-resource-version",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -144,7 +149,7 @@
       "source": {
         "skillId": "skill:wanderwell/save-household-plan-record",
         "version": "0",
-        "contractDigest": "0x01196a6e2712bfc140a82c9d8bc54ab9a8dcf313ca8ab379b08a833e982c95ff"
+        "contractDigest": "0x3ea798187e40a10e7ad13f8074c1efd29cdc3cc7582f88d73204ef008f7df0a8"
       },
       "covers": [
         {
@@ -284,6 +289,11 @@
         ]
       },
       "idempotency": "one-per-resource-version",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -320,7 +330,7 @@
       "source": {
         "skillId": "skill:wanderwell/keep-household-planning-limits",
         "version": "0",
-        "contractDigest": "0xd0bf5f8169802065603febcb47e146f5f87c8164ed41caddc824ad5ea6cb5f96"
+        "contractDigest": "0xa87fbbbd5b0c4f6c88cd4ec2ee48593778090be40d551043c4ef725bb8196768"
       },
       "covers": [
         {
@@ -553,6 +563,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -608,7 +623,7 @@
       "source": {
         "skillId": "skill:agentic-trust/treasury-payment-execute",
         "version": "0",
-        "contractDigest": "0x5db3b737c9dce2d9dcbdb1d2dfa8a6a60ad82eed86b835fea9f4f3e57183a9ce"
+        "contractDigest": "0x578b28cf0e59aaaf506028d10ffd91ed807fb3b9d408abd2e8483e97719bc86d"
       }
     },
     {
@@ -641,6 +656,11 @@
         "navigationTarget": "messages"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "message"
       },
@@ -688,7 +708,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-message-send",
         "version": "0",
-        "contractDigest": "0xe08dfb9b507dc9b0688fecd2e82e610e8efd5326a9a04509acfe222823fabfa1"
+        "contractDigest": "0x2252fd868888b500c88f89072e7428b2aa4b9bad3be493905774231470285749"
       }
     },
     {
@@ -814,6 +834,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -847,7 +872,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-treasury-fund",
         "version": "0",
-        "contractDigest": "0x220a59a3d4226bb06ae5f0a238e378273880bc74125889c7bda2cf5026fbc287"
+        "contractDigest": "0xb12e22b848c4388df309bb4fe31fc9f062c62ff386862dd2e8e97f408b83d495"
       }
     },
     {
@@ -891,6 +916,11 @@
         "navigationTarget": "members"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "membership"
       },
@@ -923,7 +953,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-membership-invite",
         "version": "0",
-        "contractDigest": "0xd374bf750b36c3b60806f4e73d658663fa7ba9b324f703506aff5b4bf5296787"
+        "contractDigest": "0x540ccd005180829906d52dde54002ed14a81d2c7779e3481eb656885d3b920b7"
       }
     },
     {
@@ -955,6 +985,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "membership"
       },
@@ -981,7 +1016,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-treasury-charter",
         "version": "0",
-        "contractDigest": "0x5675a17789be482b0bc0b984b6bbef0a2cd257ff0e91b3aae71a05bb30076905"
+        "contractDigest": "0x576b75335a33da368155fe1e34b631980dd736a623473c7678dbce072ee0064e"
       }
     },
     {
@@ -1020,6 +1055,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-resource-version",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -1046,7 +1086,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-primary-payee",
         "version": "0",
-        "contractDigest": "0x791d362e23e8460d7a384cba045d43db5c8e52b5f4af958ada2313a4ebd32d06"
+        "contractDigest": "0x217990316f178931b11fd1954d7e73105893e31ccb7e6b1c74aaeb14d52a053d"
       }
     },
     {
@@ -1082,6 +1122,11 @@
         "navigationTarget": "settings"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -1113,7 +1158,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-access-revoke",
         "version": "0",
-        "contractDigest": "0xd4fb77f37ea2b199d01b7a49100ac585fd280785f8beb10effb4ebe5625dc9cc"
+        "contractDigest": "0x5cf03a26fd7cdb54c56749c02ca083bbaa70285fc03107e9636ecb606a18e0f7"
       }
     },
     {
@@ -1314,6 +1359,11 @@
         "navigationTarget": "library"
       },
       "idempotency": "replay-safe",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -1337,7 +1387,7 @@
       "source": {
         "skillId": "skill:agentic-trust/library-file-save",
         "version": "0",
-        "contractDigest": "0x6bf760c57e8843bd027a8a6dbfbf27bd2113887e4942a70e59c2a74d7b48f789"
+        "contractDigest": "0x8313c36ac0ef70403fc9b1ab0645be0099f7da39f8e95631634c99a16d844261"
       }
     }
   ],
@@ -1406,24 +1456,24 @@
     ]
   },
   "sourceCommitments": {
-    "skill:agentic-trust/person-message-send": "0xe08dfb9b507dc9b0688fecd2e82e610e8efd5326a9a04509acfe222823fabfa1",
-    "skill:agentic-trust/person-treasury-charter": "0x5675a17789be482b0bc0b984b6bbef0a2cd257ff0e91b3aae71a05bb30076905",
+    "skill:agentic-trust/person-message-send": "0x2252fd868888b500c88f89072e7428b2aa4b9bad3be493905774231470285749",
+    "skill:agentic-trust/person-treasury-charter": "0x576b75335a33da368155fe1e34b631980dd736a623473c7678dbce072ee0064e",
     "skill:agentic-trust/person-records-read": "0x4a382d31db6bb2181bba65c1d82512ee7b4628ff744f537ce99a7e393e2dfb91",
     "skill:agentic-trust/person-membership-read": "0xd6d2632e2f8710dc4f31f7076e36fc76dfd1c307853d48f7b03e76eb43289f31",
-    "skill:agentic-trust/person-treasury-fund": "0x220a59a3d4226bb06ae5f0a238e378273880bc74125889c7bda2cf5026fbc287",
-    "skill:agentic-trust/person-membership-invite": "0xd374bf750b36c3b60806f4e73d658663fa7ba9b324f703506aff5b4bf5296787",
-    "skill:agentic-trust/person-primary-payee": "0x791d362e23e8460d7a384cba045d43db5c8e52b5f4af958ada2313a4ebd32d06",
-    "skill:agentic-trust/person-access-revoke": "0xd4fb77f37ea2b199d01b7a49100ac585fd280785f8beb10effb4ebe5625dc9cc",
-    "skill:agentic-trust/treasury-payment-execute": "0x5db3b737c9dce2d9dcbdb1d2dfa8a6a60ad82eed86b835fea9f4f3e57183a9ce",
+    "skill:agentic-trust/person-treasury-fund": "0xb12e22b848c4388df309bb4fe31fc9f062c62ff386862dd2e8e97f408b83d495",
+    "skill:agentic-trust/person-membership-invite": "0x540ccd005180829906d52dde54002ed14a81d2c7779e3481eb656885d3b920b7",
+    "skill:agentic-trust/person-primary-payee": "0x217990316f178931b11fd1954d7e73105893e31ccb7e6b1c74aaeb14d52a053d",
+    "skill:agentic-trust/person-access-revoke": "0x5cf03a26fd7cdb54c56749c02ca083bbaa70285fc03107e9636ecb606a18e0f7",
+    "skill:agentic-trust/treasury-payment-execute": "0x578b28cf0e59aaaf506028d10ffd91ed807fb3b9d408abd2e8483e97719bc86d",
     "skill:agentic-trust/household-steward": "0xbc10a8c969fffe7a69344e293c17e21ccff8763002003db075add88a2683ff58",
     "skill:agentic-trust/treasury-balance-read": "0x6da6c0cbd4776d7d4e3e2e840a89f1307a7c4494a7e4f530fd49c342afa5c260",
     "skill:agentic-trust/library-files-list": "0x44fb24225c7c115e49f840179a1141da98941966a0e086c40f23acad6ea284f8",
     "skill:agentic-trust/library-file-read": "0xb6f5e8c43e86a8c134d1b5744b884f160cb15689b2b145fb47c6ae25911cb7fe",
-    "skill:agentic-trust/library-file-save": "0x6bf760c57e8843bd027a8a6dbfbf27bd2113887e4942a70e59c2a74d7b48f789",
+    "skill:agentic-trust/library-file-save": "0x8313c36ac0ef70403fc9b1ab0645be0099f7da39f8e95631634c99a16d844261",
     "skill:wanderwell/read-household-plan-record": "0x9f5e7eef2aadfefcba3d37cffc49b5cf6058f489a18cdbfc3160accb7c6435f2",
-    "skill:wanderwell/save-household-plan-record": "0x01196a6e2712bfc140a82c9d8bc54ab9a8dcf313ca8ab379b08a833e982c95ff",
+    "skill:wanderwell/save-household-plan-record": "0x3ea798187e40a10e7ad13f8074c1efd29cdc3cc7582f88d73204ef008f7df0a8",
     "skill:wanderwell/describe-household-people": "0xbc79d508dfa6b8827a82266b5b6b9f4cf2c2a53d733cedaae223d57498423c54",
-    "skill:wanderwell/keep-household-planning-limits": "0xd0bf5f8169802065603febcb47e146f5f87c8164ed41caddc824ad5ea6cb5f96",
+    "skill:wanderwell/keep-household-planning-limits": "0xa87fbbbd5b0c4f6c88cd4ec2ee48593778090be40d551043c4ef725bb8196768",
     "skill:wanderwell/say-who-decides": "0xd73a232d0f8943485866a855255a97583db2289b470792a5e0ec69bd37f1377c",
     "skill:wanderwell/refuse-unmandated-registration": "0xbc5d1b77425a85cb28daa657eff5f3d6aecc15f9523c3bb978ecba74547a1478",
     "skill:archetypes/wanderwell-household": "0xdb035bf94a9d3ea682a8b7a8c75bdc4412c1a935903ea640f07c5f1f7a2cbb1b"

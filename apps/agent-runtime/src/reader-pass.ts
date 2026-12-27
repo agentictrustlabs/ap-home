@@ -12,7 +12,8 @@
 //     handed no asker: nothing in its input or its records names who holds the key.
 import { encodeAbiParameters, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { createAkcsEs256Signer, createAkcsP256Key, p256JwkThumbprint, type AgenticKmsConfig } from '@agenticprimitives/key-custody';
-import { issueOpenAcCredential, OpenAcIssueRefusal } from '@agenticprimitives/privacy-credentials-openac/issuer';
+import { signApprovedOpenAc } from './credential-issue.js';
+import { OpenAcIssueRefusal } from '@agenticprimitives/privacy-credentials-openac/issuer';
 import { HOLDER_CREDENTIAL_PREFIX, ISSUED_PREFIX, ISSUER_FACET_PREFIX, type CredentialIssueDeps, type IssuerFacetRecordV1 } from './credential-issue.js';
 
 /** The derivation path of purse `n` — her login's subject with a suffix no identity provider issues. */
@@ -92,7 +93,7 @@ export interface VendDeps {
   readRecord: (subject: string, recordType: string) => Promise<unknown>;
   writeRecord: (subject: string, recordType: string, record: unknown) => Promise<{ ok: boolean; error?: string }>;
   survey: (subject: string) => Promise<Array<{ recordType: string }>>;
-  issuer: Pick<CredentialIssueDeps, 'issuingSign' | 'issuerPublicJwk' | 'mintIssuanceEvidence' | 'credentialDigestOf' | 'thumbprintOf' | 'sha256Hex'>;
+  issuer: Pick<CredentialIssueDeps, 'issuingSign' | 'issuerPublicJwk' | 'prepareIssuance' | 'credentialDigestOf' | 'thumbprintOf'>;
   now?: () => Date;
 }
 
@@ -156,14 +157,10 @@ export async function vendReaderCredential(deps: VendDeps, cfg: VendConfig, inpu
   }
   let issued;
   try {
-    issued = await issueOpenAcCredential({
-      issuer: facet.issuer, claims, holderDeviceKey: { kty: 'EC', crv: 'P-256', x: input.deviceKey.x, y: input.deviceKey.y }, size: facet.vcSize ?? '1k',
-      expiresAt: (validUntil + 1) * 86_400,
-      sign: async (message) => {
-        const d = `0x${await deps.issuer.sha256Hex(message)}`;
-        const evidenceToken = await deps.issuer.mintIssuanceEvidence(issuer, { digest: d, issuer_key_id: facet.keyId, credential_type: facet.credentialType });
-        return deps.issuer.issuingSign(facet.akcsKeyId, message, { evidenceToken, audience: facet.keyId });
-      },
+    issued = await signApprovedOpenAc(deps.issuer, {
+      kind: 'reader', subject: issuer, keyId: facet.keyId, credentialType: facet.credentialType, akcsKeyId: facet.akcsKeyId,
+      operation: hash, issuer: facet.issuer, claims, holderKey: { kty: 'EC', crv: 'P-256', x: input.deviceKey.x, y: input.deviceKey.y },
+      size: facet.vcSize ?? '1k', expiresAt: (validUntil + 1) * 86_400,
     });
   } catch (e) {
     if (e instanceof OpenAcIssueRefusal) return fail(e.code, `the credential was not issued — ${e.message}`);

@@ -1,5 +1,5 @@
 {
-  "_comment": "spec 450 \u00a73 \u2014 for each AIMS requirement, the mechanism this estate meets it by and the live gate (scripts/live-gates.json id) whose green run demonstrates it. `gate: null` = no gate demonstrates it yet, so its row can never read demonstrated (blocker undemonstrated-requirement). The spec 446 facts (described / implemented / enforcedAtBoundary) are this repository's claim about its own code; independentlyVerified is always false here (a gate runner is not an outside assessor). Read by scripts/aims-statement.mts; ledger: docs/audits/2026-12-02-production-readiness-audit/aims-compliance-ledger-2026-12-04.md (Ring 0).",
+  "_comment": "spec 450 \u00a73 \u2014 for each AIMS requirement, the mechanism this estate meets it by and the live gate (scripts/live-gates.json id) whose green run demonstrates it. `gate: null` = no gate demonstrates it yet, so its row can never read demonstrated (blocker undemonstrated-requirement). The spec 446 facts (described / implemented / enforcedAtBoundary) are this repository's claim about its own code; independentlyVerified stays false here because a separate automated run must verify the results (ADR-0064). Read by scripts/aims-statement.mts; ledger: docs/audits/2026-12-02-production-readiness-audit/aims-compliance-ledger-2026-12-04.md (Ring 0).",
   "requirements": {
     "M1": {
       "mechanism": "one Smart Agent address per agent; admission requires exact chain-qualified CAIP-10 ids (@agenticprimitives/admission)",
@@ -9,8 +9,8 @@
       "enforcedAtBoundary": true
     },
     "M2": {
-      "mechanism": "E2: wimse://\u2026/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission wimse.ts; not yet presented by this estate's doors)",
-      "gate": null,
+      "mechanism": "E2: wimse://<trust domain>/agent/eip155/<chainId>/<address> derived from the account address (@agenticprimitives/admission workloadIdentifierFor), the trust domain being the host of the estate's Home (its declaration's homeHost); derived, not recorded and not presented by this estate's doors",
+      "gate": "verify-aims-wimse-identifier",
       "described": true,
       "implemented": true,
       "enforcedAtBoundary": false
@@ -24,10 +24,11 @@
     },
     "M4": {
       "mechanism": "every credential checked carries an explicit expiry (mandates, session wires, standing wires, grants)",
-      "gate": null,
+      "gate": "verify-aims-credential-expiry",
       "described": true,
       "implemented": true,
-      "enforcedAtBoundary": true
+      "enforcedAtBoundary": true,
+      "note": "Every class the estate mints carries one (the lifetime table, apps/shared/src/credential-lifetimes.ts, and its unit gates), and a closed window is refused where it is read (the gate). Two checks do not themselves require an expiry: the runtime's grant door (interactions-do.ts wireFreshForStore, deliveryGrantStale) accepts a principal-signed wire that has no timestamp caveat or validUntil 0, and the MCP connector bearer's recorded 10-year exp is not read at use (tokenFor). So the guarantee for those rests on the minters, not the verifier."
     },
     "M5": {
       "mechanism": "no credential material in model context, tool results, errors, receipts, audit rows, events or provenance: connector clients scrub their own token; the harness scrubs every invoker result, error, event and the final result against the deployment's secret bindings + the run's own credentials; the vault console carries the guardrail-redacted event",
@@ -59,17 +60,19 @@
     },
     "M9": {
       "mechanism": "a principal's answer binds only from a host-verified voice to a bound digest",
-      "gate": null,
+      "gate": "verify-aims-principal-voice",
       "described": true,
       "implemented": true,
-      "enforcedAtBoundary": true
+      "enforcedAtBoundary": true,
+      "note": "The digest is bound by the runtime before anything is submitted (a signature over another digest is refused: not the hash of the supplied userOp), and whose approval it is comes from the verified Home session. For a signature prompt the runtime does not recover the signer itself before submitting: another person's signature over the bound digest is refused by the account's own validation on chain (the operation reverts), so the voice check there is the account's, after submission."
     },
     "M10": {
-      "mechanism": "pairwise subject, predicate proofs, opaque tokens at the company's door (ap-federation pap-door)",
-      "gate": null,
+      "mechanism": "The signed-in member asks Home and edge for public status via the routed pairwise A2A profile. Each ask uses a fresh vault-derived subject and fresh opaque correlation. Only the fixed question crosses either domain.",
+      "gate": "verify-aims-pairwise",
       "described": true,
       "implemented": true,
-      "enforcedAtBoundary": true
+      "enforcedAtBoundary": true,
+      "note": "Scope is the two public status receivers. Each rejects a wrong audience and additional identity fields. This does not test a separate PAP company service or all third-party capabilities."
     },
     "M11": {
       "mechanism": "PROV-O trace of every intent at the A2A door (run.provenance:<runRef>)",
@@ -87,10 +90,11 @@
     },
     "M13": {
       "mechanism": "authority observation on every act; custody epoch in cache keys",
-      "gate": null,
+      "gate": "verify-aims-authority-observation",
       "described": true,
       "implemented": true,
-      "enforcedAtBoundary": true
+      "enforcedAtBoundary": false,
+      "note": "Both act paths read through the estate's chain-state observation cache at act freshness (cache.act: fresh, never stored), keyed by subject|deployment|kind|digest|custody (the custody epoch, or eoa:<class>), and carry the observation. The harness mandate verifier puts it on the receipt and the audit posture. The A2A task door (apps/agent-runtime/src/a2a-task-do.ts build(), a2a-door-observations.ts) reads the grant's revocation and signature and the message's signature through cache.act at admission and the grant's revocation again immediately before the handler runs; a favourable answer counts only with a confirmed observation, the reads are recorded on the task, shown to its parties and carried in the a2a.ingress posture, and a door that cannot observe refuses (no reader-freshness read, no raw isRevoked fallback). The gate proves both paths live."
     },
     "M14": {
       "mechanism": "required audit sink: an act is recorded before it runs or it does not run \u2014 harness acts, the five task rails, interactions authority ops, A2A ingress and Card Studio authority ops (runtime AuditChainDO + OPS D1); vault audit_events",
@@ -114,11 +118,12 @@
       "enforcedAtBoundary": true
     },
     "M17": {
-      "mechanism": "each adapter's standards-lock entry lists the security BCP it follows",
-      "gate": null,
+      "mechanism": "each adapter's standards-lock entry names the security BCP it follows (the lock registry-kit ships: wimse-credential, authzen-pdp, oauth-outbound and shared-signals each map to pinned entries whose securityBcp keys are pinned BCP 195 / 225 / 240 documents, judged by aimsAdapterSecurity); the gate also takes the adapter census of what the runtime may load (missingAdapter 'refuse', every pinned act declares its adapter)",
+      "gate": "verify-aims-adapter-census",
       "described": true,
-      "implemented": false,
-      "enforcedAtBoundary": false
+      "implemented": true,
+      "enforcedAtBoundary": false,
+      "note": "The row reads demonstrated only on a green census, which needs the pinned registry-kit to carry the adapter lock entries (agenticprimitives spec-450-m17), the ~/skills adapter declarations republished to the corpus and the recompiled definitions re-pinned here, and the runtime's MISSING_ADAPTER_POLICY at 'refuse'. A lock entry is a declaration, not an enforcement: enforcedAtBoundary stays false until the four ap-federation adapters exist and a conformance fixture exercises each BCP."
     }
   }
 }

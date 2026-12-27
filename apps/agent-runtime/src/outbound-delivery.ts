@@ -36,6 +36,7 @@
 // they carry — named skills, pinned targets, a live window, revocable on-chain at any moment.
 
 import { hashA2aMessage, type A2aMessage, type A2aTransport, A2aWireAdapter } from '@agenticprimitives/a2a';
+import { TASK_STATE_V1, taskStateFromV1, type TaskV1 } from '@agenticprimitives/a2a/standard';
 import { decodeAllowedTargetsTerms } from '@agenticprimitives/delegation';
 import { SESSION_WRAPPED_SIG_TYPE } from '@agenticprimitives/a2a';
 import type { Address, Hex } from '@agenticprimitives/types';
@@ -140,6 +141,44 @@ export interface OutboundDeliveryResult {
   state: string;
 }
 
+/** The recipient might still finish the original send. Never retry it automatically. */
+export class DeliveryUnconfirmed extends Error {
+  constructor() {
+    super('Delivery could not be confirmed. Check with the recipient before sending again.');
+  }
+}
+
+function validTask(task: TaskV1 | undefined): task is TaskV1 {
+  return !!task && /^0x[0-9a-f]{64}$/i.test(task.id) && Object.values(TASK_STATE_V1).includes(task.status?.state);
+}
+
+// A delegated SendMessage normally returns SUBMITTED before the recipient's alarm
+// runs messaging.deliver. Check that exact task as the sender. Bound even a stalled
+// GetTask, and keep an unknown state distinct from a confirmed refusal.
+async function confirmMessage(client: A2aWireAdapter, recipient: Address, taskId: Hex, initial: string): Promise<void> {
+  if (initial === 'completed') return;
+  let state = initial;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DeliveryUnconfirmed()), 10_000);
+  });
+  try {
+    while (state === 'submitted' || state === 'working') {
+      await Promise.race([deadline, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      const task = await Promise.race([deadline, client.getTask(recipient, taskId).catch(() => undefined)]);
+      if (!validTask(task) || task.id !== taskId) break;
+      state = taskStateFromV1(task.status.state);
+      if (state === 'completed') return;
+      if (state === 'failed' || state === 'rejected' || state === 'canceled') {
+        throw new OutboundDeliveryFailed(taskId, state, taskErrorOf(task));
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  throw new DeliveryUnconfirmed();
+}
+
 const randomMessageId = (): Hex => {
   const b = new Uint8Array(32);
   crypto.getRandomValues(b);
@@ -211,7 +250,20 @@ export async function deliverOutbound(input: OutboundDeliveryInput): Promise<Out
 
   // The raw answer is kept so a FAILED task's own words (status.message) can be carried: `submitTask` returns the state only.
   let lastResult: unknown = null;
-  const recording = Object.assign(Object.create(input.transport) as A2aTransport, { rpc: async (...args: Parameters<A2aTransport['rpc']>) => { const r = await input.transport.rpc(...args); lastResult = r; return r; } });
+  const recording: A2aTransport = {
+    async rpc(target, request) {
+      const r = await input.transport.rpc(target, request).catch((error) => {
+        if (skill === 'messaging.deliver') throw new DeliveryUnconfirmed();
+        throw error;
+      });
+      if (skill === 'messaging.deliver' && request.method === 'SendMessage') {
+        if (!r || typeof r !== 'object' || r.id !== request.id) throw new DeliveryUnconfirmed();
+        if (!('error' in r) && !validTask((r.result as { task?: TaskV1 } | undefined)?.task)) throw new DeliveryUnconfirmed();
+      }
+      lastResult = r;
+      return r;
+    },
+  };
   const client = new A2aWireAdapter(recording);
   const { taskId, state } = await client.submitTask(input.recipientSA, {
     // Spent as-is, and NOT re-serialized into a `Delegation`: the grant's `salt` is a decimal STRING on
@@ -227,6 +279,10 @@ export async function deliverOutbound(input: OutboundDeliveryInput): Promise<Out
   // was returned as if it were one and the sender recorded the message as sent while the recipient had nothing. The
   // commonest new cause is the recipient's required audit store refusing the admission (B6) — that one is retryable.
   if (state === 'failed' || state === 'rejected' || state === 'canceled') throw new OutboundDeliveryFailed(taskId, state, taskErrorOf(lastResult));
+  if (skill === 'messaging.deliver') {
+    await confirmMessage(client, input.recipientSA, taskId, state);
+    return { taskId, state: 'completed' };
+  }
   return { taskId, state };
 }
 

@@ -72,7 +72,7 @@ if (!steward) {
   if (declared) { say(`· the declaration names the steward ${declared}, and ${HOME} does not list it yet — the Home has not been deployed with it`); steward = declared as Address; homeLagging = true; }
   else if (!WRITE) { would(`create the steward persona: deploy its Smart Agent on eip155:${R.chainId} (chain write, paid by FUNDER_PRIVATE_KEY) and write its key to ${PROJECT}'s DEMO_PERSONA_KEYS_STEWARD (Vercel secret)`); }
   else {
-    for (const k of ['RPC_URL', 'FUNDER_PRIVATE_KEY', 'VERCEL_TOKEN']) if (!process.env[k]) fail(`${k} is required to create the steward persona`);
+    for (const k of ['RPC_URL', 'FUNDER_PRIVATE_KEY', decl.homeProvider === 'cloudflare' ? 'CLOUDFLARE_API_TOKEN' : 'VERCEL_TOKEN']) if (!process.env[k]) fail(`${k} is required to create the steward persona`);
     const out = demoPeople([]);
     const sa = /demo steward:\s+(0x[0-9a-fA-F]{40})/.exec(out)?.[1];
     if (!sa) fail(`${PROJECT} already holds a DEMO_PERSONA_KEYS_STEWARD that ${HOME} does not list — deploy the Home, then run this again`);
@@ -94,7 +94,7 @@ if (steward && declared !== steward) {
     const toml = join('apps', 'agent-runtime', 'wrangler.toml');
     const v = deriveVars(next);
     for (const k of ['DEMO_APPROVAL_STEWARD', 'ESTATE_STAGE'] as const) setWranglerVar(toml, ESTATE, k, v[k]!);
-    for (const k of ['RPC_URL', 'FUNDER_PRIVATE_KEY', 'VERCEL_TOKEN']) if (!process.env[k]) fail(`${k} is required to write the Home's settings (demo-people.mts)`);
+    for (const k of ['RPC_URL', 'FUNDER_PRIVATE_KEY', decl.homeProvider === 'cloudflare' ? 'CLOUDFLARE_API_TOKEN' : 'VERCEL_TOKEN']) if (!process.env[k]) fail(`${k} is required to write the Home's settings (demo-people.mts)`);
     demoPeople([]); // keeps the steward, writes the declaration's Home settings (deriveHomeEstateVars)
     homeLagging = true;
     say(`✓ declared; the runtime and the Home must be deployed with it`);

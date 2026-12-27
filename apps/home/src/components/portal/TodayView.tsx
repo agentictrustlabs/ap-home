@@ -17,6 +17,7 @@ import { workspaceHref, type WorkspaceScope, workspaceAgent } from '../../lib/wo
 import { List, Row, Panel, Stats, Stat, relativeLabel, type PanelState } from '../../ui';
 import { TodayCalendar } from './TodayCalendar';
 import { TodayMemory } from './TodayMemory';
+import { StewardInvitationsCard } from './StewardInvitationsCard';
 import { StatePill } from './StatePill';
 import { AlertIcon, ActivityIcon, FileIcon, RepeatIcon, SparkIcon } from './today-icons';
 
@@ -30,7 +31,7 @@ function ItemRow({ item, ctx, cta }: { item: TodayItem; ctx?: CardCtx; cta?: str
     <>
       {item.state && <StatePill state={item.state} {...(item.native ? { native: item.native } : {})} compact />}
       {item.at && <span className="ui-row-time" title={new Date(item.at).toLocaleString()}>{relativeLabel(item.at)}</span>}
-      {item.runRef && ctx && <RunControls token={ctx.token} addressee={ctx.addressee} runRef={item.runRef} compact onCanceled={() => ctx.onCanceled(item.runRef!)} />}
+      {item.runRef && ctx && <RunControls token={ctx.token} addressee={ctx.addressee} runRef={item.runRef} compact {...(item.unsettled ? { unsettled: true } : {})} onCanceled={() => ctx.onCanceled(item.runRef!)} />}
       {cta && href && !item.runRef && <a className="ui-btn ui-btn--secondary ui-btn--sm" href={href}>{cta}</a>}
     </>
   );
@@ -55,7 +56,8 @@ function addresseeOf(scope: WorkspaceScope, self: string | null | undefined): st
 export function TodayView({ scope, children }: { scope: WorkspaceScope; children?: React.ReactNode }) {
   const { session, agentAddress } = useSession();
   const addressee = addresseeOf(scope, agentAddress);
-  const { bundles } = useMyWork(session, agentAddress);
+  // An ORG's Today reads that organization's work and no other's; a SERVICE has no work surface, so it reads none.
+  const { bundles } = useMyWork(scope.kind === 'service' ? null : session, agentAddress, scope.kind === 'org' ? { only: scope.org } : undefined);
   // A SERVICE's Library lives in its own vault and is read over the stewardship delegation, as its Records and
   // Library pages read it — so "New in the library" counts what those pages show. No fetch for any other scope.
   const heldAgents = useManagedAgents(scope.kind === 'service' ? (session?.token ?? null) : null, 'any');
@@ -106,6 +108,8 @@ export function TodayView({ scope, children }: { scope: WorkspaceScope; children
         <Stat label="Routine exceptions" value={exceptions.length} loading={exceptionsState === 'loading'} tone={exceptions.length ? 'danger' : 'ok'} hint={exceptions.length ? 'a routine did not go through' : 'every routine went through'} href={playbookHref} />
       </Stats>
 
+      {/* An invitation to steward an agent is waiting on YOU, so it sits with what needs you. Nothing when there is none. */}
+      {scope.kind === 'person' && <StewardInvitationsCard />}
       <div id="today-decisions" />
       <Panel title="Needs your decision" icon={<AlertIcon />} count={decisions.length} state={decisionsState} rows={2} testId="today-needs-your-decision"
         empty={{ icon: <AlertIcon />, title: 'Nothing is waiting on you', hint: 'When a run needs your signature or an answer, it appears here first.' }}

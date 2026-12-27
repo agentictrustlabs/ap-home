@@ -49,6 +49,13 @@ describe('liveness and the public surface', () => {
     expect(body.auditStore?.red).toMatch(/no audit store bound/);
   });
 
+  it('publishes the playbook census on /health (spec 450 condition 6 / M17): the loader policy and the pinned digests', async () => {
+    const body = await (await app.fetch(req('/health'), {} as Parameters<typeof app.fetch>[1])).json() as { playbooks?: { missingAdapter?: string; pinned?: Array<{ key: string; digest: string }> } };
+    expect(body.playbooks?.missingAdapter).toBe('refuse');
+    expect(body.playbooks?.pinned?.length).toBeGreaterThan(0);
+    for (const p of body.playbooks!.pinned!) expect(p.digest).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
   it('serves an unknown path as 404 rather than falling through to a handler', async () => {
     expect((await call('/definitely/not/a/route')).status).toBe(404);
   });

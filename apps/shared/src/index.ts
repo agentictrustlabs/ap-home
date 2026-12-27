@@ -64,7 +64,18 @@ export const APP_DOMAIN_RECORD_SCOPES = ['vault:cil-commons.*', 'vault:cil-commo
  *  credential type and claim layout) and what it keeps of each issuance (the digest, never the claims); and a member keeps
  *  the credential she was issued (`credential.anonymous:<digest>`) in her own vault. ADDITIVE, never REQUIRED_SCOPES (that
  *  would stale every grant in the estate): a grant issued before this is refused these records until its steward re-enables. */
-export const APP_CREDENTIAL_SCOPES = ['vault:credential.issuer-facet:*', 'vault:credential.issued:*', 'vault:credential.anonymous:*', 'vault:federation.projection-submission:live-credential:*', 'vault:credential.request:*', 'vault:credential.device-key:*'] as const;
+export const APP_CREDENTIAL_SCOPES = ['vault:credential.issuer-facet:*', 'vault:credential.issued:*', 'vault:credential.anonymous:*', 'vault:federation.projection-submission:live-credential:*', 'vault:credential.request:*', 'vault:credential.device-key:*',
+  // A credential delivered to the holder by its issuer's act (`credential.receive`): the holder's own object verifies it
+  // and keeps it. ADDITIVE like the rest of this list: an older grant refuses the write until its steward re-enables.
+  'vault:credential.received:*',
+  // Spec 462. A single holder-private record. Older grants must explicitly re-enable this scope.
+  'vault:credential.federated:home',
+  // The estate membership a person holds (spec 462 §3). One holder-private record; older grants re-enable for it.
+  'vault:credential.membership:home',
+  // Email Verified as the estate observed it (Ring 0 spec 465 §6.3), the second row of the estate's credential type
+  // table (./estate-credential-types.ts `holderRecord`). One holder-private record. ADDITIVE and never required: a
+  // grant issued before this refuses the record until its person re-enables.
+  'vault:credential.estate-email:home'] as const;
 
 /** Spec 442 §4.1 — the pairwise secret her agent derives a per-service pseudonym from. ADDITIVE, like the credential scopes. */
 export const APP_IDENTITY_SCOPES = ['vault:identity.pairwise-secret'] as const;
@@ -74,6 +85,19 @@ export const APP_IDENTITY_SCOPES = ['vault:identity.pairwise-secret'] as const;
  *  0.0.0-alpha.39; listed here too so a Home pinned before that still issues it. ADDITIVE: a grant signed before this line
  *  is re-issued by the Home's coverage check (silently on a KMS home, one signature otherwise). */
 export const APP_FRIENDSHIP_SCOPES = ['vault:friend:*'] as const;
+/** The private network stays in a separate owner record. Existing signed friendship grants keep their original scope. */
+export const PERSONAL_NETWORK_RECORD = 'network.personal:saltexchange' as const;
+export const APP_NETWORK_SCOPES = [`vault:${PERSONAL_NETWORK_RECORD}`] as const;
+export const NETWORK_GRANT_SCOPE: RecordScopeSpec = {resources:[...APP_NETWORK_SCOPES], ops:['read','write']};
+export interface PersonalNetworkConsent {app:'saltexchange'; owner:string}
+/** The network extension is never part of genesis, global scope coverage or organization renewal. */
+export function personalInteractionScopes(principal:string, consent?:PersonalNetworkConsent): ReadonlyArray<RecordScopeSpec> {
+  if (!consent) return INTERACTIONS_APP_SCOPES;
+  if (consent.app !== 'saltexchange' || consent.owner !== principal.toLowerCase() ||
+      !/^0x[0-9a-f]{40}$/.test(consent.owner) || /^0x0+$/.test(consent.owner)) throw Error('Invalid personal network consent');
+  return [...INTERACTIONS_APP_SCOPES, NETWORK_GRANT_SCOPE];
+}
+
 /** A person's own acceptance of a relying app's terms (`agreement-acceptance:<releaseId>`, one per accepted release) — written
  *  by the app under its self-vault grant, read and withdrawn by the person's own Home. ADDITIVE, like the friendship scopes:
  *  a grant signed before this line is re-issued by the Home's coverage check. */

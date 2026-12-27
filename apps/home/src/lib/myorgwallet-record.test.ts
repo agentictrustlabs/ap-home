@@ -97,6 +97,7 @@ beforeEach(() => {
         owner,
         ownerKind: "person",
         source: landed ? "vault" : "cache",
+        canSync: !landed,
         artifacts,
       });
     }),
@@ -287,6 +288,15 @@ it("requires vault confirmation on save and on discovery", async () => {
   ).rejects.toThrow(/sync/);
 });
 
+it("keeps unavailable vault reads unknown and does not suggest an impossible sync", async () => {
+  for (const artifacts of [[], [{ id: "cached" }]]) {
+    vi.stubGlobal("fetch", async () => Response.json({
+      owner: person.address, ownerKind: "person", source: "cache", canSync: false, artifacts,
+    }));
+    await expect(listHolderCredentialReferences("session", person.address)).rejects.toThrow(/check vault access/i);
+  }
+});
+
 it("recovers a previous person-issued organization record for explicit reissuance", async () => {
   const legacy = await signCredential(
     {
@@ -341,4 +351,47 @@ it("recovers a previous person-issued organization record for explicit reissuanc
     },
   ]);
   expect(port.signer).not.toHaveBeenCalled();
+});
+
+it("takes a validation request from a validator who is not the organization, and refuses a malformed one", () => {
+  const validator = privateKeyToAccount(generatePrivateKey()).address,
+    org = privateKeyToAccount(generatePrivateKey()).address;
+  const request = (over: object = {}, claims: object = {}) =>
+    JSON.stringify({
+      state: "a".repeat(32),
+      person: validator,
+      holderOrg: org,
+      action: "validate",
+      type: "ValidatedRegistrationCredential",
+      statement: "Salt Exchange validated this registration.",
+      validFrom: new Date().toISOString(),
+      claims: {
+        name: "First Responders",
+        registrationNumber: "19871088654",
+        registrationAuthority: "RA000599",
+        jurisdiction: "US-CO",
+        status: "Good Standing",
+        asOf: "2026-12-09",
+        verificationMethod: "ValidatedSecretaryOfStateRecord",
+        validator: validator.toLowerCase(),
+        validatorName: "Vera Vetter",
+        validatedBy: "Salt Exchange",
+        ...claims,
+      },
+      ...over,
+    });
+  expect(parseWalletIntent(request())).toMatchObject({
+    action: "validate",
+    holderOrg: org.toLowerCase(),
+    type: "ValidatedRegistrationCredential",
+    claims: { validatorName: "Vera Vetter" },
+  });
+  expect(
+    parseWalletIntent(request({}, { claimCredential: "0x" + "a".repeat(64) })).claims?.claimCredential,
+  ).toBe("0x" + "a".repeat(64));
+  expect(() => parseWalletIntent(request({}, { claimCredential: "0x12" }))).toThrow();
+  expect(() => parseWalletIntent(request({}, { validator: org.toLowerCase() }))).toThrow();
+  expect(() => parseWalletIntent(request({ holderOrg: undefined }))).toThrow();
+  expect(() => parseWalletIntent(request({ type: "StateRegistrationCredential" }))).toThrow();
+  expect(() => parseWalletIntent(request({}, { verificationMethod: "SecretaryOfStateRecord" }))).toThrow();
 });

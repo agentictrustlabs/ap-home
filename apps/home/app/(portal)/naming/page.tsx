@@ -11,10 +11,12 @@ import { useSearchParams } from 'next/navigation';
 import { useSession } from '../../../src/context/session';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
 import { AgentNamingEditor } from '../../../src/components/portal/discovery/AgentNamingEditor';
+import { CommonsNameCard, NameRouteNotice, usePersonNameRoute } from '../../../src/components/portal/naming/CommonsNameCard';
 import { ChangeNameCard } from '../../../src/components/portal/naming/ChangeNameCard';
 import { DeclareHomeAccountCard } from '../../../src/components/portal/naming/DeclareHomeAccountCard';
 import { TownDoneNote, TownHandoffNote, finishTownHandoff, useTownHandoff, useTownReturn } from '../../../src/components/portal/naming/TownHandoff';
 import { PurchaseNameCard } from '../../../src/components/portal/naming/PurchaseNameCard';
+import { SubnamesCard } from '../../../src/components/portal/naming/SubnamesCard';
 import { isPricedTld } from '../../../src/lib/naming-price';
 import { loadRegistry, markCustody, type AgentRegistryRow } from '../../../src/lib/registry';
 import { setConnectionInfo, resolveCredential, claimName, fetchProfile } from '../../../src/connect-client';
@@ -87,6 +89,26 @@ function NamingPageInner() {
   }, [session?.via, agentName, session?.token]);
   useEffect(() => { void load(); }, [load]);
 
+  const route = usePersonNameRoute(NEW_PERSON_TLD);
+  const onNamed = (n: string) => {
+    if (!agentAddress) return;
+    setHandoffClaimed(n);
+    if (handoff) finishTownHandoff(handoff, { name: n, agent: agentAddress });
+    // The claim is MINED, but the server's reverse-resolve can lag the RPC read replica — a
+    // single immediate refresh raced it and lost. Poll until the name resolves (bounded), then
+    // commit the profile + nudge every agents dropdown (topbar switcher included).
+    void (async () => {
+      for (let i = 0; i < 10; i++) {
+        const p = session?.token ? await fetchProfile(session.token).catch(() => null) : null;
+        if (p?.name) break;
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      await refreshProfile();
+      await load();
+      notifyAgentsChanged();
+    })();
+  };
+
   return (
     <SectionShell
       title="Naming"
@@ -96,43 +118,14 @@ function NamingPageInner() {
       {!handoff && editing && <TownDoneNote ret={ret} name={editing} />}
 
       {/* Nameless → named (spec 257/280): claim a name, and everything below becomes available. */}
-      {/* ap-town spec 431 — a purchased ending: the person buys their first name from their treasury. */}
-      {isNameless && agentAddress && isPricedTld(NEW_PERSON_TLD) && (
-        <PurchaseNameCard
-          owner={agentAddress}
-          kind="person"
-          via={memberVia}
-          token={session?.token ?? null}
-          tld={NEW_PERSON_TLD}
-          initialLabel={handoff?.label}
-          initialAbout={handoff?.about}
-          onDone={(n) => { setHandoffClaimed(n); if (handoff) finishTownHandoff(handoff, { name: n, agent: agentAddress }); void (async () => { for (let i = 0; i < 10; i++) { const p = session?.token ? await fetchProfile(session.token).catch(() => null) : null; if (p?.name) break; await new Promise((r) => setTimeout(r, 1500)); } await refreshProfile(); await load(); notifyAgentsChanged(); })(); }}
-        />
-      )}
-      {isNameless && agentAddress && !isPricedTld(NEW_PERSON_TLD) && (
-        <ClaimNameCard
-          agent={agentAddress}
-          via={memberVia}
-          token={session?.token ?? null}
-          initialLabel={handoff?.label}
-          onNamed={(n) => {
-            setHandoffClaimed(n);
-            if (handoff) finishTownHandoff(handoff, { name: n, agent: agentAddress });
-            // The claim is MINED, but the server's reverse-resolve can lag the RPC read replica — a
-            // single immediate refresh raced it and lost. Poll until the name resolves (bounded), then
-            // commit the profile + nudge every agents dropdown (topbar switcher included).
-            void (async () => {
-              for (let i = 0; i < 10; i++) {
-                const p = session?.token ? await fetchProfile(session.token).catch(() => null) : null;
-                if (p?.name) break;
-                await new Promise((r) => setTimeout(r, 1500));
-              }
-              await refreshProfile();
-              await load();
-              notifyAgentsChanged();
-            })();
-          }}
-        />
+      {isNameless && agentAddress && (
+        route === 'checking' || route === 'unavailable' ? <NameRouteNotice route={route} />
+        : route === 'commons' ? <CommonsNameCard owner={agentAddress} via={memberVia} token={session?.token ?? null}
+            tld={NEW_PERSON_TLD} initialLabel={handoff?.label} onDone={onNamed} />
+        : isPricedTld(NEW_PERSON_TLD) ? <PurchaseNameCard owner={agentAddress} kind="person" via={memberVia}
+            token={session?.token ?? null} tld={NEW_PERSON_TLD} initialLabel={handoff?.label} initialAbout={handoff?.about} onDone={onNamed} />
+        : <ClaimNameCard agent={agentAddress} via={memberVia} token={session?.token ?? null}
+            initialLabel={handoff?.label} onNamed={onNamed} />
       )}
 
       {/* This page is about THIS agent's name. The roster of every named agent you steward used to live
@@ -173,6 +166,7 @@ function NamingPageInner() {
           cleared name still HOLDS its labels, and presenting one again is the way back. */}
       {agentAddress && agentDeployed && (
         <ChangeNameCard
+          restoreOnly={isNameless}
           agent={agentAddress}
           kind="person"
           via={memberVia}
@@ -180,6 +174,11 @@ function NamingPageInner() {
           initialLabel={handoff?.label}
           onChanged={(n) => { if (n) { setHandoffClaimed(n); if (handoff) finishTownHandoff(handoff, { name: n, agent: agentAddress }); else if (ret.popup) finishTownHandoff(ret, { name: n, agent: agentAddress, changed: true }); } void (async () => { await refreshProfile(); await load(); notifyAgentsChanged(); })(); }}
         />
+      )}
+
+      {/* Spec 459 §4.7 — names under the name this agent owns, issued straight from the owner agent. */}
+      {!isNameless && agentAddress && agentName && (
+        <SubnamesCard name={agentName} agent={agentAddress} via={memberVia} token={session?.token ?? null} />
       )}
 
       {/* One-time catch-up for names claimed before 2026-10-15 (ap-federation spec 440 §C3): declare THIS

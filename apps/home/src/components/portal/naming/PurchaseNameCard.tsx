@@ -12,6 +12,7 @@ import { listManagedAgents, purchaseName, requestClaimTicket, resolveCredential,
 import { coins, ensurePersonTreasury, treasuryBalance } from '../../../home/treasury-birthright';
 import { NAMING_COIN, TREASURY_BIRTHRIGHT_COINS, namePrice } from '../../../lib/naming-price';
 import { nameLabel } from '../../../lib/domain';
+import { EstatePaysName } from './EstatePaysName';
 
 type Phase = 'idle' | 'treasury' | 'buying' | 'done' | 'error';
 
@@ -161,6 +162,12 @@ export function PurchaseNameCard({ owner, kind, via, token, tld, serviceRole, in
             <button style={btnSty} onClick={() => setPreview(null)} disabled={!email}>Use this email</button>
           </div>
         </div>
+      )}
+      {/* Spec 460 §0b′ — a person's own name, paid by their estate at the moment of paying (or with their own APrim).
+          Nothing renders on a Home without estate-services config. */}
+      {isPerson && (
+        <EstatePaysName owner={owner} via={via} token={token} tld={tld} label={label} available={avail === 'available' && !refusal}
+          {...(email ? { domainEmail: email } : {})} onDone={onDone} />
       )}
       {err && <p style={{ ...errorText, fontSize: '.82rem', marginTop: '.5rem' }}>{err}</p>}
     </div>

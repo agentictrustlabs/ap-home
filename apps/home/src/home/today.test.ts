@@ -8,7 +8,7 @@ const day = 86_400_000;
 const base = (): TodayInputs => ({ now: NOW, parked: [], bundles: [], artifacts: [], triggers: [], vocabulary: [] });
 
 const bundle = (): OrgWorkBundle => ({
-  org: 'eip155:34348:0x1111111111111111111111111111111111111111', orgName: 'Missio Nexus', allocations: [],
+  org: 'eip155:34348:0x1111111111111111111111111111111111111111', orgName: 'Missio Nexus', allocations: [], taken: [],
   entries: [
     { type: 'ap.home.contribution-entry.v1' as const, endeavorId: 'e1', endeavorTitle: 'Prepare the retreat', managingPrincipal: 'eip155:34348:0x1111111111111111111111111111111111111111' as never, participant: 'eip155:34348:0x2222222222222222222222222222222222222222' as never, stepIds: ['s1', 's2'], planRef: { planId: 'p', revision: 1, hash: '0x00' as never }, status: 'allocated' as const, allocationId: 'a1', updatedAt: new Date(NOW - day).toISOString() },
     { type: 'ap.home.contribution-entry.v1' as const, endeavorId: 'e2', endeavorTitle: 'Write the newsletter', managingPrincipal: 'eip155:34348:0x1111111111111111111111111111111111111111' as never, participant: 'eip155:34348:0x2222222222222222222222222222222222222222' as never, stepIds: ['s1'], planRef: { planId: 'p', revision: 1, hash: '0x00' as never }, status: 'committed' as const, commitmentId: 'c1', updatedAt: new Date(NOW - 2 * day).toISOString() },

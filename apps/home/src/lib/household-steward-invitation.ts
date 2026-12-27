@@ -11,12 +11,22 @@
 // their own Home (their link to the household becomes `steward`, carrying that grant). Only then does Home list them
 // as a steward. An app never invites or accepts on its own: both writes need a Home session.
 //
-// ENDING IT is revoking the household's grant on chain (the DelegationManager). Home has no page for that yet, so an
-// accepted invitation cannot be "cancelled" here — it is said, never faked.
+// ENDING IT is revoking the household's grant on chain (the DelegationManager), then `end` below. An accepted
+// invitation cannot be "cancelled" — it is said, never faked.
+//
+// EVERY ORGANIZATION, NOT ONLY A HOUSEHOLD (2026-12-09). The grant is the same for an organization, a team, a church,
+// a circle and a service, so the same invitation serves them all: Home's own Stewards panel invites and accepts with
+// no relying app in between. The names here still say "household" because the route and its KV keys are deployed
+// under that name; `kind` on the invitation says what the agent is.
+//
+// ENDING IT, RECORDED. A steward whose sign-in holds the agent's keys revokes the grant on chain (the agent signs
+// `revokeDelegationByOwner`); `end` then records what the chain already says. Home never marks a steward ended while
+// their grant still verifies, and nobody ends their own grant here: that would hide an agent whose keys they still
+// hold, and leaving entirely is a custody act.
 //
 // Pure: no I/O. The route (server/connect/household-stewards.ts) and the page call these, with the chain check injected.
 
-export type InvitationState = 'pending' | 'accepted' | 'cancelled';
+export type InvitationState = 'pending' | 'accepted' | 'cancelled' | 'ended';
 
 /** The household's oversight grant to the invitee, as a delegation wire (signature included). */
 export type Wire = { delegator?: string; delegate?: string; signature?: string; caveats?: unknown[]; [k: string]: unknown };
@@ -29,12 +39,16 @@ export interface StewardInvitation {
   /** The household's name as the app showed it to the inviting steward (words only; never authority). The invitee's
    *  link takes it when their own link names the household by its address. */
   householdName?: string;
+  /** What kind of agent this is (`org`, `team`, `household`, …), from the inviting steward's own link. The invitee's
+   *  link takes it, so an organization does not arrive in their Home called a household. */
+  kind?: string;
   invitedBy: string;
   delegation: Wire;
   state: InvitationState;
   createdAt: number;
   acceptedAt?: number;
   cancelledAt?: number;
+  endedAt?: number;
 }
 /** What leaves Home about an invitation: never the grant itself. */
 export type InvitationView = Omit<StewardInvitation, 'delegation'>;
@@ -53,8 +67,8 @@ export const isAgent = (s: unknown): s is string => ADDR.test(lc(s));
 // ── the page's request ─────────────────────────────────────────────────────────────────────────────────────
 export interface RelyingAppLike { client_id: string; name?: string; redirect_uris: string[]; steward_invitations?: boolean }
 export type PageRequest =
-  | { mode: 'invite'; household: string; person: string; label: string; appName: string; returnTo: string; householdName?: string }
-  | { mode: 'accept'; household: string; member?: string; appName: string; returnTo: string; householdName?: string };
+  | { mode: 'invite'; household: string; person: string; label: string; appName: string; returnTo: string; householdName?: string; kind?: 'workspace' }
+  | { mode: 'accept'; household: string; member?: string; appName: string; returnTo: string; householdName?: string; kind?: 'workspace' };
 
 /** The household's name an app passes (`householdName`): words a person typed, shown on the page beside the address.
  *  1 to 60 characters, no control characters, never an address (that is not a name). Anything else is ignored, so the
@@ -78,7 +92,9 @@ export function parsePageRequest(search: string, apps: readonly RelyingAppLike[]
   if (!isAgent(household)) return bad;
   const appName = app.name ?? app.client_id;
   const householdName = householdNameOf(q.get('householdName'));
-  const named = householdName ? { householdName } : {};
+  // `kind=workspace`: the app's own workspace, so the page says "workspace" where it would say "household". Words only:
+  // what the grant is, and who may sign and accept it, are the same.
+  const named = { ...(householdName ? { householdName } : {}), ...(q.get('kind') === 'workspace' ? { kind: 'workspace' as const } : {}) };
   if (q.get('action') === 'accept') {
     const member = q.get('member');
     if (member !== null && !isAgent(member)) return bad;
@@ -103,7 +119,7 @@ const refuse = (code: string, message: string, status: number): never => { throw
  *  already holds a verified grant on Home's roster. The wire must BE the household's oversight grant to the invitee. */
 export async function invite(input: {
   org: string; caller: string; invitee: unknown; label?: unknown; householdName?: unknown; delegation: unknown;
-  callerIsSteward: boolean; alreadySteward: boolean; existing: StewardInvitation | null; now: number; verify: Verify;
+  callerIsSteward: boolean; alreadySteward: boolean; existing: StewardInvitation | null; now: number; verify: Verify; kind?: unknown;
 }): Promise<StewardInvitation> {
   const org = lc(input.org), caller = lc(input.caller), invitee = lc(input.invitee);
   if (!isAgent(org) || !isAgent(invitee)) refuse('invalid_request', 'A household and an invitee (agent addresses) are required.', 400);
@@ -117,7 +133,8 @@ export async function invite(input: {
   if (input.existing?.state === 'accepted') refuse('already_steward', 'They already accepted a steward invitation for this household.', 409);
   const label = typeof input.label === 'string' && input.label.trim() ? input.label.trim().slice(0, 100) : invitee;
   const householdName = householdNameOf(input.householdName);
-  return { org, invitee, label, ...(householdName ? { householdName } : {}), invitedBy: caller, delegation: wire!, state: 'pending', createdAt: input.now };
+  const kind = typeof input.kind === 'string' && /^[a-z][a-z0-9-]{0,30}$/.test(input.kind) ? input.kind : undefined;
+  return { org, invitee, label, ...(householdName ? { householdName } : {}), ...(kind ? { kind } : {}), invitedBy: caller, delegation: wire!, state: 'pending', createdAt: input.now };
 }
 
 /** The invitee accepts: the household's grant must still verify. */
@@ -136,9 +153,26 @@ export function cancel(input: { callerIsSteward: boolean; invitation: StewardInv
   if (!input.callerIsSteward) refuse('not_a_steward', 'Only a steward of this household can cancel a steward invitation.', 403);
   const inv = input.invitation ?? refuse('no_invitation', 'There is no steward invitation for that person.', 404);
   if (inv.state === 'accepted')
-    refuse('revoke_required', 'They accepted, so they are a steward. Ending that means revoking the household’s grant to them on chain; Home has no page for that yet.', 409);
+    refuse('revoke_required', 'They accepted, so they are a steward. Ending that means revoking the grant to them on chain, from the Stewards list in Home.', 409);
   if (inv.state === 'cancelled') return inv;
   return { ...inv, state: 'cancelled', cancelledAt: input.now };
+}
+
+/**
+ * A steward records that ANOTHER steward's grant has ended. The chain decides: `stillVerifies` is that grant checked
+ * now, and a grant that still verifies is not ended by saying so (revoke it on chain first). Returns the invitation
+ * to store, or null when the steward had none (the founder).
+ */
+export function end(input: { caller: string; target: unknown; callerIsSteward: boolean; held: boolean; stillVerifies: boolean; invitation: StewardInvitation | null; now: number }): StewardInvitation | null {
+  const target = lc(input.target);
+  if (!isAgent(target)) refuse('invalid_request', 'The steward to end (an agent address) is required.', 400);
+  if (!input.callerIsSteward) refuse('not_a_steward', 'Only a steward can end another steward’s grant.', 403);
+  if (target === lc(input.caller)) refuse('self_end', 'You cannot end your own stewardship here. Leaving an agent whose keys you hold is a custody act.', 409);
+  if (!input.held) refuse('not_a_steward', 'Home does not list them as a steward.', 404);
+  if (input.stillVerifies) refuse('still_live', 'Their grant still verifies on chain. Revoke it first; Home records an ending only after the chain shows it.', 409);
+  const inv = input.invitation;
+  if (!inv || inv.state === 'ended') return inv;
+  return { ...inv, state: 'ended', endedAt: input.now };
 }
 
 // ── the roster ────────────────────────────────────────────────────────────────────────────────────────────
@@ -192,7 +226,27 @@ export const KEYS = {
   roster: (org: string) => `household-stewards:${lc(org)}`,
   invite: (org: string, invitee: string) => `household-steward-invite:${lc(org)}:${lc(invitee)}`,
   invites: (org: string) => `household-steward-invites:${lc(org)}`,
+  /** The agents a PERSON has been invited to steward: how their own Home finds an invitation with no app naming it. */
+  mine: (person: string) => `household-steward-invites-for:${lc(person)}`,
 };
 
 /** The message the page sends the app that opened it. A hint only: the app confirms by reading. */
 export const STEWARD_INVITATION_MESSAGE = 'ap-household-steward-invitation';
+
+/**
+ * What the invited person is told, as a message from the steward who invited them. Recording an invitation reaches
+ * nobody: without this the person learns of it only by opening Today. `appUrl` is the app the steward invited from.
+ */
+export function stewardInvitationNotice(input: { name?: string; kind?: string; home: string; brand: string; appUrl?: string }): { subject: string; bodyText: string } {
+  const noun = input.kind === 'workspace' ? 'workspace' : input.kind && input.kind !== 'household' ? 'organization' : 'household';
+  const what = householdNameOf(input.name) ?? `a ${noun}`;
+  const app = input.appUrl && /^https:\/\//.test(input.appUrl) ? input.appUrl : '';
+  return {
+    subject: `Steward invitation: ${what}`,
+    bodyText: [
+      `I invited you to be a steward of ${what}. A steward decides and manages everything for the ${noun}; you receive none of its keys, and it can end the grant.`,
+      `To accept: open Today at your ${input.brand} Home (${input.home}) and choose Accept under "Steward invitations". Nothing changes until you accept.`,
+      ...(app ? [`After you accept, open ${app} and sign in with this same account. Your steward access there starts then.`] : []),
+    ].join('\n\n'),
+  };
+}

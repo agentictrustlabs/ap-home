@@ -44,6 +44,7 @@ where each estate anchors what it vouches for, and doors that admit a visitor on
   as connectors under her grant.
 - **The Security section.** Sign-in by credential grade, sessions, recovery with trustees, the vault key, one grants
   list — a removal is a rotation or a recovery, never a quiet remove.
+- **[Federated credentials](docs/federated-home-credentials.md).** A person can accept Email Verified and Name Registered into their vault. An estate can sponsor a name from a mailbox-control proof or require an accredited Open Badge for a service.
 - **Anonymous credentials.** A member asks her organization for a credential through her own agent
   (`credential.request`: the public half of her device key, nothing else). The organization's own agent issues it
   (`credential.issue`) under its steward's mandate — reads its roster, its published issuer facet, signs through the
@@ -88,6 +89,7 @@ state vocabulary, cancel, the artifact-first inspector, attention filters, actin
 
 ```
 pnpm install
+./scripts/check-credentials.sh   # local sign-in, holder, mailbox and vault integration tests
 pnpm doctor                     # ap doctor — the doctrine rules over this tree
 pnpm doctor:rules               # drift between the projected rules and the pinned source
 pnpm census                     # spec 398 G0 — the Home census as a gate

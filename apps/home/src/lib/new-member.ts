@@ -31,7 +31,7 @@ export interface NewMemberPlan {
   name: NameAsk;
   /** The app's own coin: what the account holds, what goes in it, and who may move it. `null` for
    *  every app that declared none — see {@link memberCurrencyPlan}. */
-  currency: MemberCurrencyPlan | null;
+  currency: MemberCurrencyPlan | TestOpeningBalance | null;
 }
 
 /** The plan for an app that declared nothing — and therefore the plan for every app but the ones
@@ -65,7 +65,9 @@ export function newMemberPlan(app?: Pick<RelyingApp, 'new_member' | 'paymentConf
   return {
     treasury: cfg.personal_treasury === true,
     name: ask === 'required' || ask === 'optional' ? ask : 'off',
-    currency: memberCurrencyPlan(app),
+    currency: cfg.currency?.faucet_only_chain !== undefined
+      ? testOpeningBalance(cfg.currency, cfg.personal_treasury === true && !app?.paymentConfig)
+      : memberCurrencyPlan(app),
   };
 }
 
@@ -279,6 +281,21 @@ export interface CoinCaps {
 
 /** What THIS app's currency asks for, normalized. The UI and the connect read this and nothing else
  *  about the registry — which is what keeps "Sheqel" out of every component that mentions money. */
+export type TestOpeningBalance = Pick<MemberCurrencyPlan, 'asset' | 'name' | 'plural' | 'decimals' | 'initialAmount'> & {
+  faucet: true; spendGrant: false; chainId: number;
+};
+
+/** No payee, caps or redeemer. A spend request or a different chain disables this mode. */
+function testOpeningBalance(cur: MemberCurrency, allowed: boolean): TestOpeningBalance | null {
+  if (!allowed || cur.faucet !== true || cur.spend_grant || cur.faucet_only_chain !== 34348 ||
+      !isRealAddress(cur.asset) || !cur.name.trim() || !Number.isInteger(cur.decimals) ||
+      cur.decimals < 0 || cur.decimals > 36 || !cur.initial_amount || !/^[1-9][0-9]{0,76}$/.test(cur.initial_amount)) return null;
+  return {
+    asset: cur.asset, name: cur.name, plural: cur.plural ?? cur.name, decimals: cur.decimals,
+    initialAmount: BigInt(cur.initial_amount), chainId: cur.faucet_only_chain, faucet: true, spendGrant: false,
+  };
+}
+
 export interface MemberCurrencyPlan {
   asset: `0x${string}`;
   /** Member-facing singular ("Sheqel") and plural ("Sheqels"). */
@@ -323,7 +340,7 @@ export function memberCurrencyPlan(
 ): MemberCurrencyPlan | null {
   const cur: MemberCurrency | undefined = app?.new_member?.currency;
   const pc = app?.paymentConfig;
-  if (!cur || !pc) return null;
+  if (!cur || !pc || cur.faucet_only_chain !== undefined) return null;
   if (!isRealAddress(cur.asset) || !isRealAddress(pc.asset)) return null;
   if (cur.asset.toLowerCase() !== pc.asset.toLowerCase()) return null;
   if (!isRealAddress(pc.payee)) return null;
@@ -431,7 +448,7 @@ export function coinAmount(plan: Pick<MemberCurrencyPlan, 'name' | 'plural' | 'd
  * evidence of an empty account, and the cost of guessing wrong is minting coin into an account that
  * already had some.
  */
-export function shouldSeedCoin(plan: MemberCurrencyPlan | null, balance: bigint | null): boolean {
+export function shouldSeedCoin(plan: NewMemberPlan['currency'], balance: bigint | null): boolean {
   if (!plan || plan.initialAmount <= 0n) return false;
   return balance !== null && balance === 0n;
 }

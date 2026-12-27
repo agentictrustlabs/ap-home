@@ -102,9 +102,9 @@ that estate; copying it elsewhere copies the authority to be every one of them.
 **Key service.** imbnet has its own tenant (`imb`) on the shared key service (`AKCS_BASE_URL`, `AKCS_TENANT_ID` in
 `[env.impact-agent.vars]`): the relay and interactions-session keys (`AKCS_RELAY_KEY_ID`, `AKCS_INTERACTIONS_KEY_ID`),
 a caller per Worker bound by profile (`estate-runtime`, `estate-vault`), and the organization's ISSUING key
-(P-256, purpose `issuer-key:<org>`), which signs credentials only under issuance evidence the runtime mints with the secret
-`ISSUANCE_EVIDENCE_ES256_KEY` under the pinned `ISSUANCE_EVIDENCE_ISSUER` / `ISSUANCE_EVIDENCE_AUDIENCE` (the key's JWK is in
-the key service's evidence JWKS). A tenant is an estate boundary: one per estate, allowlists exact.
+(P-256, purpose `issuer-key:<org>`). The [credential evidence authority](docs/runbooks/credential-evidence.md)
+checks the signed order and issues bound evidence through managed custody. The key service pins its public JWKS.
+Use an exact caller allowlist and an independent tenant for each estate.
 
 **What the federation takes from this estate.** The projector anchors an organization's live-credential row from the
 organization's own vault: `scripts/issue-self-host-vault-credentials.mts <org> --by <steward> --delegate <projector key>

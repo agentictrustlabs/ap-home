@@ -12,7 +12,8 @@
 
 import { isCapabilityId } from '@agenticprimitives/capability-claims';
 import { apAuthorityExtension, runProvenanceExtension } from '@agenticprimitives/a2a';
-import { AgentNamingClient, LEGACY_TLDS, confirmDnsHost, dnsHostReadings, isAgentTld, parseSubdomainLabel, parseTypedAgentHost as parseTypedHost, hostForName as hostFor, agentNameForHandle as nameForHandle, type DnsHostReads } from '@agenticprimitives/agent-naming';
+import { LEGACY_TLDS, confirmDnsHost, dnsHostReadings, isAgentTld, parseSubdomainLabel, parseTypedAgentHost as parseTypedHost, hostForName as hostFor, agentNameForHandle as nameForHandle, type DnsHostReads } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming.js';
 import type { Address } from '@agenticprimitives/types';
 
 /** The root a BARE label denotes: the person root. `alice` → `alice.me`, served at `alice.<zone>`. Every other

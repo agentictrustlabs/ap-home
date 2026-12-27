@@ -25,8 +25,12 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';
 const MCP = process.env.MCP_URL ?? 'https://mcp.faithnet.io';
-const CHAIN_ID = 34348;
-const DELEGATION_MANAGER = '0x710cb1bF08C234Df397e0910331e0A29710EF4F7';
+// The chain and its DelegationManager are the estate's (scripts/lib/gate-chain.mts): read from its runtime, its
+// declaration and — on a town that publishes one — the town's signed record. Faithnet's were written in here.
+const { gateChain } = await import('./lib/gate-chain.mts');
+const gc = await gateChain(process.env.A2A_URL ?? 'https://a2a.faithnet.io');
+const CHAIN_ID = gc.chainId;
+const DELEGATION_MANAGER = gc.enforcers.delegationManager;
 const handle = process.argv[2] ?? 'alice';
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
@@ -112,7 +116,7 @@ const self: Delegation = {
   salt: selfSalt, signature: '0x',
 };
 self.signature = await sign(hashDelegation(self, CHAIN_ID, DELEGATION_MANAGER as `0x${string}`)) as `0x${string}`;
-const token = async () => (await mintDelegationToken(
+const vaultToken = async () => (await mintDelegationToken(
   { iss: 'verify-akcs-vault', aud: 'urn:mcp:server:person', sub: owner, delegation: self, sessionKeyAddress: sk.address, ttlSeconds: 300, usageLimit: 1 } as never,
   (message: string) => sk.signMessage({ message }),
 )).token;
@@ -122,7 +126,7 @@ const vault = async (op: 'set' | 'get', extra: Record<string, unknown>) =>
   j(await fetch(`${HOME}/a2a/mcp/vault/${op}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: HOME, cookie, 'x-csrf-token': csrf.token! },
-    body: JSON.stringify({ token: await token(), recordType: 'akcs-verification', ...extra }),
+    body: JSON.stringify({ token: await vaultToken(), recordType: 'akcs-verification', ...extra }),
   }));
 
 const wrote = await vault('set', { data: { marker } });

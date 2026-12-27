@@ -18,6 +18,7 @@ export interface TownRowInput {
   hosts: Hosts;
   workers: { runtime: string; vault: string; edge: string; homeMcp: string; approval: string };
   vercelProject: string;
+  cloudflareHome?: boolean;
   /** `<label>.estate` — set once the town has registered it. */
   estateName?: string;
   repo?: string;
@@ -57,6 +58,26 @@ export function townRow(r: TownRowInput): string {
     `    vercelProjects: [${r.vercelProject}]`,
   ];
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * The same row as data, for a town that keeps its estates in its registry (ap-town /api/registry) rather than in a
+ * committed town.yaml. No lanes: such a town's Workers reach a same-account workers.dev host by its address
+ * (global_fetch_strictly_public).
+ */
+export function townRowObject(r: TownRowInput): Record<string, unknown> {
+  return {
+    id: r.id,
+    repo: r.repo ?? 'agentictrustlabs/ap-home',
+    home: r.homeOrigin,
+    edge: r.hosts.edge,
+    a2a: r.hosts.runtime,
+    nameRoots: r.nameRoots ?? DEFAULT_NAME_ROOTS,
+    ...(r.estateName ? { estateName: r.estateName } : {}),
+    kms: { tenant: r.id },
+    workers: [r.workers.runtime, r.workers.vault, r.workers.edge, r.workers.homeMcp, r.workers.approval, ...(r.cloudflareHome ? [r.id+'-home'] : [])],
+    vercelProjects: r.cloudflareHome ? [] : [r.vercelProject],
+  };
 }
 
 /**

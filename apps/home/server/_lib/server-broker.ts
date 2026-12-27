@@ -31,6 +31,8 @@ export interface KVNamespace {
   /** Atomic increment with an expiry set on first use (Upstash INCR + EXPIRE NX). Optional: test KVs omit it.
    *  Counts one-time-code tries and sign-in limits without a read-modify-write race (security audit H-05). */
   incr?(key: string, ttlSeconds: number): Promise<number>;
+  /** Seconds remaining on a live counter. Reading it must never renew the window. */
+  ttl?(key: string): Promise<number | null>;
 }
 
 export interface Env {
@@ -108,6 +110,37 @@ export interface Env {
   /** ap-town spec 431 — the naming gate: the key this Home signs claim tickets with. Absent ⇒ the gate answers 503
    *  and nothing is bought. The priced subregistries come from NEXT_PUBLIC_CONTRACTS_JSON. */
   NAMING_GATE_PRIVATE_KEY?: string;
+  /** Spec 460 §0b′ — the estate pays federation services: the `federation.coin` addresses and the estate's `credits`
+   *  rules, as ONE JSON document (shape: src/lib/estate-services.ts; example: docs/examples). Absent ⇒ the feature
+   *  does not exist on this Home and nothing changes (spec 460 §0d). Data, not a secret. */
+  ESTATE_SERVICES_JSON?: string;
+  FEDERATED_PROTECTED_NAMING?: string;
+  ESTATE_BADGE_GATE?: { fetch(request: Request): Promise<Response> };
+  /** Spec 465 §6.3 rule 2 — the estate's private mailbox challenge Worker (a service binding). Present ⇒ the sign-in
+   *  code is made, mailed and checked THERE and this server never holds it; absent ⇒ sign-in is unchanged. A switch
+   *  between two mechanisms, never a fallback (server/_lib/mailbox-challenge.ts). */
+  MAILBOX_CHALLENGE?: import('./mailbox-challenge').MailboxChallengeBinding;
+  /** The four pins a challenge receipt is verified against: the receipt key's PUBLIC JWK, and the estate, Home origin
+   *  and audience the receipt must name. Data, not secrets. Required when MAILBOX_CHALLENGE is bound. */
+  MAILBOX_RECEIPT_JWK?: string;
+  MAILBOX_RECEIPT_ESTATE?: string;
+  MAILBOX_RECEIPT_ORIGIN?: string;
+  MAILBOX_RECEIPT_AUDIENCE?: string;
+  /** Spec 465 D12 — `true` turns on Email Verified as this estate observed it (server/connect/estate-credentials.ts):
+   *  the Home asks for it with the sign-in code's receipt. Off unless it says `true`; it also needs MAILBOX_CHALLENGE
+   *  and the four pins above. Data. */
+  ESTATE_EMAIL_CREDENTIAL?: string;
+  /** The domain rule: a label whose .com/.org exists needs a verified email there. On unless this is 'off'. Data. */
+  NAMING_DOMAIN_RULE?: string;
+  /** Spec 460 §0b′ — the estate's PAYMENT GATE key: signs one `EstateCredits.Payment` at the moment a person pays.
+   *  Its address is what the estate's treasury configures as `gate`. Absent ⇒ the estate pays nothing. Secret. */
+  ESTATE_PAYMENT_GATE_PRIVATE_KEY?: string;
+  /** The estate's gate in its key vault (estate-gate.ts): this Home's AKCS caller, confined to <id>-home-gate. */
+  AKCS_BASE_URL?: string;
+  AKCS_TENANT_ID?: string;
+  AKCS_TOKEN?: string;
+  AKCS_HOME_GATE_KEY_ID?: string;
+  AKCS_ACCEPTED_PROTECTION_LEVELS?: string;
   /** Verified SendGrid sender address (e.g. no-reply@impact-agent.me) — required to actually send. */
   EMAIL_FROM?: string;
 

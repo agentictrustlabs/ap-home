@@ -11,7 +11,7 @@ const AGENT = '0x' + 'a'.repeat(40);
 const ID = 'skill:archetypes/person-steward';
 const def = (tools: string[], archetypeId = ID): AgentHarnessDefinitionV1 => ({
   type: 'ap.agent-harness-definition.v1', archetypeId, archetypeVersion: '1.0.0', applicableAgentTypes: ['person'], instructions: 'You are a Person Steward.',
-  tools: tools.map((id) => ({ id, description: id, capability: { id, action: 'read' }, risk: 'low' })),
+  tools: tools.map((id) => ({ id, description: id, capability: { id, action: 'read' }, adapter: { verificationWindow: 'PT0S', retry: 'never', cancellation: 'none' }, risk: 'low' })),
   requiredMandateTypes: [], approvalPolicyRefs: [], retrievalQueries: ['Person'], evidenceRequirements: [], sourceCommitments: { x: 'id:x' },
 });
 const OLD = def(['person.profile.get']);

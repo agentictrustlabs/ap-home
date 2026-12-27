@@ -17,15 +17,13 @@
 import type { ToolInvoker, ToolSpec } from '@agenticprimitives/orchestration';
 import { kindOfName } from '@agenticprimitives/ontology/participant-vocabulary';
 import { friendshipState } from '@agenticprimitives/ontology/participant-vocabulary';
-import { offersOf, readOffer, whoOfferedMe, migrateLegacyOffers, FRIEND_TYPES, type FriendDeps, type FriendType } from './friend-offers.js';
+import { offersOf, legacyOfferRecordType, friendOfferRecordType, asOffer, whoOfferedMe, migrateLegacyOffers, FRIEND_TYPES, type FriendDeps, type FriendType } from './friend-offers.js';
 
 /** What the friends view reads: the person's own records and names — a route can build this without the act deps. */
 export type FriendsDeps = Pick<FriendDeps, 'survey' | 'readRecords' | 'readSubjectRecord' | 'nameOf'> & Partial<Pick<FriendDeps, 'writeSubjectRecord'>>;
 
-export const FRIEND_LIST_CAPABILITY = 'person.friend.list' as const;
-
-/** How many of the other halves one read checks (one record of theirs each). */
-const OTHER_HALF_CHECK_MAX = 100;
+import { FRIEND_LIST_CAPABILITY, OTHER_HALF_CHECK_MAX } from 'ap-network/friends';
+export { FRIEND_LIST_CAPABILITY };
 
 export { FRIEND_TYPES, type FriendType };
 
@@ -65,7 +63,7 @@ async function profileOf(deps: FriendsDeps, them: string): Promise<FriendProfile
 }
 
 /** The friends view itself — shared with presence (presence.ts), which is what friends see of each other. */
-export async function friendsOf(deps: FriendsDeps, person: string): Promise<{ friends: FriendRow[]; requests: FriendRequestRow[]; requested: FriendRow[]; ended: EndedRow[]; records: number; moved?: number; moveError?: string }> {
+export async function friendsOf(deps: FriendsDeps, person: string, mode: 'display' | 'mutual' = 'display', checkedFriends?:Set<string>): Promise<{ friends: FriendRow[]; requests: FriendRequestRow[]; requested: FriendRow[]; ended: EndedRow[]; records: number; moved?: number; moveError?: string }> {
   if (!deps.survey || !deps.readRecords) return { friends: [], requests: [], requested: [], ended: [], records: 0 };
   const me = person.toLowerCase();
   // STEP 3 OF spec 401 §10, lazily: a legacy `contact:` record moves to `friend:` the first time its holder reads. A
@@ -73,7 +71,7 @@ export async function friendsOf(deps: FriendsDeps, person: string): Promise<{ fr
   const move = deps.writeSubjectRecord ? await migrateLegacyOffers({ survey: deps.survey, readRecords: deps.readRecords, writeSubjectRecord: deps.writeSubjectRecord }, me) : { moved: 0 };
   const mine = await offersOf(deps, me);
   // MY OWN EVIDENCE of their half: friend requests in my inbox and the messages that carried them.
-  const offeredMe = await whoOfferedMe(deps, me);
+  const offeredMe = mode === 'mutual' ? new Map<string, string>() : await whoOfferedMe(deps, me);
   const nameOf = async (a: string) => (deps.nameOf ? await deps.nameOf(a as `0x${string}`).catch(() => null) : null);
   const friends: FriendRow[] = [];
   const requested: FriendRow[] = [];
@@ -84,15 +82,26 @@ export async function friendsOf(deps: FriendsDeps, person: string): Promise<{ fr
   const theirStanding = async (them: string) => standingRead.get(them) ?? false;
   const theirHalf = async (them: string) => {
     if (checked++ >= OTHER_HALF_CHECK_MAX) return null;
-    const o = await readOffer(deps, them, me);
+    // Sharing needs a current offer on both sides. Never use a stale legacy
+    // record if the newer record is missing, unreadable, or was withdrawn.
+    const primary = await deps.readSubjectRecord?.(them, friendOfferRecordType(me)).catch(() => null);
+    const current = asOffer(primary);
+    const exact = current?.offeredTo?.toLowerCase() === me && FRIEND_TYPES.includes(current.friendType)
+      && (primary as {type?:string})?.type === 'ap.friend-offer.v1';
+    if (mode === 'mutual' && !exact) return null;
+    if (exact && current.status === 'standing' && mine.get(them)?.legacy === false) checkedFriends?.add(them);
+    const o = current ?? asOffer(await deps.readSubjectRecord?.(them, legacyOfferRecordType(me)).catch(() => null));
+    if (o && (o.offeredTo.toLowerCase() !== me || !FRIEND_TYPES.includes(o.friendType))) return null;
     standingRead.set(them, o?.status === 'standing');
     return o ? { status: o.status, at: o.status === 'withdrawn' ? (o.withdrawnAt ?? null) : o.offeredAt } : null;
   };
-  for (const [agent, { offer }] of mine) {
+  for (const [agent, { offer, legacy }] of mine) {
+    if (mode === 'mutual' && legacy) continue;
     if (offer.status !== 'standing' || !(FRIEND_TYPES as readonly string[]).includes(offer.friendType)) continue;
     const name = await nameOf(agent);
     if (!isPersonName(name)) continue;
     const half = await theirHalf(agent);
+    if (mode === 'mutual' && half?.status !== 'standing') continue;
     // A removal from BEFORE my offer is history, not an answer: they removed an earlier friendship and have not yet
     // answered this request (my newer offer is waiting on them — SENT, never ENDED). Their record WAS read, so the
     // evidence below (an old request in my inbox) never stands in for it.

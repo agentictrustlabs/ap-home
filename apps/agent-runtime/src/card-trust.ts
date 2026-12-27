@@ -12,7 +12,7 @@
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { createOnChainCardVerifier, type CardBindingLocationV1 } from '@agenticprimitives/agent-profile/a2a';
 import { verifySignatureClassified, type ClassifiedSignatureClient } from '@ap-home/shared/classified-signature';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming.js';
 import type { CardTrustOptions } from '@agenticprimitives/a2a/standard';
 import { chainFor, chainIdOf } from './chain';
 

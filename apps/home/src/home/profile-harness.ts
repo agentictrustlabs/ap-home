@@ -42,7 +42,10 @@ export async function profileThroughHarness(input: {
     headers: { 'content-type': 'application/json', ...csrfHeaders() },
     body: JSON.stringify({
       session: session.token, addressee: person.toLowerCase(),
-      message: `update my profile (${Object.keys(args).join(', ')})`, plan,
+      // THE PERSON'S OWN WORDS: what they typed into the form, value by value. The capability reads a change back
+      // ("Keep it?") when its values are not in the words of the ask (audit P4-4); the names of the fields alone
+      // never are, so every save with a value came back as a prompt the form cannot answer.
+      message: `update my profile: ${Object.entries(args).map(([k, v]) => `${k} ${v}`).join('; ')}`, plan,
     }),
   });
   const body = (await j(res)) as { reply?: AskReply; code?: string; error?: string; detail?: string };

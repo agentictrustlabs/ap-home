@@ -22,26 +22,33 @@ beforeEach(() => { clearPlaybookMemo(); vi.stubGlobal('fetch', async () => new R
 afterEach(() => vi.unstubAllGlobals());
 
 describe('H7 — every PINNED definition loads through the runtime loader (the pin bump must not strip a playbook)', () => {
-  it('the policy is the dated transitional one, passed explicitly', () => {
-    expect(MISSING_ADAPTER_POLICY).toBe('report');
+  it("the policy is the rule, 'refuse', passed explicitly (the dated 'report' knob is gone)", () => {
+    expect(MISSING_ADAPTER_POLICY).toBe('refuse');
   });
   for (const [key, pin] of pins) {
-    it(`${key} (${pin.digest.slice(0, 10)}…) loads under 'report' and names its acts without an adapter`, async () => {
+    // THE GUARD ON THE FLIP: a pinned definition with an act that declares no adapter would be REFUSED under 'refuse'
+    // and its agents would run bare. This fails until the recompiled definitions (~/skills adapters republished) are
+    // re-pinned — so the flip cannot merge ahead of the re-pin.
+    it(`${key} (${pin.digest.slice(0, 10)}…) loads under 'refuse': every act declares its adapter`, async () => {
       const def = snapshot(key);
       expect(definitionDigest(def)).toBe(pin.digest);
       const out = await loadPlaybookOutcome(reader(assignment(def)), '0x00000000000000000000000000000000000000a1', () => {});
+      expect(out.kind === 'refused' ? out.missingAdapters ?? [out.reason] : []).toEqual([]);
       expect(out.kind).toBe('loaded');
       if (out.kind !== 'loaded') return;
       expect(out.playbook.digest).toBe(pin.digest);
-      // The snapshots predate the adapter declarations (~/skills S1–S3): every act is named, none silently.
-      expect(Array.isArray(out.playbook.missingAdapters ?? [])).toBe(true);
+      expect(out.playbook.missingAdapters ?? []).toEqual([]);
     });
   }
 
-  it('NEGATIVE TWIN: the SAME pinned person-steward under the harness default (\'refuse\') is REFUSED, naming its acts — what an omitted setting would do', async () => {
+  it('refuses the same approved playbook after one adapter is removed', async () => {
     const def = snapshot('agentic-trust/person-steward');
-    const out = await loadPlaybookPkg(reader(assignment(def)), '0xa1', () => {}, { isApproved: () => true, missingAdapter: 'refuse' });
-    expect(out).toBeNull();
+    const load = () => loadPlaybookPkg(reader(assignment(def)), '0xa1', () => {}, { isApproved: () => true, missingAdapter: 'refuse' });
+    expect(await load()).not.toBeNull();
+    const tool = def.tools.find(t => t.id === 'treasury.fund')!;
+    expect(tool.adapter).toBeDefined();
+    Reflect.deleteProperty(tool, 'adapter');
+    expect(await load()).toBeNull();
   });
 });
 
@@ -92,10 +99,25 @@ describe('H7 — the adapter rule applies to the OFFER (built-ins included)', ()
     expect(rep.offered.map((t) => t.id)).toEqual(['treasury.payment.execute', 'messaging.direct.send']);
     expect(rep.missing).toContain('messaging.direct.send');
   });
-  it("the runtime's bare offer, under 'report' (this push), withholds nothing and names every act without an adapter", () => {
+  it("the runtime's bare offer under 'refuse' withholds nothing: every built-in act declares its adapter", () => {
     const bare = scopedActionTools(undefined, null);
     const r = applyAdapterPolicy(bare, MISSING_ADAPTER_POLICY);
+    expect(r.missing).toEqual([]);
     expect(r.offered.length).toBe(bare.length);
     expect(r.withheld).toEqual([]);
+  });
+});
+
+describe('spec 450 condition 6 / M17 — the census /health publishes is the loader\'s own policy and pinned set', () => {
+  it('names the policy the loader runs under and every pinned digest, nothing else', async () => {
+    const { playbookCensus } = await import('../src/playbook-aliases.js');
+    const c = playbookCensus();
+    expect(c.missingAdapter).toBe(MISSING_ADAPTER_POLICY);
+    expect(c.pinned).toEqual(pins.map(([key, p]) => ({ key, digest: p.digest.toLowerCase() })).sort((a, b) => (a.key < b.key ? -1 : 1)));
+    expect(Object.keys(c).sort()).toEqual(['missingAdapter', 'pinned']);
+    // A digest outside the census is not one the loader approves (the census is the whole loadable set).
+    const def = { ...snapshot('agentic-trust/person-steward'), instructions: 'not in the census' };
+    expect(c.pinned.some((p) => p.digest === definitionDigest(def))).toBe(false);
+    expect(await loadPlaybookOutcome(reader(assignment(def)), '0xa1', () => {})).toMatchObject({ kind: 'refused', reason: 'not-approved' });
   });
 });

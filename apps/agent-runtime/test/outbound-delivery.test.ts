@@ -3,9 +3,9 @@
 // The assertions worth having are about the TWO IDENTITIES. Collapsing them is the failure that would
 // not error: the message would send, verify, and record an agent as the author of a person's mail.
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { Address, Hex } from '@agenticprimitives/types';
-import { deliverOutbound, hashDeliveryBody, wireTargets } from '../src/outbound-delivery.js';
+import { deliverOutbound, DeliveryUnconfirmed, hashDeliveryBody, wireTargets } from '../src/outbound-delivery.js';
 import { encodeAllowedTargetsTerms } from '@agenticprimitives/delegation';
 import { AP_DELEGATED_TASK_EXTENSION } from '@agenticprimitives/a2a/standard';
 
@@ -39,7 +39,7 @@ function recording() {
       async rpc(target: Address, request: Record<string, unknown>) {
         calls.push({ target, request });
         // The A2A 1.0 answer (spec 372 S4): a task, in the 1.0 shape.
-        return { jsonrpc: '2.0', id: 1, result: { task: { id: `0x${'11'.repeat(32)}`, contextId: 'c', status: { state: 'TASK_STATE_SUBMITTED' } } } };
+        return { jsonrpc: '2.0', id: 1, result: { task: { id: `0x${'11'.repeat(32)}`, contextId: 'c', status: { state: 'TASK_STATE_COMPLETED' } } } };
       },
     } as never,
   };
@@ -176,6 +176,57 @@ describe('the wire is spent, never minted', () => {
     // A `Delegation` has a bigint salt and JSON.stringify throws on it. This is asserted rather than
     // trusted because the failure appears at the transport, far from any code that looks wrong.
     expect(() => JSON.stringify(rec.calls[0]!.request)).not.toThrow();
+  });
+});
+
+describe('queued recipient delivery', () => {
+  const taskId = `0x${'a1'.repeat(32)}`;
+  const task = (state: string) => ({ id: taskId, status: { state: 'TASK_STATE_' + state } });
+  function queued(read: () => unknown) {
+    const methods: string[] = [];
+    const transport = {
+      async rpc(_target: Address, req: { id: number; method: string }) {
+        methods.push(req.method);
+        const result = req.method === 'SendMessage' ? { task: task('SUBMITTED') } : await read();
+        return { jsonrpc: '2.0', id: req.id, result };
+      },
+    };
+    return { methods, ...run({ transport }) };
+  }
+
+  it('polls the same submission through working to completion', async () => {
+    vi.useFakeTimers();
+    try {
+      const states = ['WORKING', 'COMPLETED'];
+      const { go, methods } = queued(() => task(states.shift()!));
+      const sent = go();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await sent).toEqual({ taskId, state: 'completed' });
+      expect(methods).toEqual(['SendMessage', 'GetTask', 'GetTask']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['working', 'stalled', 'wrong task', 'unknown state'])('never confirms a %s reply or submits again', async (scenario) => {
+    vi.useFakeTimers();
+    try {
+      const { go, methods } = queued(() => {
+        if (scenario === 'stalled') return new Promise(() => {});
+        if (scenario === 'wrong task') return { ...task('COMPLETED'), id: `0x${'b2'.repeat(32)}` };
+        return task(scenario === 'working' ? 'WORKING' : 'UNSPECIFIED');
+      });
+      const checked = expect(go()).rejects.toBeInstanceOf(DeliveryUnconfirmed);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await checked;
+      expect(methods.filter(m => m === 'SendMessage')).toHaveLength(1);
+      expect(methods.slice(1)).toContain('GetTask');
+      expect(methods.length).toBeLessThanOrEqual(11);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('treats a dropped response to the first submission as uncertain', async () => {
+    const rpc = vi.fn(async () => { throw new Error('connection lost'); });
+    await expect(run({ transport: { rpc } }).go()).rejects.toBeInstanceOf(DeliveryUnconfirmed);
+    expect(rpc).toHaveBeenCalledTimes(1);
   });
 });
 

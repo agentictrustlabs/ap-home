@@ -20,7 +20,7 @@
 //
 // FAIL-CLOSED: an unreadable roster, an unresolvable name, or an unconfigured registry answers
 // "not covered" — never a weaker check (ADR-0013).
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming.js';
 import type { Address } from 'viem';
 import { internalHeaders } from './internal-marker.js';
 import { chainIdOf } from './chain';

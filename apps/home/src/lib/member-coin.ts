@@ -58,9 +58,11 @@ export async function coinBalanceOf(asset: Address, account: Address): Promise<b
  * That is the right sample anyway: the property being tested is "an arbitrary address may mint this",
  * and the member is an arbitrary address.
  */
-export async function isOpenMintToken(asset: Address, caller: Address, to: Address, amount: bigint): Promise<boolean> {
+export async function isOpenMintToken(asset: Address, caller: Address, to: Address, amount: bigint, testChain?: number): Promise<boolean> {
   try {
-    await rpc().call({
+    const client = rpc();
+    if (testChain !== undefined && (CHAIN.id !== testChain || await client.getChainId() !== testChain)) return false;
+    await client.call({
       account: caller,
       to: asset,
       data: encodeFunctionData({ abi: MINT_ABI, functionName: 'mint', args: [to, amount] }),

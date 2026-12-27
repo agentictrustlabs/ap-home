@@ -7,6 +7,7 @@ coverage/
 .dev.vars
 .env*.local
 live-gates-report.json
+aims-adapter-census.json
 # Every *.local.json is a local secret — a roster with private keys, a service-account file. Never committed.
 *.local.json
 .vercel/
@@ -32,3 +33,6 @@ playwright-report/
 .env*
 tests/e2e-local/artifacts/
 tests/e2e-estate/artifacts/
+tests/e2e-new-estate/artifacts/
+
+apps/home/.open-next/

@@ -21,7 +21,8 @@ import {
   facetAssociation,
   issuingWorkspace,
   orgIssuer,
-  verifyWorkspaceCredential,
+  validationPurpose,
+  verifyFreshWorkspaceCredential,
   workspaceHash,
   type WorkspaceCredential,
   type WorkspaceDraft,
@@ -130,12 +131,31 @@ async function holderKey(person: Address) {
     db.close();
   }
 }
-export async function requestWorkspaceCredential(
+export function requestWorkspaceCredential(
   person: Address,
   draft: WorkspaceDraft,
   sign: SignHash,
 ): Promise<WorkspaceCredential> {
-  const device = await holderKey(person);
+  return requestFromWorkspace(person, draft, sign);
+}
+/** A validated registration: `validator` approves with their own account (`sign`) and `organization` is the subject.
+ *  The key this credential is bound to is the validator's device key, so the delivery proof is the validator's: it
+ *  shows who handed the credential over. The organization is named by the subject, never by that key. */
+export function requestWorkspaceValidation(
+  validator: Address,
+  organization: Address,
+  draft: WorkspaceDraft,
+  sign: SignHash,
+): Promise<WorkspaceCredential> {
+  return requestFromWorkspace(organization, draft, sign, validator);
+}
+async function requestFromWorkspace(
+  person: Address,
+  draft: WorkspaceDraft,
+  sign: SignHash,
+  validator?: Address,
+): Promise<WorkspaceCredential> {
+  const device = await holderKey(validator ?? person);
   const { kty, crv, x, y } = await crypto.subtle.exportKey(
     "jwk",
     device.publicKey,
@@ -145,11 +165,12 @@ export async function requestWorkspaceCredential(
       b.toString(16).padStart(2, "0"),
     ).join("")) as Hex;
   const approval = {
-    purpose: "myorgwallet.credential.issue",
+    purpose: validator ? validationPurpose : "myorgwallet.credential.issue",
     chainId: 34348,
     workspace: issuingWorkspace,
     issuer: orgIssuer,
     person: person.toLowerCase(),
+    ...(validator && { validator: validator.toLowerCase() }),
     holderKey: { kty, crv, x, y },
     salt,
     expires: Math.floor(Date.now() / 1000) + 600,
@@ -200,7 +221,7 @@ export async function requestWorkspaceCredential(
   const bundle = { ...issued, salt, delivery };
   if (
     canonicalize(
-      await verifyWorkspaceCredential(bundle, person, hash, rpc()),
+      await verifyFreshWorkspaceCredential(bundle, person, hash, rpc()),
     ) !== canonicalize(draft)
   )
     throw Error("The issued statement differs from your approved request.");

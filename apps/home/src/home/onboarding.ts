@@ -6,8 +6,11 @@
 // (this device), a wallet (SIWE/EOA custodian), or Google (a per-subject KMS-derived custodian
 // the server signs with — see spec 235). The operations are via-parameterized so the journey
 // branches on the chosen credential.
+import { rememberAppRequest } from '../lib/app-request';
 import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
+import { playbookBeingBorn } from './ensure-playbook';
+import { beginEstateCredentials, finishEstateCredentials } from './estate-credentials-client';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { keccak256, toBytes } from 'viem';
 import { fastPollMs } from '../lib/fast-poll';
@@ -61,6 +64,7 @@ import { readSsoCookie } from '../lib/sso-cookie';
 import { SESSION_KEY } from '../context/session';
 import type { Home } from './types';
 import { homeLabel } from './types';
+import { personalNetworkScope } from '../lib/network-consent';
 import { namesOrgsAtCreation } from '../whitelabel/provisioning';
 
 /** The person's Home session Bearer, from wherever it lives (explicit auth → this-origin localStorage →
@@ -148,6 +152,7 @@ export function continueWithGoogle(preferredName?: string, enrollStashJson?: str
   } catch {
     /* storage blocked — the secure-home step will just ask for a name */
   }
+  rememberAppRequest();
   startGoogleSignIn(AUD, window.location.origin + '/');
 }
 
@@ -161,6 +166,7 @@ export function continueWithYouVersion(preferredName?: string, enrollStashJson?:
   } catch {
     /* storage blocked — the secure-home step will just ask for a name */
   }
+  rememberAppRequest();
   startYouVersionSignIn(AUD, window.location.origin + '/');
 }
 
@@ -309,8 +315,11 @@ async function buildBatchedPersonPlaneGrants(sa: Address): Promise<{ digests: He
  * ONE signature at creation (better than a surprise prompt on first profile save — value steps ≠
  * signatures, but this IS the value step). All idempotent + best-effort: a failure never blocks the
  * home from coming up (the per-surface Enable paths remain the recovery).
+ *
+ * The two do not depend on each other, so a KMS home's run together (spec 466 L7). A passkey or wallet home's stay one
+ * after the other: each asks the person, and two device prompts must not meet. True = both are in place.
  */
-async function activatePersonPlanes(owner: Address, via: Via, auth?: Auth): Promise<void> {
+async function activatePersonPlanes(owner: Address, via: Via, auth?: Auth, made = false): Promise<boolean> {
   try {
     // DEPLOY-VS-GRANT RACE: every plane grant (vault-key, inbox-delivery, interactions) is verified
     // on-chain against the principal's SA via ERC-1271. If the deploy userOp hasn't confirmed on the RPC
@@ -319,22 +328,53 @@ async function activatePersonPlanes(owner: Address, via: Via, auth?: Auth): Prom
     // neither send nor RECEIVE DMs (a delivered invite silently 409s at the recipient's DO). Wait,
     // bounded, for the SA to actually be deployed before provisioning. KMS/server-deployed homes pass
     // this immediately; wallet/passkey homes whose deploy op is still mining wait it out.
-    for (let i = 0; i < 20; i++) {
-      if (await isAgentDeployed(owner).catch(() => false)) break;
-      await new Promise((r) => setTimeout(r, fastPollMs(2000)));
-    }
-    const bound = await activateVaultIfNeeded(owner, via, auth); // also fires inbox-delivery
+    await agentVisible(owner);
+    // An agent MADE a moment ago has no binding to look for: it is bound at once. Everybody else is looked up first.
+    const vault = made ? activateVault(owner, via, auth) : activateVaultIfNeeded(owner, via, auth); // also fires inbox-delivery
+    if (!isKmsVia(via)) await vault;
+    const [bound, ix] = await Promise.all([vault, activateInteractionsIfNeeded(owner, via, auth)]);
     // The interactions (messaging) plane is INDEPENDENT of the vault-key bind — a delegation to the
     // interactions service SA, not a vault write. A vault-key hiccup must NOT skip it, or the member is
     // left permanently unable to SEND any person→person DM (send 409s "no interactions grant") with no
     // recovery but the manual Enable-messaging path. Attempt both; each is best-effort + idempotent.
     if (!bound.ok) console.warn('[home-create] vault key not activated (activate it later from Security):', bound.error);
-    const ix = await activateInteractionsIfNeeded(owner, via, auth);
     if (!ix.ok) console.warn('[home-create] interactions plane not enabled (enable later):', ix.error);
+    return bound.ok && ix.ok;
   } catch (e) {
     console.warn('[home-create] person-plane activation deferred:', e);
+    return false;
   }
 }
+
+/** Bounded: until the chain this Home reads shows the agent that was just made. */
+async function agentVisible(owner: Address): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    if (await isAgentDeployed(owner).catch(() => false)) return;
+    await new Promise((r) => setTimeout(r, fastPollMs(2000)));
+  }
+}
+
+/** A session whose new agent's vault key and interactions grant were put in place here, and when. The session that opens
+ *  next need not read both back before it uses them. Only for the moments after: a grant's session leaf ages. */
+let planesInPlace: { token: string; at: number } | null = null;
+export const personPlanesInPlace = (token: string): boolean => planesInPlace?.token === token && Date.now() - planesInPlace.at < 5 * 60_000;
+
+/** A new KMS person's planes, and the moment both are in place the request that keeps her estate credentials (spec 466
+ *  L7). It waits for nothing else: not her playbook, not her name, not the session opening. */
+function setUpNewPerson(owner: Address, via: Via, auth: Auth): Promise<boolean> {
+  const done = activatePersonPlanes(owner, via, auth, true).then((ok) => {
+    if (!ok) return false; // the session's own checks repair the plane, then ask
+    planesInPlace = { token: auth.token, at: Date.now() };
+    void finishEstateCredentials(auth.token);
+    return true;
+  });
+  planesComing = { token: auth.token, done };
+  return done;
+}
+/** The setup of this session's new agent, when onboarding started it on this page: true once both planes are in place,
+ *  false when one could not be put there (the session's own checks then repair it). Null for everybody else. */
+let planesComing: { token: string; done: Promise<boolean> } | null = null;
+export const personPlanesComing = (token: string): Promise<boolean> | null => planesComing?.token === token ? planesComing.done : null;
 
 /**
  * spec 280 carve-out — publish a SOCIAL home's connection KIND (google/youversion) onto its PUBLIC name
@@ -368,13 +408,14 @@ export async function publishSocialConnectionKindIfNeeded(agent: Address, name: 
 /** THE AGENT IS BORN WITH ITS PLAYBOOK (spec 354 §3 / K3), on EVERY onboarding path — Google, passkey, wallet, no-name.
  *  Best-effort and last: an unassigned agent runs the bare harness, which works; failing an enrolment because a
  *  BEHAVIOUR could not be attached would be the tail wagging the dog, and behaviour grants nothing. */
-async function bornWithPlaybook(agent: string, auth?: Auth): Promise<void> {
+async function bornWithPlaybook(agent: string, auth?: Auth): Promise<boolean> {
   try {
     const token = homeBearerToken(auth);
-    if (!token) { console.warn('[home-create] default archetype deferred: no session yet (assign from Behaviour → Playbook)'); return; }
+    if (!token) { console.warn('[home-create] default archetype deferred: no session yet (assign from Behaviour → Playbook)'); return false; }
     const a = await assignDefaultArchetype(agent, 'person', token);
     if (!a.ok) console.warn('[home-create] default archetype not assigned (the bare harness stands):', a.reason);
-  } catch (e) { console.warn('[home-create] default archetype not assigned (the bare harness stands):', e); }
+    return a.ok;
+  } catch (e) { console.warn('[home-create] default archetype not assigned (the bare harness stands):', e); return false; }
 }
 
 /**
@@ -408,9 +449,10 @@ export async function secureHome(
   if (via === 'google') {
     // Server custody: demo-a2a derives C_sub + deploys + claims, gated by the custody session.
     if (!auth?.token) return { ok: false, error: 'no custody session' };
-    const out = await secureHomeWithGoogle(auth.token, homeLabel(name));
+    let created = false;
+    const out = await secureHomeWithGoogle(auth.token, homeLabel(name), undefined, () => { created = true; void beginEstateCredentials(auth.token); });
     if (!out.ok) return { ok: false, error: out.error };
-    await activatePersonPlanes(out.agent, via, auth);
+    await (created ? setUpNewPerson(out.agent, via, auth) : activatePersonPlanes(out.agent, via, auth));
     // THE AGENT IS BORN WITH ITS PLAYBOOK (spec 354 §3). A person's own agent is the surface the Ask runs
     // on; without an assignment every capability it offers comes from hardcoded tool declarations and the
     // contracts a domain author wrote never reach it. Best-effort and last: an unassigned agent runs the
@@ -473,10 +515,18 @@ export async function secureHome(
  * FREE. The member is name-free after onboarding and claims a public handle LATER, by choice, via
  * the portal's ClaimPublicNameCard (`claimName`). Returns a home with an empty `name`.
  */
-export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via } = {}): Promise<Result<{ home: Home }>> {
+export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
+  /** The caller stays on this page and opens the session next: a new agent's vault key and grant may land after that. The
+   *  session waits for them (`personPlanesComing`) before anything reads or writes her vault. */ planesLater?: boolean } = {}): Promise<Result<{ home: Home }>> {
   if (!auth?.token) return { ok: false, error: 'no custody session' };
-  const out = await secureHomeGoogleNoName(auth.token);
+  // THE AGENT EXISTS: the estate's part of its credentials begins here, beside everything below (spec 466 L7). Only for
+  // an agent made just now; a returning person's one request is the session's, as before.
+  let created = false;
+  const out = await secureHomeGoogleNoName(auth.token, undefined, () => { created = true; void beginEstateCredentials(auth.token); });
   if (!out.ok) return { ok: false, error: out.error };
+  const via = opts.claimPendingNameVia ?? 'google';
+  // Beside the name claim below: the planes are signed statements, not the account's transactions.
+  const planes = created ? setUpNewPerson(out.agent, via, auth) : null;
   // OPT-IN (email/phone cards only — the Google flows consume `pendingHomeName` themselves): a member
   // who CHOSE a name before securing with email/phone (the journey's contact screen stashes it exactly
   // like the Google redirect does) gets it claimed here — KMS-signed, zero prompts. Without this the
@@ -499,8 +549,13 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
       console.warn('[secure-home] chosen name not claimed (claim it from the Naming page):', e);
     }
   }
-  await activatePersonPlanes(out.agent, opts.claimPendingNameVia ?? 'google', auth);
-  await bornWithPlaybook(out.agent, auth);
+  const later = planes && opts.planesLater && opts.playbookLater;
+  // The session that opens next reads whether the agent is deployed: it is opened once the chain shows it.
+  await (later ? agentVisible(out.agent) : planes ?? activatePersonPlanes(out.agent, via, auth));
+  // The playbook is a record in her vault: written once her vault can keep it, whoever waits for it.
+  const born = later ? planes.then(() => bornWithPlaybook(out.agent, auth)) : bornWithPlaybook(out.agent, auth);
+  if (created && opts.playbookLater) playbookBeingBorn(out.agent, born);
+  else await born;
   return { ok: true, home: { address: out.agent, name: claimed } };
 }
 
@@ -521,6 +576,7 @@ export async function secureHomeWalletNoName(onStep?: (s: string) => void): Prom
   if (!out.ok) return { ok: false, error: out.error };
   const auth: Auth = { token: out.token };
   if (out.fresh) {
+    void beginEstateCredentials(out.token); // asks the person nothing; the session asks again once her planes are stored
     if (!batched) {
       await activatePersonPlanes(out.agent, 'wallet', auth);
     } else if (!vaultFolded) {
@@ -1577,11 +1633,11 @@ export async function bindVaultKey(
   params: VaultKeyCeremonyParams,
   via: Via = 'passkey',
   auth?: Auth,
+  /** This same authorization, when its signature was begun earlier (`activateVault`). */
+  begun?: ReturnType<typeof signVaultKeyAuthorization>,
 ): Promise<Result<{ kmsKeyRef: string }>> {
   try {
-    const { delegation, digest, expiresAt } = buildVaultKeyAuthorization(owner, params);
-    const signHash = await signHashFor(via, owner, auth);
-    delegation.signature = await signHash(digest); // person SA signs the authorization (ERC-1271)
+    const { delegation, expiresAt } = await (begun ?? signVaultKeyAuthorization(owner, params, via, auth));
     const res = await fetch('/mcp-bind/custody/vault-key/bind', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1606,6 +1662,13 @@ export async function bindVaultKey(
   }
 }
 
+/** The vault-key authorization for `params`, signed by the person's own account (ERC-1271). It is sent to nobody here. */
+async function signVaultKeyAuthorization(owner: Address, params: VaultKeyCeremonyParams, via: Via, auth?: Auth) {
+  const { delegation, digest, expiresAt } = buildVaultKeyAuthorization(owner, params);
+  delegation.signature = await (await signHashFor(via, owner, auth))(digest);
+  return { delegation, expiresAt };
+}
+
 /** A vault delegate is a real 20-byte address — never zero, never a precompile-range placeholder (`0x…01`). */
 function isRealVaultDelegate(a: unknown): a is string {
   return typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{39}[0-9a-f]$/i.test(a);
@@ -1625,8 +1688,15 @@ export async function activateVault(
   auth?: Auth,
 ): Promise<Result<{ kmsKeyRef: string }>> {
   try {
-    const info = (await fetch('/mcp-bind/custody/vault-key/server-info').then((r) => r.json())) as {
-      serverId?: string; serverKey?: string;
+    const infoRead = fetch(`/mcp-bind/custody/vault-key/server-info?owner=${owner.toLowerCase()}`).then((r) => r.json());
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const prove = async () => (await signHashFor(via, owner, auth))(
+      keccak256(toBytes(['demo-mcp:vault-key-provision:v1', owner.toLowerCase(), String(issuedAt)].join('\n'))));
+    // A server-signed proof asks nobody, so it is made while the vault's facts are read. A device is asked only after them.
+    const early = isKmsVia(via) ? prove() : null;
+    early?.catch(() => undefined);
+    const info = (await infoRead) as {
+      serverId?: string; serverKey?: string; kmsKeyRef?: string | null;
       defaultResources?: string[];
       classificationCeiling?: string;
       ops?: ('read' | 'write')[];
@@ -1638,9 +1708,21 @@ export async function activateVault(
     // body-supplied `owner`. Sign the same challenge the server re-derives (provisionChallengeHash). For KMS
     // homes this is server-side (no extra prompt); passkey/wallet homes take one extra onboarding signature
     // (UX follow-up: batch with the vault-key authorization below once the flow allows).
-    const issuedAt = Math.floor(Date.now() / 1000);
-    const provChallenge = keccak256(toBytes(['demo-mcp:vault-key-provision:v1', owner.toLowerCase(), String(issuedAt)].join('\n')));
-    const provProof = await (await signHashFor(via, owner, auth))(provChallenge);
+    const params = (kmsKeyRef: string): VaultKeyCeremonyParams => ({
+      vaultId: info.serverId ?? MCP_SERVER_ID,
+      kmsKeyRef,
+      serverKey: info.serverKey as Address,
+      allowedResources: info.defaultResources ?? ['person-pii', 'org-sensitive', 'profile', 'vault:*'],
+      classificationCeiling: info.classificationCeiling ?? 'regulated.high',
+      ops: info.ops ?? ['read', 'write'],
+    });
+    // The vault says which key it will provision before it does. A server-signed home signs for that key beside the
+    // provisioning (spec 466); the authorization is SENT only once that very key is provisioned, so no binding can name
+    // a key that was not made. Another key than the one said is signed for afterwards, as a device always does.
+    const expected = isKmsVia(via) && info.kmsKeyRef ? info.kmsKeyRef : null;
+    const begun = expected ? signVaultKeyAuthorization(owner, params(expected), via, auth) : undefined;
+    begun?.catch(() => undefined);
+    const provProof = await (early ?? prove());
     const prov = (await fetch('/mcp-bind/custody/vault-key/provision', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1651,16 +1733,10 @@ export async function activateVault(
     }
     const bound = await bindVaultKey(
       owner,
-      {
-        vaultId: info.serverId ?? MCP_SERVER_ID,
-        kmsKeyRef: prov.kmsKeyRef,
-        serverKey: info.serverKey as Address,
-        allowedResources: info.defaultResources ?? ['person-pii', 'org-sensitive', 'profile', 'vault:*'],
-        classificationCeiling: info.classificationCeiling ?? 'regulated.high',
-        ops: info.ops ?? ['read', 'write'],
-      },
+      params(prov.kmsKeyRef),
       via,
       auth,
+      prov.kmsKeyRef === expected ? begun : undefined,
     );
     // spec 317 W2 — once the vault is bound, provision the standing inbox-delivery grant too. Best-effort,
     // idempotent, and INERT until DELIVERY_SERVICE_SA is provisioned (so no extra device prompt today).
@@ -1779,6 +1855,7 @@ export async function activateInteractionsIfNeeded(
    *  ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS when enabling/re-enabling an ORG, service or workspace, whose
    *  steward signs once and will not return to re-sign (org-leaf-decay, 2026-10-03). */
   leafTtlSeconds?: number,
+  networkChoice?: 'allow' | 'remove',
 ): Promise<Result<{ skipped?: boolean }>> {
   if (!INTERACTIONS_SERVICE_SA) return { ok: true, skipped: true }; // not provisioned ⇒ inert (deploy-safe)
   // TTL TIER (org-leaf-decay, 2026-10-03). An explicit value wins. Otherwise: a PERSON's own leaf is SHORT
@@ -1797,7 +1874,7 @@ export async function activateInteractionsIfNeeded(
   const leafTtl = leafTtlSeconds ?? (connectedPerson && connectedPerson === principal.toLowerCase()
     ? PERSON_INTERACTIONS_SESSION_LEAF_TTL_SECONDS
     : ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS);
-  if (!force) {
+  if (!force && !networkChoice) {
     try {
       const st = (await fetch(`/a2a/interactions/${principal.toLowerCase()}/status`).then((r) => r.json())) as { granted?: boolean; current?: boolean; leafLive?: boolean | null; recordScopes?: string[] };
       // Stale grants re-issue (scope widened — spec 322 W3); so does an EXPIRED SESSION LEAF (spec 412 W5): the leaf is
@@ -1810,8 +1887,16 @@ export async function activateInteractionsIfNeeded(
     } catch { /* status hiccup — fall through to (re)issue; the DO upsert is idempotent */ }
   }
   try {
+    // Only the account holder's explicit approval can add this optional record.
+    // A renewal retains it only while the earlier opt-in and mandate are current.
+    const network = networkChoice || (connectedPerson === principal.toLowerCase() && process.env.NEXT_PUBLIC_CONNECT_DOMAIN === 'faithnet.me')
+      ? await personalNetworkScope(principal, auth?.token, networkChoice) : undefined;
     const signHash = await signHashFor(via, principal, auth);
-    const delegation = await issueInteractionsDelegation(principal, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, signHash);
+    // The grant and the session leaf are two separate statements: server-signed ones are made together; a device is
+    // asked for one, then the other.
+    const granting = issueInteractionsDelegation(principal, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, signHash, undefined, network);
+    granting.catch(() => undefined);
+    if (!isKmsVia(via)) await granting;
     // NEW-C1 — also sign a DEL-001 session leaf binding the DO's interactions-session KMS key to the
     // principal, so the DO CLIENT-MINTS bound vault tokens (no server-mint). Best-effort: if the a2a hasn't
     // configured the interactions-session key (404), the DO stays on the server-mint bridge — the grant still
@@ -1836,6 +1921,7 @@ export async function activateInteractionsIfNeeded(
         }
       }
     } catch { /* session-key fetch/sign hiccup — DO falls back to the server-mint bridge; grant still lands */ }
+    const delegation = await granting;
     await ensureCsrfToken();
     const res = await fetch(`/a2a/interactions/${principal.toLowerCase()}/grant`, {
       method: 'POST',

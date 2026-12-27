@@ -11,7 +11,7 @@ vi.mock('../_lib/email-sender', () => ({
 
 import { onRequestPost as start } from './email-start';
 import { onRequestPost as verify } from './email-verify';
-import { limitFor } from '../_lib/signin-limits';
+import { checkThenCount, emailSendLimits, limitFor } from '../_lib/signin-limits';
 
 /** A KV with the atomic counter the real store (Upstash) has. */
 function kv() {
@@ -21,6 +21,8 @@ function kv() {
     put: async (k: string, v: string) => void m.set(k, v),
     delete: async (k: string) => void m.delete(k),
     incr: async (k: string) => { const n = Number(m.get(k) ?? 0) + 1; m.set(k, String(n)); return n; },
+    list: async () => ({ keys: [...m.keys()].map(name => ({ name })), list_complete: true }),
+    ttl: async (_key: string): Promise<number | null> => null,
     m,
   };
 }
@@ -41,6 +43,54 @@ describe('sign-in rate limits', () => {
     return start({ request: req('/connect/email/start', { email }, ip), env } as never);
   };
   const guess = (email: string, otp: string, ip?: string) => verify({ request: req('/connect/email/verify', { email, otp }, ip), env } as never);
+
+  it('an email-only allowance admits the eleventh daily send and preserves all other guards', async () => {
+    env.SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_HOUR = '10';
+    env.SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_DAY = '15';
+    const email = 'tester@example.org';
+    for (let i = 0; i < 10; i++) expect((await newCode(email)).status).toBe(200);
+    env.AUTH_CODES.ttl = async key => key.includes('Hour') ? 70 : 39841;
+    const hourly = await newCode(email);
+    expect(hourly.status).toBe(429);
+    expect(hourly.headers.get('retry-after')).toBe('70');
+    expect((await hourly.json()).error).toContain('2 minutes');
+    for (const k of env.AUTH_CODES.m.keys()) if (k.includes('Hour:')) env.AUTH_CODES.m.delete(k);
+    for (let i = 0; i < 5; i++) expect((await newCode(email)).status).toBe(200);
+    const daily = await newCode(email);
+    expect(daily.status).toBe(429);
+    expect(daily.headers.get('retry-after')).toBe('39841');
+    expect(daily.headers.get('cache-control')).toBe('no-store');
+    expect((await daily.json()).error).toContain('11 hours 5 minutes');
+    expect(sent).toHaveLength(15);
+    expect(limitFor('sendPerAddressDay', env).max).toBe(10);
+    expect(limitFor('failPerAddressDay', env).max).toBe(20);
+    expect(limitFor('sendTotalDay', emailSendLimits(env)).max).toBe(2000);
+  });
+
+  it('uses the latest active reset, with no made-up time when expiry is unavailable', async () => {
+    env.SIGNIN_LIMIT_SEND_PER_ADDRESS_HOUR = '1';
+    env.SIGNIN_LIMIT_SEND_PER_ADDRESS_DAY = '1';
+    env.SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_DAY = '0';
+    const email = 'wait@example.org';
+    await newCode(email);
+    env.AUTH_CODES.ttl = async key => key.includes('Hour') ? 7 : 7200;
+    const denied = await newCode(email);
+    expect(denied.headers.get('retry-after')).toBe('7200');
+    expect((await denied.json()).error).toContain('24-hour limit');
+    env.AUTH_CODES.ttl = async () => { throw Error('no expiry'); };
+    const unknown = await newCode(email);
+    expect(unknown.status).toBe(429);
+    expect(unknown.headers.has('retry-after')).toBe(false);
+    expect((await unknown.json()).error).toContain('Try again later');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('admits only one concurrent request for the last slot', async () => {
+    const store = kv();
+    const reserve = () => checkThenCount(store, { SIGNIN_LIMIT_SEND_PER_ADDRESS_DAY: '1' }, [['sendPerAddressDay', 'hash']]);
+    const results = await Promise.all([reserve(), reserve()]);
+    expect(results.filter(x => x === null)).toHaveLength(1);
+  });
 
   it('stops sending codes to one address after 5 in an hour', async () => {
     const codes: number[] = [];

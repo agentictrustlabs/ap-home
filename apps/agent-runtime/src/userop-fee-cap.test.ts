@@ -79,7 +79,7 @@ describe('the submit path is behind the ceiling (PR #30 review: one check, every
   // Pinned in the source: the check lives in accountClient's ONE send (queued and direct), every submit goes
   // through accountClient, and team genesis (/harness/run) submits through it too.
   const SRC = readFileSync(new URL('./index.ts', import.meta.url), 'latin1');
-  const ACCOUNT_CLIENT = SRC.slice(SRC.indexOf('function accountClient(env: Env)'), SRC.indexOf('function teamGenesisDeps('));
+  const ACCOUNT_CLIENT = SRC.slice(SRC.indexOf('function accountClient(env: Env'), SRC.indexOf('function teamGenesisDeps('));
   it('accountClient wraps both submit methods in feeCappedSend (ap-home: no relay queue)', () => {
     expect(ACCOUNT_CLIENT).toContain('client.submitDeployUserOp = feeCappedSend(deploy, env as never, readBaseFee)');
     expect(ACCOUNT_CLIENT).toContain('client.submitCallUserOp = feeCappedSend(call, env as never, readBaseFee)');

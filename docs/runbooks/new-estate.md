@@ -129,6 +129,10 @@ akcs dev mint-token … --subject <prefix>-runtime --ttl-secs 31536000
   `plannerTrace.playbookUnreadable` inside an ask reply, after which the harness asked "You have no treasury to be
   paying from" — a credential error wearing a domain question's clothes. **If a KMS change breaks something, read
   `playbookUnreadable` first.** Full account: `ap-federation/docs/runbooks/kms-tenant-for-an-estate.md` §2.
+- **Superseded for the runtime by spec 441 W6 (2026-12-21):** the agent runtime now names every act (EIP-712 hashes,
+  EIP-191 messages, userOps, EIP-155 transactions) and its caller is bound WITHOUT `RAW_32_BYTE_DIGEST` and
+  `EIP7702_AUTHORIZATION` (`estate-new.mts` RUNTIME_SIGNING_PURPOSES, the town profile's `kms.runtimeSigningPurposes`).
+  Granting either again to a caller that reaches the relay or interactions-session key re-opens AIMS `raw-digest-signing`.
 
 Then `scripts/adopt-akcs.sh <estate> <vault-token> <runtime-token>` (sets `A2A_KMS_BACKEND=agentic-kms`,
 `AKCS_TENANT_ID`, `AKCS_ACCEPTED_PROTECTION_LEVELS=CVM_WRAPPED,CVM_DERIVED`, the two `AKCS_TOKEN` secrets) and
@@ -184,6 +188,11 @@ public gate address; the town's finish step approves it. One gate per Home,
 revocable alone. The **domain rule** refuses any label whose `.com`/`.org` exists (`maya`, `mayafernandes`,
 `tomasvargas`…) unless a verified email at that domain is on the Home — hyphenated full names were free.
 
+**The domain rule is a setting** (`NAMING_DOMAIN_RULE`, no code change; the owner's choice, 2026-12-21):
+`exact` (default) — a name need not exist in DNS, but a name that IS a registered internet domain (`maya.me`) is
+refused unless `_ens.<name> TXT "a=<owner>"` names its owner; `label` — the earlier `.com`/`.org` + verified-email
+rule; `off` — no DNS check.
+
 ### The estate's own name
 
 ```
@@ -202,6 +211,105 @@ A name that exists is verified and never moved. `--check` only reads, and prints
 delegate, `naming.svc` and whether the clerk key custodies it: read every address from that one output, because a
 checkout with an older contracts pin names an older registry. For an estate that is already built, run the
 `estate-name` workflow with its id.
+
+## 7a. The estate's treasury and federation payments
+
+The estate agent (`add-estate-agent.mts`) is the estate; what it pays with is a treasury of its own, signed with the
+estate's own keys — never the deployer's:
+
+```
+ESTATE_ENV_FILE=<operator checkout>/.estate-<estate>.local \
+  [RPC_URL=<estate RPC, with its gateway token>] [RELAY_PRIVATE_KEY_FILE=<funded relay key>] [DEPLOYMENT_FILE=<town deployments json>] \
+  npx tsx scripts/estate-treasury.mts --estate <estate> --services-json <services.json> --gate 0x<the Home's payment gate> \
+  [--daily-cap 1000] [--limit 100000] [--check | --run]
+```
+
+- **The treasury.** An `org-treasury` whose parent is the estate agent, made as a Home makes an organization's
+  treasury: the same factory, custodied by the same credential as its parent (salt 3 over the estate's interactions
+  key, beside the service agents' 0 and 1 and the estate agent's 2), typed `treasury` on its profile, and recorded
+  as the estate agent's by the public `ap:charteredUnder` edge (proposed by the treasury, confirmed by the estate
+  agent, activated). The estate agent must exist first: without it the script exits 3.
+- **Estate payments** (spec 460 §0b′), only with `--gate`: as the treasury, `EstateCredits.configure(estate, gate,
+  dailyCap, 0)` and `APrim.approve(EstateCredits, limit)`. **The estate id is the treasury's own address padded to 32
+  bytes** — the only id `configure` accepts from it, so no one can squat another estate's id. `--gate` is the address
+  of the Home's `ESTATE_PAYMENT_GATE_PRIVATE_KEY` (`curl <home>/connect/estate-services` → `gate`). Amounts are whole
+  APrim; the flags state the configuration wanted, so a re-run with a different `--daily-cap` changes it, and the
+  allowance is set only when it is not exactly `--limit` (payments spend it down; running again restores it).
+- **The addresses** come from the Home's own `ESTATE_SERVICES_JSON` document (`apps/home/src/lib/estate-services.ts`):
+  `--services-json <file>`, or the env `ESTATE_SERVICES_JSON` holding the JSON itself. Its chain id must be the
+  estate's (`CHAIN_ID`, default 34348).
+
+`--check` (the default) only reads and prints the estate agent, whether its treasury exists (and its address), its
+type and edge, its APrim balance, whether EstateCredits is configured for it, and the allowance; then what `--run`
+would do. `--run` does only what is missing and prints public addresses and transaction hashes, never a key. Exit 0
+done or nothing to do · 1 a write failed or the chain disagrees (another account configured the id; a revoked edge)
+· 2 usage · 3 the estate agent is missing.
+
+Then the Home: in its `ESTATE_SERVICES_JSON`, `credits.treasury` is the treasury the script printed and
+`credits.estateId` is **left out** — it defaults to the treasury's padded address, the id the gate signs payments
+for and the operator panel configures. The script says so when the config disagrees. Fund the treasury with the
+estate's APrim allocation; until it holds some, every covered payment fails. To stop at once, run it again with
+`--limit 0` (revokes the allowance) and/or `--daily-cap 0` (pays nothing until raised).
+
+## 7b. Federation services, automatically
+
+On a town that has joined the federation's coin (APrim, spec 460), the one-click build does §7a itself. Its
+`federation` step runs right after `estate-name` (the treasury hangs under the estate agent that step makes): in the
+hosted build, and in the owner's `estate` part for an estate on its owner's accounts. It needs no hand-run script, no
+hand-set setting and no new secret: it signs with the estate's own keys from the custody file.
+
+**Where the build learns the coin.** The town's descriptor (`/.well-known/ap-town.json`, covered by the town's
+signature like everything else the build reads from it) carries a `federation` block once the town has joined:
+
+```json
+"federation": {
+  "coin": { "commonsChainId": 3431798, "coin": "0x…", "credits": "0x…", "services": "0x…", "desk": "0x…", "bridge": "0x…",
+            "commonsSubregistries": { "me": "0x…", "org": "0x…", "church": "0x…", "team": "0x…", "circle": "0x…" } },
+  "approvals": "<url where the federation lists approved estates>"
+}
+```
+
+(`coin.namingUrl` is optional.) No block means the town has not joined: the step reports
+`[skipped] federation — the town has not joined the federation coin`, changes nothing, and is not recorded as done.
+A re-run after the town joins does the work. A block that is there but malformed stops the build. A town profile in
+`scripts/estate-oneclick/towns/` may carry the same block.
+
+**What the step does** (`scripts/estate-oneclick/run.mts`, with the logic in `federation.mts` and
+`scripts/lib/estate-treasury-chain.mts`):
+
+1. Mints the estate's **payment gate** key into the custody file (`ESTATE_PAYMENT_GATE_PRIVATE_KEY`, beside
+   `NAMING_GATE_PRIVATE_KEY`) and checkpoints it before anything uses it, so a resumed build has the same key.
+2. Makes the estate agent's **treasury** and configures **payments** with that gate. This is
+   `estateTreasury`, the same code `scripts/estate-treasury.mts` runs: it deploys the treasury, types it, sets up
+   `charteredUnder`, and calls `EstateCredits.configure(treasury padded, gate, dailyCap, 0)` and, if a limit is
+   declared, `APrim.approve(EstateCredits, limit)`. It then reads the chain again and fails if anything is left.
+3. Writes the Home's **`ESTATE_SERVICES_JSON`** (plain): the descriptor's coin block with this chain's `chainId`,
+   `credits.treasury`, `credits.estateName` (the estate's name), `credits.dailyCap` and the declared rules. The
+   document is parsed back with the Home's own parser before it is written. The step also writes
+   **`ESTATE_PAYMENT_GATE_PRIVATE_KEY`** (sensitive, set the same way as `NAMING_GATE_PRIVATE_KEY`), then rebuilds the
+   Home. It does both only when they changed.
+4. **Checks** that `GET <home>/connect/estate-services` now publishes `gate`, `namingGate`, `treasury` and
+   `estateName` with the right values. That public answer is the estate's application to the federation: the
+   federation's operator runs `ap-studio federation approve <estate>`, which reads it, trusts the naming gate on
+   AP Commons' priced registrars and allocates APrim to the treasury. Both are the federation's acts, not the
+   estate's. The handover's notes give the owner the addresses and the `approvals` URL.
+
+**Defaults: the estate pays nothing** (spec 460 §0d). Unless the declaration says otherwise:
+
+- the first configuration gets a daily cap of **1000 APrim**;
+- the allowance stays **0**, so the treasury can spend nothing even after the federation funds it;
+- there are **no rules**, so no one is covered.
+
+The estate chooses in its declaration (`estates/<id>.estate.json`), in whole APrim:
+
+```json
+"estateServices": { "dailyCap": "1000", "limit": "5000",
+                    "rules": [{ "id": "email-verified", "badge": "email-verified", "limit": "100", "kinds": ["naming", "ai-tokens", "kms"] }] }
+```
+
+Any amount the declaration does not state is **left as it is on chain**. A re-run never undoes a cap or allowance the
+estate raised itself, with `scripts/estate-treasury.mts --limit …` or its Treasuries page. To change one, declare it
+and re-run the build, or use §7a.
 
 ## 8. Demo people, and proving the estate works
 
@@ -247,12 +355,13 @@ Each step is an agent acting under a signature a person gives at her Home. The p
    --deployment <chain> --label <org> --note demo/org.<estate>.json`. Then turn on its storage and delivery planes:
    `HOME_URL=<home> A2A_URL=<runtime> npx tsx scripts/enable-interactions-at.mts <steward> <org-address>`.
 2. **Its issuing key and facet.** The key service creates one P-256 key in the estate's tenant with purpose
-   `issuer-key:<org>`, and the runtime caller carries `ES256_ISSUE_SHA256` by its `estate-runtime` profile. The
+   `issuer-key:<org>`, and a dedicated issuance caller carries `ES256_ISSUE_SHA256` only for the approved key.
+   The estate Connect service uses its [own issuance caller](estate-issue-caller.md). The
    steward signs the organization's issuer facet over that key's public JWK, and the facet is attested on the
    estate's chain — ap-federation's `scripts/publish-issuer-facet.mts`. The organization keeps the facet as a vault
    record: `HOME_URL=<home> A2A_URL=<runtime> npx tsx scripts/put-issuer-facet.mts <steward> <org> <facet.json>`
    (`{ type: 'ap.issuer-facet.v1', keyId, akcsKeyId, credentialType, claimSchema, vcSize, issuer, attestation }`).
-   The runtime needs the secret `ISSUANCE_EVIDENCE_ES256_KEY`, whose public JWK is in the key service's evidence JWKS.
+   Bind `CREDENTIAL_EVIDENCE` to the [external credential evidence authority](credential-evidence.md) and verify the tenant, caller and approved order grant.
 3. **Its playbook.** `ARCHETYPE=org-issuer HOME_URL=<home> npx tsx scripts/assign-org-archetype.mts <steward> <org>` —
    the organization steward's set plus issuing.
 4. **A member.** The steward invites (`scripts/run-act-via-home.mts --by <steward> --addressee <org> --tool
@@ -272,6 +381,32 @@ Each step is an agent acting under a signature a person gives at her Home. The p
 
 A person's own treasury that she pays dues from is linked to her in her own records, unnamed:
 `HOME_URL=<home> npx tsx scripts/link-own-agent.mts <handle> <treasury-address>`.
+
+## 8b. The live gates' fixture (a one-click estate)
+
+The live gates (`scripts/live-gates.json`) read WHO plays each role from a fixture (`scripts/fixture.mts`). A test
+estate's fixture is made by one command, never by hand — it charters what is missing through each demo person's own Ask
+(signed at the Home), declares each agent's type on the town's chain, funds the steward's treasury with the town's demo
+USDC, probes that a payment with no payer parks, and writes the file:
+
+```
+git show origin/estate/<estate>:estates/<estate>.estate.json > estates/<estate>.estate.json   # never commit it
+E2E_CLAIMED_FILE=/tmp/<estate>.claimed ESTATE_HOME=https://<estate>-home.vercel.app \
+  npx playwright test -c tests/e2e-new-estate/playwright.config.ts                           # the name maya claims
+TOWN_DESCRIPTOR_URL=https://<town>-town-agent.<sub>.workers.dev/.well-known/ap-town.json TOWN_DESCRIPTOR_SIGNER=0x… \
+  npx tsx scripts/provision-gate-fixture.mts --estate <estate> --claimed /tmp/<estate>.claimed --out /tmp/<estate>.fixture.json
+```
+
+It prints the gates' environment (`FIXTURE_JSON`, `HOME_URL`, `A2A_URL`, `HOME_MCP_URL`, `MCP_URL`, and `A2A_ENDPOINT` /
+`TARGET` from the claimed name; the same under `$env` in the file). Then, with those exported and
+`LIVE_GATES_PACE_MS=5000`: `npx tsx scripts/live-gates-runner.mts --only <gate,…>`. Delete the declaration before
+running unit tests.
+
+What it makes: `treasuries.own` (the steward's birthright treasury — ONE: a second, nameless treasury cannot carry the
+primary-payer mark, so every payment would ask which account), `treasuries.payee` (the payee owner's), `org` = `workspace`
+(an organization the steward charters, deployed nameless), all by address. Everything else is `null`, and a fixture
+whose `home` is not Faithnet's never inherits a Faithnet agent (`scripts/fixture.mts` `foreignBase`): a gate that needs
+a role the estate does not hold skips by name. Re-running it is safe; what exists is kept.
 
 ## 9. What to check before calling it done
 

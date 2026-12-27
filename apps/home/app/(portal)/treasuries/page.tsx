@@ -8,6 +8,7 @@ import { SectionShell } from '../../../src/components/portal/SectionShell';
 import { TreasuriesRollup } from '../../../src/components/portal/ManagedAgents';
 import { ResolutionRequests } from '../../../src/components/portal/ResolutionRequests';
 import { ReadyToSend } from '../../../src/components/portal/ReadyToSend';
+import { EstateServicesCard } from '../../../src/components/portal/EstateServicesCard';
 
 export default function TreasuriesPage() {
   const { session, agentAddress } = useSession();
@@ -24,6 +25,9 @@ export default function TreasuriesPage() {
           started. Above the inventory for the same reason — it is a thing waiting on you. */}
       <ReadyToSend />
       <TreasuriesRollup token={session?.token ?? null} person={agentAddress ?? null} via={session?.via ?? ''} />
+      {/* Spec 460 §0b′ — the federation's metered services, prepaid in APrim (by the estate, or by you). Nothing
+          renders on a Home without estate-services config. */}
+      <EstateServicesCard person={(agentAddress ?? null) as `0x${string}` | null} via={session?.via ?? ''} token={session?.token ?? null} />
     </SectionShell>
   );
 }

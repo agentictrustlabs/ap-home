@@ -14,7 +14,15 @@ import { randomBytes } from 'node:crypto';
 import { preflight, jsonCors, type FnContext } from '../_lib/server-broker';
 import { personFromBearer } from '../_lib/person-bearer';
 
-export const onRequestOptions = async ({ request }: FnContext): Promise<Response> => preflight(request);
+import { getClient } from '../../src/lib/oidc-clients';
+import { publicNameProposal, type PublicNameProposal } from '../../src/lib/public-name-proposal';
+
+export const onRequestOptions = async ({ request }: FnContext): Promise<Response> => {
+  const response = preflight(request);
+  if (response.headers.has('access-control-allow-origin'))
+    response.headers.set('access-control-allow-headers', 'content-type, authorization');
+  return response;
+};
 
 const TTL_SECONDS = 15 * 60;
 const TOKEN_RE = /^[a-f0-9]{40}$/;
@@ -56,11 +64,25 @@ export function proposalFields(body: unknown): ProfileProposal['fields'] | { err
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   const me = await personFromBearer(request, env, { apps: 'any' });
   if (!me) return jsonCors({ error: 'sign in to change your profile' }, request, 401);
-  const fields = proposalFields(await request.json().catch(() => null));
-  if ('error' in fields) return jsonCors({ error: fields.error }, request, 400);
+  const body = await request.json().catch(() => null);
+  let data: PublicNameProposal | Pick<ProfileProposal, 'fields'>;
+  if (body?.kind === 'public-name') {
+    const origin = request.headers.get('origin');
+    const client = getClient('saltexchange');
+    if (me.via !== 'app' || me.client !== 'saltexchange' || !client ||
+        (origin !== null && !client.redirect_uris.some((url) => new URL(url).origin === origin)))
+      return jsonCors({ error: 'Start this public change in Salt Exchange.' }, request, 403);
+    const parsed = publicNameProposal(body);
+    if ('error' in parsed) return jsonCors(parsed, request, 400);
+    data = parsed;
+  } else {
+    const fields = proposalFields(body);
+    if ('error' in fields) return jsonCors({ error: fields.error }, request, 400);
+    data = { fields };
+  }
   const token = randomBytes(20).toString('hex');
   const expiresAt = Date.now() + TTL_SECONDS * 1000;
-  const proposal: ProfileProposal = { person: me.person, client: me.client ?? null, fields, expiresAt };
+  const proposal = { person: me.person, client: me.client ?? null, ...data, expiresAt };
   await env.AUTH_CODES.put(KEY(token), JSON.stringify(proposal), { expirationTtl: TTL_SECONDS });
   return jsonCors({ ok: true, token, expiresAt }, request);
 };
@@ -73,8 +95,16 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const token = new URL(request.url).searchParams.get('token') ?? '';
   if (!TOKEN_RE.test(token)) return jsonCors({ error: 'invalid token' }, request, 400);
   const raw = await env.AUTH_CODES.get(KEY(token));
-  const p = raw ? (JSON.parse(raw) as ProfileProposal) : null;
+  const p = raw ? (JSON.parse(raw) as ProfileProposal | (Omit<ProfileProposal, 'fields'> & PublicNameProposal)) : null;
   if (!p || p.expiresAt < Date.now()) return jsonCors({ error: 'this change has expired — make it again in the app' }, request, 404);
   if (p.person !== me.person) return jsonCors({ error: 'this change is for someone else' }, request, 403);
+  if ('kind' in p) {
+    if (p.kind !== 'public-name' || p.client !== 'saltexchange' || !getClient('saltexchange'))
+      return jsonCors({ error: 'Unknown public change.' }, request, 403);
+    const response = jsonCors({ ok: true, client: p.client, owner: p.person, kind: p.kind, name: p.name,
+      changes: p.changes, expiresAt: p.expiresAt }, request);
+    response.headers.set('cache-control', 'private, no-store');
+    return response;
+  }
   return jsonCors({ ok: true, client: p.client, fields: p.fields, expiresAt: p.expiresAt }, request);
 };

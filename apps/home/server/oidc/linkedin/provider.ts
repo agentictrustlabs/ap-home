@@ -35,6 +35,10 @@ export function beginLinkedIn(client: Client, redirectUri = homeCallback) {
   const state = "mowhome-" + Buffer.from(login.state).toString("base64url");
   const url = new URL(login.authUrl);
   url.searchParams.set("state", state);
+  // LinkedIn authenticates web apps by client secret only. A PKCE challenge makes its token endpoint
+  // reject the exchange as invalid_client, so Home binds the attempt with the cookie-bound, single-use state.
+  url.searchParams.delete("code_challenge");
+  url.searchParams.delete("code_challenge_method");
   return {
     url: url.href,
     state,
@@ -45,6 +49,11 @@ export function beginLinkedIn(client: Client, redirectUri = homeCallback) {
 }
 
 const fetchProvider: typeof fetch = async (input, init) => {
+  if (input === provider.tokenEndpoint && typeof init?.body === "string") {
+    const form = new URLSearchParams(init.body);
+    form.delete("code_verifier");
+    init = { ...init, body: form.toString() };
+  }
   const response = await fetch(input, {
     ...init,
     redirect: "error",
@@ -58,7 +67,8 @@ const fetchProvider: typeof fetch = async (input, init) => {
     const now = Math.floor(Date.now() / 1000);
     if (
       typeof iat !== "number" ||
-      iat > now ||
+      // Allow a minute of clock difference between LinkedIn and Home.
+      iat > now + 60 ||
       now - iat > 600 ||
       (nbf !== undefined && (typeof nbf !== "number" || nbf > now))
     )
@@ -91,10 +101,15 @@ export async function completeLinkedIn(
     code,
     // Profile-only badges identify the account using LinkedIn's signed issuer and subject.
     requireEmailVerified: false,
+    // LinkedIn's ID token omits the nonce. A nonce it does carry is still checked by the shared verifier.
+    requireNonce: false,
     fetchImpl: fetchProvider,
   });
+  if (!identity.ok) {
+    console.warn("LinkedIn verification failed:", identity.reason);
+    return null;
+  }
   if (
-    !identity.ok ||
     typeof identity.tokens.accessToken !== "string" ||
     !identity.tokens.accessToken
   )

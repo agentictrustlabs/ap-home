@@ -1,0 +1,38 @@
+{
+  "note": "Captured from the code BEFORE the credential type table (commit 1829b954). The member row must reproduce every value byte for byte.",
+  "settings": {
+    "estate": "hope",
+    "estateName": "Hope",
+    "homeOrigin": "https://home.example",
+    "chainId": 22,
+    "issuer": "0x1111111111111111111111111111111111111111",
+    "keyId": "issuer-key:vc-jose:hope-connect-1",
+    "akcsKeyId": "key-1"
+  },
+  "connection": {
+    "member": "0x2222222222222222222222222222222222222222",
+    "operation": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "observedAt": 1000
+  },
+  "slots": [
+    {
+      "list": "issuer-key:vc-jose:hope-connect-1",
+      "index": 7
+    },
+    {
+      "list": "issuer-key:sd-jwt:hope-connect-1",
+      "index": 9
+    }
+  ],
+  "schema": "{\"$id\":\"https://home.example/credentials/EstateMembership/1/subject.json\",\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"type\":{\"const\":[\"AchievementSubject\"]},\"achievement\":{\"type\":\"object\",\"properties\":{\"id\":{\"const\":\"urn:ap:EstateMembership\"}},\"required\":[\"id\"]}},\"required\":[\"id\",\"type\",\"achievement\"],\"additionalProperties\":false}",
+  "definition": "{\"id\":\"urn:ap:EstateMembership\",\"version\":\"1\",\"jsonSchema\":{\"uri\":\"https://home.example/credentials/EstateMembership/1/subject.json\",\"digest\":\"0xf63369dcbfcac4b390c246845608cdc5c6de80146777365a5614e9ba1f9c55de\"},\"openBadge\":{\"achievementType\":\"Membership\",\"criteria\":\"The person connected to this estate’s Home with a credential that controls their own agent, and the estate accepted them as a member. The estate may suspend or revoke membership.\"},\"issuerKinds\":[\"service\"],\"disclosure\":{\"alwaysDisclosed\":[\"achievement\"],\"selectivelyDisclosable\":[]}}",
+  "policy": "{\"type\":\"CredentialTypePolicyV1\",\"version\":\"1\",\"definitionDigest\":\"0xdb21d4285cf1560a729315ff67771f2a35abc18e237bbeb7b0a62d5cbe363528\",\"subjectKinds\":[\"person\"],\"issuerKinds\":[\"service\"],\"assurance\":\"estate-roster\",\"requiredEvidence\":[\"custody-session\"],\"maxEvidenceAgeSeconds\":300,\"maxLifetimeSeconds\":31536000,\"statusMethods\":[\"BitstringStatusListEntry\"],\"suites\":[\"vc+jwt\"],\"requests\":[{\"purpose\":\"estate-sponsorship\",\"selectors\":[\"achievement\"],\"maxRetentionSeconds\":0,\"onwardSharing\":false},{\"purpose\":\"peer-verification\",\"selectors\":[\"achievement\"],\"maxRetentionSeconds\":0,\"onwardSharing\":false}]}",
+  "pins": {
+    "definitionDigest": "0xdb21d4285cf1560a729315ff67771f2a35abc18e237bbeb7b0a62d5cbe363528",
+    "policyDigest": "0x7b961065282854bf475519885731e54ff3dcf9204d7472d80cf02edbf56fb169"
+  },
+  "unsignedCredential": "{\"@context\":[\"https://www.w3.org/ns/credentials/v2\",\"https://purl.imsglobal.org/spec/ob/v3p0/context-3.0.3.json\"],\"id\":\"urn:uuid:bbbbbbbb-bbbb-8bbb-bbbb-bbbbbbbbbbbb\",\"type\":[\"VerifiableCredential\",\"OpenBadgeCredential\"],\"name\":\"Member of Hope\",\"issuer\":{\"id\":\"did:web:home.example:a:0x1111111111111111111111111111111111111111\",\"type\":[\"Profile\"],\"name\":\"Hope\"},\"validFrom\":\"1970-01-01T00:16:40.000Z\",\"validUntil\":\"1971-01-01T00:16:40.000Z\",\"credentialSubject\":{\"id\":\"did:pkh:eip155:22:0x2222222222222222222222222222222222222222\",\"type\":[\"AchievementSubject\"],\"achievement\":{\"id\":\"urn:ap:EstateMembership\",\"type\":[\"Achievement\"],\"name\":\"Member of Hope\",\"description\":\"A member of the Hope estate.\",\"achievementType\":\"Membership\",\"criteria\":{\"narrative\":\"The person connected to this estate’s Home with a credential that controls their own agent, and the estate accepted them as a member. The estate may suspend or revoke membership.\"}}},\"credentialProfile\":{\"definitionDigest\":\"0xdb21d4285cf1560a729315ff67771f2a35abc18e237bbeb7b0a62d5cbe363528\",\"policyDigest\":\"0x7b961065282854bf475519885731e54ff3dcf9204d7472d80cf02edbf56fb169\"},\"credentialStatus\":[{\"id\":\"https://home.example/status/issuer-key%3Avc-jose%3Ahope-connect-1/revocation/0#7\",\"type\":\"BitstringStatusListEntry\",\"statusPurpose\":\"revocation\",\"statusListIndex\":\"7\",\"statusListCredential\":\"https://home.example/status/issuer-key%3Avc-jose%3Ahope-connect-1/revocation/0\"},{\"id\":\"https://home.example/status/issuer-key%3Avc-jose%3Ahope-connect-1/suspension/0#7\",\"type\":\"BitstringStatusListEntry\",\"statusPurpose\":\"suspension\",\"statusListIndex\":\"7\",\"statusListCredential\":\"https://home.example/status/issuer-key%3Avc-jose%3Ahope-connect-1/suspension/0\"}],\"iss\":\"did:web:home.example:a:0x1111111111111111111111111111111111111111\",\"sub\":\"did:pkh:eip155:22:0x2222222222222222222222222222222222222222\",\"jti\":\"urn:uuid:bbbbbbbb-bbbb-8bbb-bbbb-bbbbbbbbbbbb\",\"nbf\":1000,\"exp\":31537000}",
+  "credentialDigest": "0x79ce774af860fdb3fa422c07fea8110d871715b3341440cbf53f10a3aed7c52c",
+  "connectionOperation": "0xc386e5e816ceb6eab83d66168d151c328cf8be6ee82309feb21416039ad96972",
+  "attemptOperation": "0xeb7533e4feb85691d549676e3f1040a64313185532b0bf6f0ffa4d88f5ad57de"
+}

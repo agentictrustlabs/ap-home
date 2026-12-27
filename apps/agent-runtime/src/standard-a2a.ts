@@ -1,3 +1,5 @@
+import { OID4VP_EXTENSION_URI, authorizationRequestOf, type AuthorizationRequestRef } from '@ap-federation/credential-request';
+import { CREDENTIAL_REQUEST_REPLY } from './credential-requests.js';
 import { studioClient, studioProfileAsk, studioProfileReply, studioProfileHistory } from './studio-library.js';
 // THE STANDARD A2A 1.0 SURFACE, MOUNTED — spec 372 S2 (session-bearer mode).
 //
@@ -111,10 +113,6 @@ export interface StandardMountDeps {
     reply: { kind: string; text?: string; prompt?: { kind: string; prompt: string; stepRef: string }; error?: string };
     spoken: string; result?: { plan: unknown }; events?: RunEvent[];
   } | { refused: string }>;
-  /** Spec 372 N1 — an outsider's act or question PARKS, open to the addressee's stewards, exactly as a
-   *  trigger's does (P5): listed among their unfinished runs, finished by one of them under their own
-   *  session and their own mandate. The A2A task is the runtime's handle; this is the stewards'. */
-  parkRun?: (input: { runRef: string; ask: string; addressee: Address; asker: Address; reply: { kind: string; prompt?: { kind: string; prompt: string; stepRef: string } }; result?: { plan: unknown } }) => Promise<void>;
   /** Spec 374 §4 — THE DEBTOR'S ANSWER ARRIVES: a routed act this agent's run was waiting on finished at
    *  the subject's agent. Finds the run on THIS agent's object that suspended on exactly that commitment
    *  (debtor = the caller, id = `inResponseTo.operationId`) and resumes it with the delivered outcome.
@@ -130,6 +128,9 @@ export interface StandardMountDeps {
    *  caller with no credential. Reads only what the owner marked public. Absent ⇒ the lane is closed (every anonymous
    *  request stays 401). */
   publicRead?: (input: { agent: Address; skill: string; args: Record<string, unknown> }) => Promise<Record<string, unknown>>;
+  /** Ring 0 spec 467 — A CREDENTIAL REQUEST from an agent with no session here. It is authenticated by the verifier's own
+   *  signature on the request it names, and it is only put to the person. Absent ⇒ such a message stays 401. */
+  credentialRequest?: (input: { agent: Address; ref: AuthorizationRequestRef }) => void;
 }
 
 /** Spec 412 — the data-part shape a stranger sends: `{ skill: 'library.public.list' | 'library.public.read', ...args }`. */
@@ -160,12 +161,20 @@ interface AskEnvelope {
  *  request's execution context and card (a stale context would refuse the ask route's `waitUntil`). */
 const stores = new Map<string, { tasks: ReturnType<typeof createMemoryTaskStore>; push: ReturnType<typeof createMemoryPushStore> }>();
 
+// An ask-as-me client has harness.ask only. The agent transport also covers
+// plan execution, continuation and task control, so it requires its own grant
+// per signed JSON-RPC method. The package verifies the method against the body.
+// Direct agent proofs, Home sessions and in-process calls keep their own checks.
+export function standardAgentPrincipal(deps: SessionWirePrincipalDeps) {
+  return sessionWirePrincipal({ ...deps, skill: method => 'a2a.' + method });
+}
+
 export function standardServerFor(agent: Address, card: AgentCardV1, host: string, deps: StandardMountDeps): StandardServer {
   const key = `${agent.toLowerCase()}@${host}`;
   let st = stores.get(key);
   if (!st) { st = { tasks: createMemoryTaskStore(), push: createMemoryPushStore() }; stores.set(key, st); }
   const byWire = deps.wire
-    ? sessionWirePrincipal({
+    ? standardAgentPrincipal({
         ...deps.wire,
         // RUN-9 — the ADDRESSED agent is the host: a wire minted for another agent is not a credential here.
         target: agent,
@@ -202,10 +211,17 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
     canSeeTask: (task,principal) => principal?.clientId !== studioClient && task.metadata?.studioProfile !== true && canSeeDelegatedOrOwnTask(task, principal),
     // Spec 412 — THE PUBLIC LANE: a stranger's `SendMessage` whose data part names a public shelf read is answered
     // with a message (no task) from what the owner marked public. The package admits the shape; this agent answers.
-    ...(deps.publicRead ? {
+    ...(deps.publicRead || deps.credentialRequest ? {
       public: {
-        admits: (m: MessageV1) => publicLaneSkillOf(m) !== null,
+        admits: (m: MessageV1) => (!!deps.credentialRequest && authorizationRequestOf(m) !== null) || (!!deps.publicRead && publicLaneSkillOf(m) !== null),
         answer: async (m: MessageV1) => {
+          // Spec 467 §5 — one answer for every request: whether this person exists here, holds anything, or was asked
+          // at all is not the verifier's to learn from this reply. The answer goes to the address in the signed request.
+          const asked = deps.credentialRequest ? authorizationRequestOf(m) : null;
+          if (asked) {
+            if (!('refused' in asked)) deps.credentialRequest!({ agent, ref: asked });
+            return { messageId: crypto.randomUUID(), role: 'ROLE_AGENT' as const, parts: [{ text: CREDENTIAL_REQUEST_REPLY }], extensions: [OID4VP_EXTENSION_URI] } as never;
+          }
           const q = publicLaneSkillOf(m)!;
           const result = await deps.publicRead!({ agent, skill: q.skill, args: q.args });
           const said = typeof result.answer === 'string' ? result.answer : '';
@@ -356,10 +372,10 @@ export function standardServerFor(agent: Address, card: AgentCardV1, host: strin
           // WHAT THE OUTSIDER CANNOT FINISH, A STEWARD CAN (spec 372 N1). The task parks for the caller; the
           // same run parks open to the addressee's stewards, who see it where they see every other
           // unfinished run and finish it with their own signature — the runtime never holds that pen.
-          // A prompt the CALLER can answer is also open to the caller (W3): the checkpoint names it as the outsider.
+          // A prompt the CALLER can answer is also open to the caller (W3): the checkpoint names it as the outsider. `askAsAgent`
+          // wrote that checkpoint, in the turn that ran.
           if (asked.reply.kind === 'prompt' || asked.reply.kind === 'authority_required') {
             ctx.task.metadata = { ...(ctx.task.metadata ?? {}), runRef, openToStewards: true, hasProvenance: hasProvenanceRef(agent, runRef) };
-            if (!parkedRef) await deps.parkRun?.({ runRef, ask: message, addressee: agent, asker: caller, reply: asked.reply, ...(asked.result ? { result: asked.result } : {}) }).catch((e: unknown) => console.warn('[standard-a2a] park failed:', e instanceof Error ? e.message : String(e)));
           }
           if (asked.reply.kind === 'prompt') { await ctx.inputRequired([{ text: asked.reply.prompt?.prompt ?? words }, { data: asked.reply.prompt ?? {} }]); return; }
           if (asked.reply.kind === 'authority_required') {

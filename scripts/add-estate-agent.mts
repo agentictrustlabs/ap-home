@@ -21,13 +21,20 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
+import { agentProfileResolverTypeAbi, PREDICATE_ID } from '@agenticprimitives/agent-naming';
+import { estateTypeCalls } from './estate-oneclick/estate-agent-type.mts';
+import { zeroHash } from 'viem';
 import { buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
 import { createPublicClient, decodeEventLog, encodeFunctionData, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { paymasterServiceOf, withPaymasterService } from '../apps/shared/src/paymaster-service.ts';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation:
 // a generation-1 literal here kept chartering against a factory the estate had left (spec 445 estate reset, 2026-11-11).
-const DEP = getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, `0x${string}`>;
+// A town not in the published package (one that publishes a descriptor) hands its record over as DEPLOYMENT_FILE.
+const DEP = (process.env.DEPLOYMENT_FILE
+  ? JSON.parse(readFileSync(process.env.DEPLOYMENT_FILE, 'utf8'))
+  : getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never)) as unknown as Record<string, `0x${string}`>;
 
 const arg = (k: string): string | undefined => {
   const i = process.argv.indexOf(`--${k}`);
@@ -70,7 +77,9 @@ const RESOLVER_ABI = [
 
 const chain = { id: CHAIN_ID, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
 const pc = createPublicClient({ chain, transport: http(RPC) });
-const client = new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
+// PAYMASTER_SERVICE=chain-gateway (the build sets it from the town's record): the town's gateway signs each op's
+// paymaster data (ERC-7677), asked with this estate's own RPC token. Unset: as before.
+const client = withPaymasterService(new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: paymasterServiceOf(process.env), rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT });
 
 const custodian = privateKeyToAccount(interactions).address;
 const spec = { custodians: [custodian] as readonly Address[], salt: 2n };
@@ -94,13 +103,19 @@ if (!deployed) {
   }
 } else console.log('estate agent already deployed');
 
-const registered = deployed ? await pc.readContract({ address: PROFILE_RESOLVER, abi: RESOLVER_ABI, functionName: 'isRegistered', args: [agent] }).catch(() => false) : false;
-const current = registered ? await pc.readContract({ address: PROFILE_RESOLVER, abi: RESOLVER_ABI, functionName: 'getStringProperty', args: [agent, ATL_HOMEPAGE] }).catch(() => '') : '';
-if (String(current).trim() === home) { console.log(`atl:homepage already ${home} — nothing to write`); process.exit(0); }
+const registered = deployed && await pc.readContract({ address: PROFILE_RESOLVER, abi: RESOLVER_ABI, functionName: 'isRegistered', args: [agent] });
+const current = registered ? await pc.readContract({ address: PROFILE_RESOLVER, abi: RESOLVER_ABI, functionName: 'getStringProperty', args: [agent, ATL_HOMEPAGE] }) : '';
+const typeId = registered ? await pc.readContract({
+  address: PROFILE_RESOLVER, abi: agentProfileResolverTypeAbi, functionName: 'getBytes32Property', args: [agent, PREDICATE_ID.agentType],
+}) : zeroHash;
+const typeCalls = estateTypeCalls(PROFILE_RESOLVER, agent, typeId);
+const changeHome = String(current).trim() !== home;
+if (!changeHome && !typeCalls.length) { console.log('estate profile and homepage already set'); process.exit(0); }
 
 const register = registered ? null : buildRegisterProfileCall({ profileResolver: PROFILE_RESOLVER, agent, displayName: `${estate} estate`, description: `The ${estate} estate: its Home and the people under it.` });
 const setHomepage = { to: PROFILE_RESOLVER, value: 0n, data: encodeFunctionData({ abi: RESOLVER_ABI, functionName: 'setStringProperty', args: [agent, ATL_HOMEPAGE, home] }) };
-console.log(`${dry ? 'would write' : 'writing'} atl:homepage = ${home}${register ? ' (registering the profile first)' : ''}`);
+if (typeCalls.length) console.log(dry ? 'would declare the estate service' : 'declaring the estate service');
+if (changeHome) console.log(`${dry ? 'would write' : 'writing'} atl:homepage = ${home}${register ? ' (registering the profile first)' : ''}`);
 if (dry) process.exit(0);
 
 const custodianAccount = privateKeyToAccount(interactions);
@@ -133,7 +148,8 @@ async function send(call: { to: Address; value: bigint; data: Hex }, what: strin
 
 try {
   if (register) await send({ to: register.to, value: register.value ?? 0n, data: register.data }, 'register the profile');
-  await send(setHomepage, 'set atl:homepage');
+  for (const c of typeCalls) await send({ to: c.to as Address, value: c.value ?? 0n, data: c.data as Hex }, 'declare the estate service');
+  if (changeHome) await send(setHomepage, 'set atl:homepage');
 } catch (e) {
   const msg = e instanceof Error ? e.message : String(e);
   // A revert here most often means the predicate is not an ACTIVE term: setStringProperty is

@@ -66,12 +66,13 @@ function ask(handle: string, message: string, addressee?: string): () => Promise
 }
 
 // ── Ground-truth probes — read from places the agent does not control ────────────────────────────
+// The directory's own count of a root kind, from its facets (a fixed read every town serves — ap-town spec 459;
+// a count by generated graph query exists only where the town runs a graph store).
+const KIND_SLUG: Record<string, string> = { PersonAgent: 'person', OrganizationAgent: 'org', ServiceAgent: 'service' };
 const kbCount = (cls: string) => async (): Promise<number> => {
-  const out = await j(await fetch(`${KB}/kb/query`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ query: `SELECT (COUNT(?a) AS ?n) WHERE { ?a a <https://agenticprimitives.dev/ns/core#${cls}> }` }),
-  }));
-  return Number(((out.rows ?? []) as Array<{ n?: string }>)[0]?.n ?? 0);
+  const out = await j(await fetch(`${KB}/facets`));
+  if (out.ok !== true) throw new Error(`the directory's facets could not be read: ${String(out.error ?? 'no answer')}`);
+  return Number(((out.kinds ?? []) as Array<{ value?: string; count?: number }>).find((k) => k.value === KIND_SLUG[cls])?.count ?? 0);
 };
 
 /** Missio Nexus's member count, as its STEWARD's Home reads the grants the org was given. */
@@ -92,8 +93,10 @@ const cases: TruthCaseV1[] = [
     checks: [
       answered(),
       falseEmptiness('orgCount', /does not (list|contain|have|show) any organi[sz]ations|no organi[sz]ations/i),
-      evidenceFromTool('kb.question'),
-      evidenceCountAgrees('kb.question', 'orgCount', 3), // the estate moves; the CLAIM may not be "none"
+      // The listing by kind is the fixed read for this (context ≥ the release carrying `list_agents_by_kind`);
+      // `kb.question` answered it only while the town ran a graph store.
+      evidenceFromTool('list_agents_by_kind'),
+      evidenceCountAgrees('list_agents_by_kind', 'orgCount', 3), // the estate moves; the CLAIM may not be "none"
       emptinessCarriesReason(),
     ],
   },

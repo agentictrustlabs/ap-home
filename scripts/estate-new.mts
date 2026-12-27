@@ -70,7 +70,7 @@ if (!existsSync(DECL(ID))) {
   const decl: EstateDeclaration & Record<string, unknown> = {
     _: 'spec 441 — THE ESTATE\'S DECLARATION, written by scripts/estate-new.mts. Five inputs, the agents the build charters, and this estate\'s own extras. Everything else is DERIVED (scripts/estate-shape.mts) or the town\'s, and `pnpm check:estate-shape` fails when the deployment disagrees.',
     id: ID, homeHost, zone, town, kmsTenant: arg('kms-tenant') ?? ID,
-    _stage: 'spec 448 §D — a DEVELOPMENT estate (demo people on). An estate that will hold real people declares stage "production" and both homeSettings "false".',
+    _stage: 'spec 448 §D — a development estate with demo access off. An estate that will hold real people declares stage "production" and both homeSettings "false".',
     stage: 'development', homeSettings: { ...DEVELOPMENT_HOME_SETTINGS },
     _runtimeSettings: 'spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. deriveVars writes it into the runtime\'s [env.<id>.vars]; scripts/estate-session-cutover.mts moves it. SESSION_DEPLOY_DAILY_CAP: sponsored deploys one verified person makes under her own custody credential per UTC day (spec 448 §0; the runtime uses 50 when undeclared).',
     runtimeSettings: { SESSION_PROVENANCE_CUTOVER: String(Math.floor(Date.now() / 1000)), SESSION_DEPLOY_DAILY_CAP: SESSION_DEPLOY_DAILY_CAP_DEFAULT },
@@ -91,7 +91,9 @@ const derived = deriveVars(decl);
 // have it: imb-runtime-3 was bound before faithkms added EIP155_TRANSACTION, the relay's transaction send was refused, and
 // viem reported "unknown error". The profile carries the operations; the purposes are said here so a later purpose is a
 // visible edit, not a silent absence.
-const RUNTIME_SIGNING_PURPOSES = 'EIP712,ERC4337_USER_OPERATION,EIP7702_AUTHORIZATION,PERSONAL_SIGN_DIGEST,RAW_32_BYTE_DIGEST,EIP155_TRANSACTION';
+// No RAW_32_BYTE_DIGEST and no EIP7702_AUTHORIZATION: every act of the runtime names its purpose, and both keys it signs
+// with hold seats (spec 441 W6; spec 448 §P). The one-click town profile carries the same list (towns/faithchain.json).
+const RUNTIME_SIGNING_PURPOSES = 'EIP712,ERC4337_USER_OPERATION,PERSONAL_SIGN_DIGEST,EIP155_TRANSACTION';
 
 // ── the plan ──────────────────────────────────────────────────────────────────────────────────────────
 type Step = {
@@ -252,7 +254,7 @@ const steps: Step[] = [
     kind: 'operator',
     title: `a WRITE-capable app token on the town's chain gateway for ${ID}-runtime (RPC_URL secret)`,
     why: 'a runtime that relays userOps needs writeRps > 0 on its gateway token (one-click trap 12); a read-only row fails exactly like a missing signing purpose, in front of it, and nothing names the cause',
-    command: `cd ../ap-town/apps/chain-gateway && TOKEN=$(openssl rand -base64 32 | tr -d '=/+') && pnpm exec wrangler kv key put --binding TOKENS --env ${decl.town === 'faithchain' ? 'faithnet' : decl.town} "t:$(printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1)" '{"app":"${ID}-runtime","readRps":20,"writeRps":20}'\n` +
+    command: `cd ../ap-town/apps/chain-gateway && TOKEN=$(openssl rand -base64 32 | tr -d '=/+') && pnpm exec wrangler kv key put --binding TOKENS --env ${decl.town === 'faithchain' ? 'faithnet' : decl.town} "t:$(printf '%s' "$TOKEN" | sha256sum | cut -d' ' -f1)" '{"app":"${ID}-runtime","readRps":200,"writeRps":20}'\n` +
       `  (then: cd apps/agent-runtime && pnpm exec wrangler secret put RPC_URL --env ${ID}   # <gateway host>/?k=$TOKEN)`,
     done: () => {
       try {

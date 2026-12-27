@@ -5,7 +5,7 @@
 // projection from the truth (idempotent, absent-only, never downgrades a steward link), so a member
 // whose link is missing (e.g. joined before the projection existed) self-heals on the next
 // channels read. Reconciling a projection from its source is not a fallback mechanism (ADR-0013).
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import type { Address } from '@agenticprimitives/types';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 

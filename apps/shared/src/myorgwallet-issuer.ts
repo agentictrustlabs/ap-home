@@ -2,6 +2,7 @@ import {
   computeAttestationUid,
   associationAttestationDigest,
 } from "@agenticprimitives/attestations";
+import * as privacy from "@agenticprimitives/privacy-credentials";
 import {
   canonicalize,
   createIssuerKeyResolver,
@@ -25,6 +26,54 @@ export const orgIssuer = "0xdb2f1e360f7cd39eaf8031c9f7bd18a517d07fdb";
 export const issuingWorkspace = "0xe2113f74181583c6bf13379c2dc201ecb9770c84";
 export const statementVct = "MyOrgWalletStatement";
 export const deliveryAudience = "https://www.faithnet.me/wallet-record";
+// A VALIDATED REGISTRATION. A second party, the validator, checked an organization's Secretary of State registration
+// and says so in a credential MyOrgWallet issues ABOUT the organization. The validator approves it with their own
+// account; the organization never signs. Its subject is the organization, and its claims name the validator.
+export const validationPurpose = "myorgwallet.validation.issue";
+export const validatedRegistrationType = "ValidatedRegistrationCredential";
+export const validationMethod = "ValidatedSecretaryOfStateRecord";
+/** The Salt Exchange governing organization (whitelabel `saltexchange.partnerProgram.governor`). It records who its
+ *  vetters are; a validator must hold the role `vetter` there. */
+export const saltExchangeGovernor = "0x146295f679bc52b92ce26bfdcca23bbca8de68a8";
+export const validatorRole = "vetter";
+/** What an organization keeps of a credential delivered to it: `credential.received:<hash>` in its own vault. */
+export const RECEIVED_CREDENTIAL_PREFIX = "credential.received:";
+export const RECEIVED_CREDENTIAL_TYPE = "ap.credential-received.v1";
+export type ReceivedCredentialV1 = {
+  type: typeof RECEIVED_CREDENTIAL_TYPE;
+  hash: Hex;
+  envelope: string;
+  binding: SignedIssuerKeyFacetV1;
+  salt: Hex;
+  delivery: string;
+  receivedAt: string;
+  validator: string;
+};
+/** Why a draft is not a validated registration, or null. `validator`, when given, must be the one the claims name. */
+export function validationDraftProblem(
+  draft: WorkspaceDraft | undefined,
+  validator?: string,
+): string | null {
+  const c = draft?.claims;
+  if (!draft || draft.type !== validatedRegistrationType || !c)
+    return "This is not a validated registration.";
+  if (c.verificationMethod !== validationMethod)
+    return "A validated registration names how it was checked.";
+  if (!/^0x[0-9a-f]{40}$/.test(c.validator ?? ""))
+    return "A validated registration names its validator.";
+  if (validator !== undefined && c.validator !== validator.toLowerCase())
+    return "The validator named in the claims is not the one who approved.";
+  if (
+    ["name", "registrationNumber", "registrationAuthority", "validatorName", "validatedBy"].some(
+      (k) => typeof c[k] !== "string" || !c[k]!.trim(),
+    )
+  )
+    return "A validated registration names the organization, its registration and its validator.";
+  // The organization's own claim credential, when the asking app saw it. A claim made elsewhere has no hash here.
+  if (c.claimCredential !== undefined && !/^0x[0-9a-f]{64}$/.test(c.claimCredential))
+    return "The claim credential hash is malformed.";
+  return null;
+}
 export type WorkspaceDraft = {
   type: string;
   statement: string;
@@ -133,11 +182,54 @@ export async function liveBinding(
   });
   return resolve;
 }
-export async function verifyWorkspaceCredential(
+type VerificationInput = Parameters<typeof verifySdJwtPresentation>[0];
+type ReceiptReader = (input: VerificationInput) => Promise<{
+  deliveryVerified: boolean;
+  claims?: Record<string, unknown>;
+}>;
+
+// Older pinned clients expose only the original full verifier. Never retry a
+// failed receipt verification through a different verifier.
+async function readDelivery(input: VerificationInput) {
+  const read: ReceiptReader | undefined = Reflect.get(privacy, "verifyStoredSdJwtDelivery");
+  if (read === undefined) return verifySdJwtPresentation(input);
+  const receipt = await read(input);
+  return { valid: receipt.deliveryVerified === true, claims: receipt.claims };
+}
+
+/** Existing vault record. Publication still needs its own live smart-account approval. */
+export function verifyWorkspaceCredential(bundle: WorkspaceCredential, person: Address, hash: Hex, client: PublicClient) {
+  return checkWorkspace(bundle, person, hash, client, readDelivery);
+}
+
+// Remove once all consumers require the freshness-aware package. The currently
+// pinned holder signs an ISO timestamp. Only inspect it after the full verifier
+// has authenticated the exact presentation, and only to narrow acceptance.
+async function readFreshDelivery(input: VerificationInput) {
+  const result = await verifySdJwtPresentation(input);
+  if (!result.valid || Reflect.has(privacy, "verifyStoredSdJwtDelivery")) return result;
+  const payload = input.presentation.split("~").at(-1)?.split(".")[1];
+  if (!payload) throw Error("Missing holder proof.");
+  const { iat } = JSON.parse(new TextDecoder().decode(privacy.b64uDecode(payload)));
+  const time = typeof iat === "number" && Number.isSafeInteger(iat) ? iat * 1000
+    : typeof iat === "string" ? Date.parse(iat) : NaN;
+  const age = Date.now() - time;
+  if (!Number.isFinite(time) || (typeof iat === "string" && new Date(time).toISOString() !== iat) ||
+      age > 300000 || age < -30000) throw Error("A recent holder proof is required.");
+  return result;
+}
+
+/** New issuance or network delivery must pass the live presentation verifier. */
+export function verifyFreshWorkspaceCredential(bundle: WorkspaceCredential, person: Address, hash: Hex, client: PublicClient) {
+  return checkWorkspace(bundle, person, hash, client, readFreshDelivery);
+}
+
+async function checkWorkspace(
   bundle: WorkspaceCredential,
   person: Address,
   hash: Hex,
   client: PublicClient,
+  verify: typeof readDelivery,
 ) {
   if (
     !bundle ||
@@ -151,7 +243,7 @@ export async function verifyWorkspaceCredential(
       "The stored workspace credential differs from the requested hash.",
     );
   // This saved presentation proves delivery to the issuing request's key. Each new public act requires the person's live smart-account approval.
-  const verified = await verifySdJwtPresentation({
+  const verified = await verify({
     presentation: bundle.delivery,
     audience: deliveryAudience,
     nonce: hash,

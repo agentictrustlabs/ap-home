@@ -193,6 +193,16 @@ describe('the A2A door records the admission before the skill runs', () => {
     expect(t).not.toContain('SECRET-MARKER');
   });
 
+  it('spec 450 M13/M16 — the admission event\'s posture carries the door\'s act observations, flattened', async () => {
+    const c = await realChainEnv();
+    const obs = [{ kind: 'revocation', block: '1329', derivation: 'chain', custodyEpoch: '0' }, { kind: 'signature', block: '1329', derivation: 'chain', custodyEpoch: '0' }];
+    const [h] = auditedIngress([{ skill: 'messaging.deliver', handle: async () => ({ state: 'completed' as const }) } as unknown as SkillHandler], { sink: () => chainedAuditSinkFor(c.env), agentSA: PERSON, chainId: 34348, delegationManager: dm as never, log: quiet, observationsOf: (x) => (x === ctx ? obs : undefined) });
+    await h!.handle(ctx);
+    const begin = rowsText(c.rows().filter((r) => r.action === 'a2a.ingress.begin'));
+    expect(begin).toContain('o1.kind');
+    expect(begin).toContain('1329');
+  });
+
   it('NEGATIVE TWIN — store down: the skill never runs; the task fails in words', async () => {
     const c = await realChainEnv(); c.d.down = true;
     const handle = vi.fn(async () => ({ state: 'completed' as const }));

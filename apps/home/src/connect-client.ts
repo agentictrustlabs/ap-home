@@ -54,7 +54,11 @@ import { connectWallet, connectWalletAccounts, personalSign, rememberHomeEoa, re
 import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
 import { ensureCsrfToken, csrfHeaders, resetCsrf } from './csrf';
 import { CONTRACTS, CONTRACTS_GENERATION, DEFAULT_RPC_URL, CHAIN, CHAIN_ID, PERMISSIONLESS_SUBREGISTRIES } from './lib/chain';
+import { homeStanding, RETIRED_ACCOUNT_NOTICE } from './lib/home-standing';
 import { NAMING_COIN, TREASURY_BIRTHRIGHT_COINS, isPricedTld } from './lib/naming-price';
+/** Names here are registered on another chain (AP Commons): a charter can neither claim a name in its deploy batch
+ *  nor buy one with this chain's coin. The agent is created unnamed and its name bought afterwards, from Naming. */
+const NAMES_ROOTED_ELSEWHERE = Number(process.env.NEXT_PUBLIC_NAMES_ROOT_CHAIN_ID || CHAIN_ID) !== CHAIN_ID;
 import { buildRegisterEntryCall, hashBindingProofBody, type RegistryId, type RegistryEntryId } from '@agenticprimitives/registry-kit';
 import { hashAgentCard, type AgentCard, agentProfileResolverAbi, buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
 import { recordOrgMembership, issueFounderCredential } from './lib/org-membership';
@@ -181,8 +185,8 @@ async function executeCall(
   sender: Address,
   signHash: SignHash,
   callData: Hex,
-  opts: { minNonce?: bigint; attempts?: number } = {},
-): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string }> {
+  opts: { minNonce?: bigint; attempts?: number; singleSubmission?: boolean } = {},
+): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string; uncertain?: true; txHash?: Hex }> {
   const { minNonce, attempts = 4 } = opts;
   let lastErr = 'execute failed';
 
@@ -212,12 +216,22 @@ async function executeCall(
 
     // Sign ONCE for this (correct-nonce) op, then submit.
     const signature = await signHash(b.userOpHash);
-    const submitRes = await postWithCsrf('/a2a/account/submit-call-userop', { userOp: { ...b.userOp, signature }, ...sessionField() });
-    const submitted = (await submitRes.json()) as { ok?: boolean; transactionHash?: Hex; error?: string; detail?: string };
-    if (submitRes.ok && submitted.ok) return { ok: true, txHash: submitted.transactionHash };
-    lastErr =
-      [submitted.error, submitted.detail].filter(Boolean).join(' — ') || `submit-call failed (HTTP ${submitRes.status})`;
-    if (submitRes.status === 403) break;
+    // A bridged purchase can settle after the response was lost. Retry its build as usual,
+    // but never re-sign or replay a submitted payment. Only receipt reads may follow.
+    try {
+      const submitRes = await postWithCsrf('/a2a/account/submit-call-userop', { userOp: { ...b.userOp, signature }, ...sessionField() }, !opts.singleSubmission);
+      const submitted = (await submitRes.json()) as { ok?: boolean; transactionHash?: Hex; error?: string; detail?: string };
+      if (submitRes.ok && submitted.ok) return { ok: true, txHash: submitted.transactionHash };
+      lastErr = [submitted.error, submitted.detail].filter(Boolean).join(' — ') || `submit-call failed (HTTP ${submitRes.status})`;
+      if (opts.singleSubmission) {
+        if (submitRes.status === 401 || submitRes.status === 403) return { ok: false, error: lastErr };
+        return { ok: false, error: lastErr, uncertain: true, txHash: submitted.transactionHash };
+      }
+      if (submitRes.status === 403) break;
+    } catch (e) {
+      if (opts.singleSubmission) return { ok: false, error: 'The transaction could not be confirmed.', uncertain: true };
+      throw e;
+    }
   }
   return { ok: false, error: lastErr };
 }
@@ -280,7 +294,7 @@ export async function chargePayment(
   } as PaymentMandate;
   // ONT-4 (spec 445): value moves treasury → treasury. The REQUIRED `isTreasury` port answers from the on-chain
   // `atl:agentType` (ADR-0061), never a name; an agent whose type cannot be read is not a treasury (refuse).
-  const { AgentNamingClient } = await import('@agenticprimitives/agent-naming');
+  const { AgentNamingClient } = await import('./lib/rooted-naming');
   const typeReader = new AgentNamingClient({
     rpcUrl: DEFAULT_RPC_URL, chainId: CHAIN_ID,
     registry: CONTRACTS.agentNameRegistry, universalResolver: CONTRACTS.agentNameUniversalResolver,
@@ -322,6 +336,8 @@ const REGISTRY_EXISTS_ABI = [
  *  for — is an error, never some other root (ADR-0013). */
 function subregistryForTld(tld: string | undefined): { ok: true; subregistry: Address; typed: true; tld: string } | { ok: false; error: string } {
   if (!tld) return { ok: false, error: 'This deployment has no naming root for that kind of agent, so it cannot be named here.' };
+  const root = Number(process.env.NEXT_PUBLIC_NAMES_ROOT_CHAIN_ID || CHAIN_ID);
+  if (root !== CHAIN_ID) return { ok: false, error: 'Names here are registered through AP Commons. Open Naming to check the price and claim your name.' };
   const a = isAgentTld(tld) ? PERMISSIONLESS_SUBREGISTRIES[tld] : undefined;
   if (!a) return { ok: false, error: `".${tld}" is not claimable on this deployment` };
   return { ok: true, subregistry: a, typed: true, tld };
@@ -406,7 +422,7 @@ export async function setPrimaryName(
 
 /** spec 346 §3.6 step 1b — declare the derived type on the SA's profile subject BEFORE a typed claim, so the
  *  suffix ↔ record invariant holds from the first block. Reads `isRegistered` once (the setters require it). */
-async function declareTypeCalls(sa: Address, tld: string, serviceRole?: string): Promise<ContractCall[]> {
+export async function declareTypeCalls(sa: Address, tld: string, serviceRole?: string): Promise<ContractCall[]> {
   if (!isAgentTld(tld)) return [];
   const pc = createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
   const registered = (await pc.readContract({ address: CONTRACTS.agentProfileResolver, abi: agentProfileResolverTypeAbi, functionName: 'isRegistered', args: [sa] })) as boolean;
@@ -492,7 +508,9 @@ async function finishNameClaim(agent: Address, signHash: SignHash, reveal: Contr
     if (!/CommitmentTooNew/i.test(last)) break;
     await new Promise((res) => setTimeout(res, 6000));
   }
-  return { ok: false, error: `name claim (reveal) failed: ${last}` };
+  return { ok: false, error: /buildCallUserOp|Estimate Gas|0x[0-9a-f]{64}/i.test(last)
+    ? 'The registrar could not complete this claim. Check the name and its availability in Naming.'
+    : `name claim (reveal) failed: ${last}` };
 }
 
 /** The root a PERSON's name is claimed under — `.me` (a deployment without that root refuses the claim).
@@ -589,10 +607,10 @@ export async function claimName(
 export type PurchaseRefusal = { ok: false; error: string; refused?: 'domain' | 'type'; domain?: string; need?: 'email' | 'verify' | 'declare' };
 
 /** Ask this Home's naming gate for a ticket. `email` is the person's answer to the domain rule, when asked. */
-export async function requestClaimTicket(token: string, input: { label: string; tld: string; owner: Address; payer: Address; email?: string; preview?: boolean; /** A preview for an agent not yet chartered (owner = its custodying person): the owner's type is not compared. */ child?: boolean; /** Ignored by the gate (audit H-15): it reads the session's own credential. */ custodian?: ConnectedCredential | null }):
-  Promise<{ ok: true; subregistry: Address; price: number; domain: string | null; ticket: ClaimTicketV1; signature: Hex } | PurchaseRefusal> {
+export async function requestClaimTicket(token: string, input: { label: string; tld: string; owner: Address; payer: Address; email?: string; preview?: boolean; /** The declaration goes in the payment's own operation (desk, own `.me` name). */ declares?: boolean; /** A preview for an agent not yet chartered (owner = its custodying person): the owner's type is not compared. */ child?: boolean; /** Ignored by the gate (audit H-15): it reads the session's own credential. */ custodian?: ConnectedCredential | null; /** Spec 460: a ticket for the Commons name desk (the desk is the payer; `payer` is ignored). */ desk?: boolean }):
+  Promise<{ ok: true; subregistry: Address; price: number; domain: string | null; ticket: ClaimTicketV1; signature: Hex; /** Declare the type in the payment's operation. */ declare?: true } | PurchaseRefusal> {
   const res = await fetch('/connect/naming-ticket', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(input) });
-  const b = (await res.json().catch(() => ({}))) as { ok?: boolean; preview?: boolean; error?: string; detail?: string; domain?: string; need?: 'email' | 'verify'; subregistry?: Address; price?: number; ticket?: Record<string, string>; signature?: Hex };
+  const b = (await res.json().catch(() => ({}))) as { ok?: boolean; preview?: boolean; error?: string; detail?: string; domain?: string; declare?: boolean; need?: 'email' | 'verify'; subregistry?: Address; price?: number; ticket?: Record<string, string>; signature?: Hex };
   // A preview ran every check and signed nothing: the price and the domain, no ticket.
   if (res.ok && b.ok && b.preview && b.subregistry) {
     return { ok: true, subregistry: b.subregistry, price: b.price ?? 0, domain: b.domain ?? null, signature: '0x' as Hex, ticket: null as unknown as ClaimTicketV1 };
@@ -602,7 +620,7 @@ export async function requestClaimTicket(token: string, input: { label: string; 
   }
   const t = b.ticket;
   return {
-    ok: true, subregistry: b.subregistry, price: b.price ?? 0, domain: b.domain ?? null, signature: b.signature,
+    ok: true, subregistry: b.subregistry, price: b.price ?? 0, domain: b.domain ?? null, signature: b.signature, ...(b.declare ? { declare: true as const } : {}),
     ticket: { parentNode: t.parentNode as Hex, label: t.label!, owner: t.owner as Address, payer: t.payer as Address, price: BigInt(t.price!), domain: t.domain as Hex, expiry: BigInt(t.expiry!), nonce: t.nonce as Hex },
   };
 }
@@ -709,6 +727,8 @@ export async function secureHomeWithGoogle(
   sessionToken: string,
   base: string,
   onStep?: (s: string) => void,
+  /** Called once, as soon as a NEW agent exists on chain (never for one that already did). */
+  onCreated?: (agent: Address) => void,
 ): Promise<{ ok: true; agent: Address; name: string } | { ok: false; error: string }> {
   onStep?.('Finding a free name…');
   // spec 346 — a person's home claims the PERSON root (`.me` where claimable), not the legacy parent.
@@ -736,6 +756,7 @@ export async function secureHomeWithGoogle(
   if (!res.ok || !body.ok || !body.agent) {
     return { ok: false, error: [body.error, body.detail].filter(Boolean).join(' — ') || `secure-home failed (HTTP ${res.status})` };
   }
+  if (!body.alreadyDeployed) onCreated?.(body.agent);
   if (bought && typed.tld) {
     onStep?.('Buying your name…');
     const buy = await buyNameWithGoogle({ sessionToken, person: body.agent, owner: body.agent, label: picked.label, tld: typed.tld, onStep });
@@ -759,6 +780,8 @@ export async function secureHomeWithGoogle(
 export async function secureHomeGoogleNoName(
   sessionToken: string,
   onStep?: (s: string) => void,
+  /** As in {@link secureHomeWithGoogle}. */
+  onCreated?: (agent: Address) => void,
 ): Promise<{ ok: true; agent: Address } | { ok: false; error: string }> {
   onStep?.('Securing your home on the network…');
   await ensureCsrfToken();
@@ -768,10 +791,11 @@ export async function secureHomeGoogleNoName(
     headers: { 'content-type': 'application/json', ...csrfHeaders() },
     body: JSON.stringify({ session: sessionToken }),
   });
-  const body = (await res.json().catch(() => ({}))) as { ok?: boolean; agent?: Address; error?: string; detail?: string };
+  const body = (await res.json().catch(() => ({}))) as { ok?: boolean; agent?: Address; alreadyDeployed?: boolean; error?: string; detail?: string };
   if (!res.ok || !body.ok || !body.agent) {
     return { ok: false, error: [body.error, body.detail].filter(Boolean).join(' — ') || `secure-home failed (HTTP ${res.status})` };
   }
+  if (!body.alreadyDeployed) onCreated?.(body.agent);
   return { ok: true, agent: body.agent };
 }
 
@@ -1116,7 +1140,10 @@ async function buildClaimCallData(
  *  its current epoch first. */
 function buildApproveHashCall(digest: Hex, account: Address): ContractCall {
   // Spec 410 §1 (generation 3): a self-call on the account being deployed — it derives the key on chain.
-  const scheme = CONTRACTS_GENERATION === 1 ? { generation: 1 as const } : CONTRACTS_GENERATION === 3 ? { generation: 3 as const, account } : CONTRACTS_GENERATION === 4 ? { generation: 4 as const, account } : { generation: 2 as const, epoch: 0n };
+  // Generation 3 and later (4, and 5 — spec 447) are a self-call on the account; generation 5 fell into the
+  // generation-2 branch here, which calls the registry directly, and a gen-3+ registry refuses that
+  // (ApprovedHashRegistryOnlyViaAccount): every treasury birthright on fr-estate-8 reverted.
+  const scheme = CONTRACTS_GENERATION === 1 ? { generation: 1 as const } : CONTRACTS_GENERATION === 2 ? { generation: 2 as const, epoch: 0n } : { generation: CONTRACTS_GENERATION, account };
   return buildApproveHashKeyCall(CONTRACTS.approvedHashRegistry, digest, scheme);
 }
 
@@ -1133,6 +1160,10 @@ export async function approveGrantHashes(
   if (digests.length === 0) return { ok: true };
   // R917-C-2: a deployed account approves under its CURRENT custody epoch (0 if it has no code yet).
   const pc = createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
+  // An account from an earlier contract generation refuses this estate's EntryPoint: say so, instead of letting the
+  // gas estimate revert with calldata. An unreadable chain is left to the build below, which reports it.
+  const standing = await homeStanding(pc, delegator, CONTRACTS.entryPoint).catch(() => null);
+  if (standing === 'retired') return { ok: false, error: RETIRED_ACCOUNT_NOTICE };
   const scheme = await readApprovalScheme(pc, delegator, CONTRACTS_GENERATION);
   const callData = buildExecuteBatchCallData(digests.map((d) => buildApproveHashKeyCall(CONTRACTS.approvedHashRegistry, d, scheme)));
   const res = await executeCall(delegator, signHash, callData);
@@ -1206,14 +1237,15 @@ export async function bootstrapWithPasskey(
 /** A POST that carries the CSRF token, retried ONCE with a fresh token when the server rejects the one we held
  *  ("csrf invalid"): a tab open for longer than the token's validity, or a token minted before the runtime rotated its
  *  secret, otherwise fails the whole ceremony on a stale cookie the page cannot tell is stale. */
-async function postWithCsrf(path: string, body: unknown): Promise<Response> {
+async function postWithCsrf(path: string, body: unknown, retryCsrf = true): Promise<Response> {
   await ensureCsrfToken();
-  const send = () => fetch(path, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', ...csrfHeaders() }, body: JSON.stringify(body) });
+  const send = () => fetch(path, { method: 'POST', credentials: 'include', redirect: retryCsrf ? 'follow' : 'manual', headers: { 'content-type': 'application/json', ...csrfHeaders() }, body: JSON.stringify(body) });
   const first = await send();
   if (first.status !== 403) return first;
   const err = await first.clone().json().catch(() => ({})) as { error?: string };
   if (err.error !== 'csrf invalid') return first;
   resetCsrf();
+  if (!retryCsrf) return first;
   await ensureCsrfToken();
   return send();
 }
@@ -1769,8 +1801,8 @@ export async function createManagedAgent(
   // is BOUGHT after the deploy (`buyNameForNewAgent`), unless the caller said it buys the name itself (`nameLater`).
   const labelGiven = !!input.label && input.label.trim().length >= 3;
   const pricedKind = (() => { const t = typedTldForKind(input.kind); return !!t && isPricedTld(t.tld) && !!NAMING_COIN; })();
-  const wantName = labelGiven && !pricedKind && !input.nameLater;
-  const buyAfterDeploy = labelGiven && pricedKind && !input.nameLater;
+  const wantName = labelGiven && !pricedKind && !input.nameLater && !NAMES_ROOTED_ELSEWHERE;
+  const buyAfterDeploy = labelGiven && pricedKind && !input.nameLater && !NAMES_ROOTED_ELSEWHERE;
   let claimCalls: ContractCall[] = [];
   let claimReveal: ContractCall[] = [];
   let name = '';
@@ -1787,9 +1819,9 @@ export async function createManagedAgent(
     claimCalls = claim.calls;
     claimReveal = claim.reveal;
     name = claim.name;
-  } else if (input.kind === 'org' && input.nameLater) {
-    // NAMELESS IS NOT TYPELESS — a name-later organization declares its type in the same genesis.
-    const t = typedTldForKind('org');
+  } else if ((input.kind === 'org' || input.kind === 'person-treasury') && input.nameLater) {
+    // The owner can defer a public name while declaring the type at creation.
+    const t = typedTldForKind(input.kind);
     if (t) claimCalls = await declareTypeCalls(child, t.tld, t.serviceRole);
   }
 
@@ -1963,8 +1995,8 @@ async function createManagedAgentSocial(
   // the caller buys it itself (`nameLater`). Until 2026-11-11 this path sent the label anyway, so a social session's
   // `workspace-create` chartered `<label>.org` and then failed at `<label>.workspace` ("priced_root").
   const pricedKind = !!typed && isPricedTld(typed.tld) && !!NAMING_COIN;
-  const wantName = labelGiven && !pricedKind && !input.nameLater;
-  const buyAfterDeploy = labelGiven && pricedKind && !input.nameLater;
+  const wantName = labelGiven && !pricedKind && !input.nameLater && !NAMES_ROOTED_ELSEWHERE;
+  const buyAfterDeploy = labelGiven && pricedKind && !input.nameLater && !NAMES_ROOTED_ELSEWHERE;
   let label: string | undefined;
   let node: Hex | undefined;
   if (buyAfterDeploy) {
@@ -1987,7 +2019,7 @@ async function createManagedAgentSocial(
     headers: { 'content-type': 'application/json', ...csrfHeaders() },
     // The worker's `parent` is the STEWARDSHIP delegate (it pre-approves child → parent in the deploy batch and
     // uses it for nothing else), so a split steward goes there; the tree's parent is written on the link below.
-    body: JSON.stringify({ session: sessionToken, kind: input.kind, parent: input.steward ?? input.parent, label, node, tld: typed?.tld, serviceRole: typed?.serviceRole, ...(input.kind === 'org' && input.nameLater ? { nameLater: true } : {}) }),
+    body: JSON.stringify({ session: sessionToken, kind: input.kind, parent: input.steward ?? input.parent, label, node, tld: typed?.tld, serviceRole: typed?.serviceRole, ...((input.kind === 'org' || input.kind === 'person-treasury') && input.nameLater ? { nameLater: true } : {}) }),
   });
   const b = (await res.json().catch(() => ({}))) as {
     ok?: boolean; agent?: Address; name?: string; stewardshipDelegation?: DelegationWire; custodyDescriptor?: unknown; error?: string; detail?: string;
@@ -2089,7 +2121,7 @@ export async function resolveTreasuryByConvention(memberName: string | undefined
   if (!m || dot <= 0) return null;
   const candidate = `${m.slice(0, dot)}-treasury${m.slice(dot)}`;
   try {
-    const { AgentNamingClient } = await import('@agenticprimitives/agent-naming');
+    const { AgentNamingClient } = await import('./lib/rooted-naming');
     const naming = new AgentNamingClient({
       rpcUrl: DEFAULT_RPC_URL,
       chainId: CHAIN_ID,
@@ -2123,6 +2155,18 @@ export function invalidateRelatedOrgs(): void {
   relatedOrgsCache = null;
   relatedOrgsInFlight = null;
   relatedOrgsForCache.clear();
+}
+
+/** The last payload read under this token, whatever its age — for a first paint while the read behind it is out.
+ *  Null after any invalidating write, so a changed tree is never painted from here. */
+export function peekRelatedOrgs(token: string | null | undefined): RelatedOrgsBody | null {
+  return token && relatedOrgsCache?.token === token ? relatedOrgsCache.body : null;
+}
+
+/** The managed agents in that last payload, or null when there is none. Synchronous. */
+export function peekManagedAgents(token: string | null | undefined, surface: OrgSurface = 'working'): ManagedAgent[] | null {
+  const b = peekRelatedOrgs(token);
+  return b ? managedAgentsFrom(b as RelatedOrgsRows, surface) : null;
 }
 
 /** The links of a PERSONA of this custodian (the server checks the 'self' link; refused by name otherwise). */
@@ -2291,7 +2335,8 @@ export async function createOrganizationWithGoogle(
   // Resolve a free org name (label + node), like secureHomeWithGoogle does — unless it is named later (2026-10-28):
   // then no name is looked up or claimed, and the runtime deploys it nameless with its type declared.
   let picked: { label?: string; name?: string; node?: Hex; error?: string } = {};
-  if (!cOpts.nameLater) {
+  const later = !!cOpts.nameLater || NAMES_ROOTED_ELSEWHERE;
+  if (!later) {
     onStep?.('Finding a unique name…');
     picked = (await (await fetch(`/connect/name?base=${encodeURIComponent(base)}${typed?.tld ? `&tld=${encodeURIComponent(typed.tld)}` : ''}`)).json()) as typeof picked;
     if (!picked.label || !picked.name || !picked.node) return { ok: false, error: picked.error ?? 'no free name' };
@@ -2308,7 +2353,7 @@ export async function createOrganizationWithGoogle(
     method: 'POST',
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...csrfHeaders() },
-    body: JSON.stringify(bought || cOpts.nameLater
+    body: JSON.stringify(bought || later
       ? { session: sessionToken, delegate, grantOrg: cOpts.grantOrg, tld: typed?.tld, nameLater: true }
       : { session: sessionToken, label: picked.label, node: picked.node, delegate, grantOrg: cOpts.grantOrg, tld: typed?.tld }),
   });
@@ -2326,8 +2371,8 @@ export async function createOrganizationWithGoogle(
   if (!(await awaitAgentDeployed(childAgent))) {
     return { ok: false, error: `the organization was reported created, but ${childAgent} has no account on the chain — nothing was saved. Try again.` };
   }
-  let childName = cOpts.nameLater ? '' : (b.name || picked.name || '');
-  if (!cOpts.nameLater && bought && typed) {
+  let childName = later ? '' : (b.name || picked.name || '');
+  if (!later && bought && typed) {
     onStep?.('Buying its name…');
     const buy = await buyNameWithGoogle({ sessionToken, person: personAgent, owner: childAgent, label: picked.label!, tld: typed.tld, onStep });
     if (!buy.ok) return { ok: false, error: `${childAgent} exists. ${buy.error}` };
@@ -3216,9 +3261,10 @@ export async function executeCalls(
   sa: Address,
   signHash: SignHash,
   calls: ContractCall[],
-): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string }> {
+  opts: { singleSubmission?: boolean } = {},
+): Promise<{ ok: true; txHash?: Hex } | { ok: false; error: string; uncertain?: true; txHash?: Hex }> {
   if (calls.length === 0) return { ok: true };
-  return executeCall(sa, signHash, buildExecuteBatchCallData(calls));
+  return executeCall(sa, signHash, buildExecuteBatchCallData(calls), opts);
 }
 
 // ─── Spec 410 §1.2 — the ROTATION ceremony's chain primitives ───────────────────────────────────────────────
@@ -3249,7 +3295,7 @@ export async function readCustodyMode(personAgent: Address): Promise<number> {
 
 /** Whether THIS estate can perform the rotation ceremony at all, and why not when it cannot. */
 export function rotationAvailability(): { ok: true } | { ok: false; reason: string } {
-  if (CONTRACTS_GENERATION !== 3 && CONTRACTS_GENERATION !== 4) return { ok: false, reason: `rotation is not available on this estate yet — its contracts are generation ${CONTRACTS_GENERATION}, and the ceremony needs generation 3 or later (spec 410 §1)` };
+  if (CONTRACTS_GENERATION < 3) return { ok: false, reason: `rotation is not available on this estate yet — its contracts are generation ${CONTRACTS_GENERATION}, and the ceremony needs generation 3 or later (spec 410 §1)` };
   return { ok: true };
 }
 
@@ -3260,7 +3306,8 @@ export function rotationAvailability(): { ok: true } | { ok: false; reason: stri
  *  canonical one and is current. Generation 3 has no such concept: nothing to keep. RECOVERY re-affirms nothing. */
 export interface KeptModules { modules: Address[]; delegationManager: Address | null }
 export async function readKeptModules(personAgent: Address): Promise<KeptModules> {
-  if (CONTRACTS_GENERATION !== 4) return { modules: [], delegationManager: null };
+  // Generation 5 (spec 447) keeps generation 4's modules and delegation manager.
+  if (CONTRACTS_GENERATION < 4) return { modules: [], delegationManager: null };
   const pc = createPublicClient({ chain: CHAIN, transport: http('/a2a/rpc') });
   const abi = [
     { type: 'function', name: 'getInstalledModules', stateMutability: 'view', inputs: [{ name: 'moduleTypeId', type: 'uint256' }], outputs: [{ type: 'address[]' }] },
@@ -3297,10 +3344,10 @@ export async function rotateCredential(
   let calls: ContractCall[];
   try {
     const kept = input.kept ?? (await readKeptModules(personAgent));
-    const generation = CONTRACTS_GENERATION === 4 ? 4 : 3;
+    const generation = CONTRACTS_GENERATION >= 4 ? CONTRACTS_GENERATION as 4 | 5 : 3;
     calls = buildRotationBatch({
       scheme: { generation, account: personAgent }, add: input.add, retire: input.retire, reapprove: input.reapprove,
-      ...(generation === 4 ? { reaffirmModules: kept.modules, reaffirmDelegationManager: kept.delegationManager !== null } : {}),
+      ...(generation >= 4 ? { reaffirmModules: kept.modules, reaffirmDelegationManager: kept.delegationManager !== null } : {}),
     });
     for (const w of input.revoke ?? []) {
       const d: Delegation = { delegator: w.delegator, delegate: w.delegate, authority: w.authority, caveats: w.caveats.map((c) => ({ enforcer: c.enforcer, terms: c.terms, args: (c.args ?? '0x') as Hex })), salt: BigInt(String(w.salt)), signature: w.signature };

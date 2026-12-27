@@ -213,7 +213,8 @@ export function NewMemberSetup({
       let res: Awaited<ReturnType<typeof createAgentWithBirthrights>>;
       try {
         res = await createAgentWithBirthrights(
-          { kind: 'person-treasury', label: undefined, parent: person, person, via }, token, setStep,
+          { kind: 'person-treasury', label: undefined, parent: person, person, via,
+            ...(plan.currency && 'chainId' in plan.currency ? {nameLater:true} : {}) }, token, setStep,
         );
       } catch (e) {
         console.warn('[new-member] treasury create threw:', e);
@@ -233,19 +234,21 @@ export function NewMemberSetup({
     // in the member's own name, through the harness, leaving the ordinary funding receipt — so there
     // is one implementation of "put coin in an account" and not a private one for sign-up.
     //
-    // BEST-EFFORT, ALWAYS. An account with nothing in it is a recoverable state (the app can fund
-    // it, the member can fund it, the next connect tries again because the decision is a balance
-    // check); an account they could not finish signing in to is not. So every failure here is a
-    // console warning and nothing else — no error screen, no block.
+    // Seeding never blocks access. A seed-only account can retry after a fresh balance check or skip.
     if (work.seed && plan.currency && treasury.current) {
       const coin = plan.currency;
       const into = treasury.current;
       try {
+        if ('chainId' in coin) {
+          const balance = await coinBalanceOf(coin.asset, into);
+          if (balance === null) throw new Error('Could not check your current test balance.');
+          if (balance > 0n) { setBusy(false); onDone(); return; }
+        }
         setStep(`Adding your ${coin.plural}…`);
         // THE GATE. The registry saying `faucet: true` is the app's claim; this is the chain's
         // answer. A token that is not open-mint is refused here, loudly, before the member is asked
         // to sign anything — the Home must never try to conjure a real asset.
-        if (!(await isOpenMintToken(coin.asset, person, into, coin.initialAmount))) {
+        if (!(await isOpenMintToken(coin.asset, person, into, coin.initialAmount, 'chainId' in coin ? coin.chainId : undefined))) {
           throw new Error('the declared coin is not an open-mint test token');
         }
         const sign = await personSignHash(person, via, token);
@@ -260,6 +263,12 @@ export function NewMemberSetup({
         });
         if (!funded.ok) throw new Error(funded.error);
       } catch (e) {
+        if ('chainId' in coin) {
+          setWork({...work, treasury:false});
+          setBusy(false);
+          setErr('Your treasury is open. We could not confirm the practice funds. Try again or continue without them.');
+          return;
+        }
         console.warn(`[new-member] opening balance not added (their account is empty — ${appName} can fund it, and the next connect tries again):`, e);
       }
     }
@@ -319,6 +328,9 @@ export function NewMemberSetup({
       {/* WHAT THE APP MAY DO WITH THE COIN, with the ceilings, before they agree to it — the same
           sentences the consent sheet shows a moment later (`currencyConsentLines`), so the two
           screens cannot describe the same permission two different ways. */}
+      {opening && coin && 'chainId' in coin && (
+        <p className="onboarding-note">These practice funds have no cash value. {appName} cannot spend from your treasury.</p>
+      )}
       {grantLines && (
         <div className="onboarding-note" data-testid="new-member-coin-grant">
           <p style={{ margin: '0 0 .35rem' }}><strong>{appName} will be able to:</strong></p>
@@ -366,7 +378,7 @@ export function NewMemberSetup({
       {/* THE WAY PAST. Always present once something has failed — a person must never be locked out
           of their own home because a secondary setup step didn't work — and present from the start
           when the app said the name was optional. */}
-      {(err || plan.name === 'optional') && (
+      {(err || plan.name === 'optional' || (coin && 'chainId' in coin)) && (
         <button type="button" className="btn-ghost onboarding-secondary" data-testid="new-member-skip" onClick={onDone}>
           {err ? `Skip for now and continue to ${appName}` : 'Skip for now'}
         </button>

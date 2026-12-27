@@ -1,45 +1,38 @@
 /**
- * Spec 397 §11.1 — the operator's two verbs over a Home MCP's registrations, for a host that registers ITSELF
- * (Meta Muse's custom connector, any MCP host with dynamic registration) and so cannot present the act secret:
+ * Spec 397 §11.1 — a PERSON's two verbs over a Home MCP's registrations, for a host that registers ITSELF (Meta Muse's
+ * custom connector, any MCP host with dynamic registration): she lists them and allows one for scope `act` — FOR
+ * HERSELF — with her own Home session. No operator secret exists; her allowance reaches nobody else.
  *
- *   npx tsx scripts/home-mcp-act-client.mts list                 # every registration: id · name · redirect · when · act
- *   npx tsx scripts/home-mcp-act-client.mts allow <client_id>    # let this registration request scope `act`
- *   npx tsx scripts/home-mcp-act-client.mts deny  <client_id>    # take it back
+ *   npx tsx scripts/home-mcp-act-client.mts list                 # every registration: id · name · redirect · when · act (for her)
+ *   npx tsx scripts/home-mcp-act-client.mts allow <client_id>    # let this registration request scope `act` for her
+ *   npx tsx scripts/home-mcp-act-client.mts deny  <client_id>    # take hers back
  *
- * The secret comes from HOME_MCP_ACT_REGISTRATION_SECRET or ~/.agenticprimitives/home-mcp-act.env; the Worker from
- * HOME_MCP_URL (default: the fixture's). After `allow`, the host re-authorizes with scope `ask act` and the person
- * sees the act consent at her Home.
+ * Her session: a demo person signed in at the Home (`HANDLE`, default the fixture's steward; a development estate's
+ * demo sign-in). A real person does the same from her own browser session. The session is never printed. The Worker
+ * comes from HOME_MCP_URL (default: the fixture's). After `allow`, the host re-authorizes with scope `ask act` and she
+ * signs the act consent at her Home.
  */
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { HOME_MCP } from './fixture.mts';
+import { HOME, HOME_MCP, fixture as fx } from './fixture.mts';
 
-function secret(): string {
-  const fromEnv = process.env.HOME_MCP_ACT_REGISTRATION_SECRET?.trim();
-  if (fromEnv) return fromEnv;
-  try {
-    const txt = readFileSync(`${homedir()}/.agenticprimitives/home-mcp-act.env`, 'utf8');
-    const m = /^HOME_MCP_ACT_REGISTRATION_SECRET=(.+)$/m.exec(txt);
-    if (m?.[1]) return m[1].trim();
-  } catch { /* fall through */ }
-  console.error('no act registration secret: set HOME_MCP_ACT_REGISTRATION_SECRET or write ~/.agenticprimitives/home-mcp-act.env');
+const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
+const [verb, id] = process.argv.slice(2);
+if (!(verb === 'list' || ((verb === 'allow' || verb === 'deny') && id))) {
+  console.error('usage: home-mcp-act-client.mts list | allow <client_id> | deny <client_id>   (HANDLE=<demo person>)');
   process.exit(2);
 }
-const H = { 'x-act-registration': secret(), 'content-type': 'application/json' };
-const [verb, id] = process.argv.slice(2);
-const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
+const si = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: fx.people.steward, client_id: 'demo-web' }) }));
+if (typeof si.homeSession !== 'string' || !si.homeSession) { console.error(`demo sign-in of ${fx.people.steward} returned no Home session: ${si.error ?? si._status ?? 'no error given'}`); process.exit(1); }
+const H = { authorization: `Bearer ${si.homeSession}`, 'content-type': 'application/json' };
 
 if (verb === 'list') {
   const b = await j(await fetch(`${HOME_MCP}/oauth/clients`, { headers: H }));
   if (!b.ok) { console.error(JSON.stringify(b)); process.exit(1); }
+  console.log(`as ${fx.people.steward} (${b.you}):`);
   for (const c of b.clients as Array<{ client_id: string; client_name: string | null; redirect_uris: string[]; created_at: string; act: boolean }>) {
     console.log(`${c.act ? 'ACT ' : '    '}${c.client_id}  ${c.client_name ?? '(unnamed)'}  ${c.redirect_uris.join(' ')}  ${c.created_at}`);
   }
-} else if ((verb === 'allow' || verb === 'deny') && id) {
-  const b = await j(await fetch(`${HOME_MCP}/oauth/clients/${encodeURIComponent(id)}/act`, { method: 'POST', headers: H, body: JSON.stringify({ allow: verb === 'allow' }) }));
-  if (!b.ok) { console.error(JSON.stringify(b)); process.exit(1); }
-  console.log(`${b.client.client_id} (${b.client.client_name ?? 'unnamed'}): act ${b.client.act ? 'ALLOWED — it may now authorize with scope "ask act"' : 'denied'}`);
 } else {
-  console.error('usage: home-mcp-act-client.mts list | allow <client_id> | deny <client_id>');
-  process.exit(2);
+  const b = await j(await fetch(`${HOME_MCP}/oauth/clients/${encodeURIComponent(id!)}/act`, { method: 'POST', headers: H, body: JSON.stringify({ allow: verb === 'allow' }) }));
+  if (!b.ok) { console.error(JSON.stringify(b)); process.exit(1); }
+  console.log(`${b.client.client_id} (${b.client.client_name ?? 'unnamed'}): act for ${fx.people.steward} ${b.client.act ? 'ALLOWED — it may now authorize with scope "ask act" for her' : 'denied'}`);
 }

@@ -36,7 +36,7 @@ function taskNamespace() {
     if (!objects.has(name)) {
       const m = new Map<string, unknown>();
       const storage = { async get(k: string) { return structuredClone(m.get(k)); }, async put(k: string, v: unknown) { m.set(k, structuredClone(v)); }, async delete(k: string) { return m.delete(k); }, async list() { return new Map(m); }, async setAlarm() {}, async getAlarm() { return null; }, async deleteAlarm() {} };
-      objects.set(name, new A2aTaskDO({ storage } as never, env, { verifySignature: async () => true, isRevoked: async () => false, authorityReads: observedActReads({ isValidSig: () => true }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM }) }));
+      objects.set(name, new A2aTaskDO({ storage } as never, env, { authorityReads: observedActReads({ isValidSig: () => true }, { CHAIN_ID: String(CHAIN), DELEGATION_MANAGER: DM }) }));
     }
     return objects.get(name)!;
   };

@@ -27,7 +27,7 @@ import {
   createInMemoryIndexer,
   addressOf,
 } from '@agenticprimitives/identity-directory-adapters';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from './rooted-naming';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { Address } from '@agenticprimitives/types';
 import type { Hex } from 'viem';

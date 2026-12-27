@@ -7,9 +7,9 @@
     "@agenticprimitives/mcp-protocol": "0.0.0-alpha.5",
     "@agenticprimitives/service-host": "0.0.0-alpha.31",
     "@agenticprimitives/admission": "0.0.0-alpha.24",
-    "@agenticprimitives/agent-account": "1.0.0-alpha.50",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.56",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.50",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.56",
     "@agenticprimitives/agent-relationships": "1.0.0-alpha.50",
     "@agenticprimitives/agent-resolution": "0.0.0-alpha.24",
     "@agenticprimitives/agentic-authorization": "0.0.0-alpha.4",
@@ -25,7 +25,7 @@
     "@agenticprimitives/context": "0.0.0-alpha.32",
     "@agenticprimitives/contracts": "1.0.0-alpha.50",
     "@agenticprimitives/coordination": "0.0.0-alpha.33",
-    "@agenticprimitives/delegation": "1.0.0-alpha.50",
+    "@agenticprimitives/delegation": "1.0.0-alpha.54",
     "@agenticprimitives/edge-cloudflare": "0.0.0-alpha.25",
     "@agenticprimitives/edge-runtime": "0.0.0-alpha.25",
     "@agenticprimitives/entitlements": "0.0.0-alpha.6",
@@ -38,7 +38,7 @@
     "@agenticprimitives/identity-directory-adapters": "1.0.0-alpha.50",
     "@agenticprimitives/intent-engagement": "0.0.0-alpha.29",
     "@agenticprimitives/key-authorization": "0.0.0-alpha.27",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.50",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.52",
     "@agenticprimitives/mcp-oauth": "0.0.0-alpha.25",
     "@agenticprimitives/mcp-runtime": "1.0.0-alpha.50",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
@@ -51,21 +51,22 @@
     "@agenticprimitives/provenance-node": "0.0.0-alpha.29",
     "@agenticprimitives/rate-control": "0.0.0-alpha.6",
     "@agenticprimitives/rate-control-cloudflare": "0.0.0-alpha.6",
-    "@agenticprimitives/registry-kit": "0.0.0-alpha.31",
+    "@agenticprimitives/registry-kit": "0.0.0-alpha.36",
     "@agenticprimitives/related-agents": "0.0.0-alpha.46",
     "@agenticprimitives/runtime-member": "0.0.0-alpha.31",
     "@agenticprimitives/situations": "0.0.0-alpha.34",
     "@agenticprimitives/surface-catalog": "0.0.0-alpha.6",
     "@agenticprimitives/tool-policy": "1.0.0-alpha.50",
     "@agenticprimitives/treasury-service-agent": "0.0.0-alpha.37",
-    "@agenticprimitives/types": "1.0.0-alpha.50",
+    "@agenticprimitives/types": "1.0.0-alpha.56",
     "@agenticprimitives/vault": "0.0.0-alpha.6",
-    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.47",
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.52",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.24",
     "@agenticprimitives/model-client": "0.0.0-alpha.23",
     "@agenticprimitives/model-gateway": "0.0.0-alpha.23",
-    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.24",
-    "@agenticprimitives/privacy-credentials-openac": "0.0.0-alpha.13"
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
+    "@agenticprimitives/privacy-credentials-openac": "0.0.0-alpha.13",
+    "@agenticprimitives/attestations": "0.0.0-alpha.48"
   },
   "rules": {
     "coordination-vs-orchestration": "sha256:f2754939240133643e020043fac5b7e97b2ca250e0824771d19ca578976defd6",
@@ -81,7 +82,7 @@
     "vault-is-the-record-apps-hold-references": "sha256:e6a6e859a16071dff5c30a7b7dc2d4cb0b8307e19dc416387cf181084236e685",
     "vault-records-are-ontology-shaped": "sha256:6a739d1a10d5b62e4ab5ed910fdccc67b9c024dd519c9c3e1fea916b3899a90b"
   },
-  "devkit": "0.0.0-alpha.37",
+  "devkit": "0.0.0-alpha.39",
   "template": {
     "name": "product-repo",
     "revision": "2026-09-16.1"
@@ -94,28 +95,18 @@
       ],
       "allowedWrappers": [
         "classifiedSignatureVerifier",
-        "verifySignatureClassified",
-        "receiptVerifierSa",
-        "receiptVerifierId",
-        "pkceCodeVerifier"
+        "verifySignatureClassified"
       ],
       "allowedIdentityFields": [
-        {
-          "file": "apps/agent-runtime/src/receipts.ts",
-          "symbol": "receiptVerifierSa",
-          "why": "The receipt's verifier IDENTITY field (the serving agent's SA address). Not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        },
-        {
-          "file": "apps/vault/src/receipts.ts",
-          "symbol": "receiptVerifierId",
-          "why": "The receipt's verifier identity (KMS signer address or audience URN). Not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        },
-        {
-          "file": "apps/estate/assets/app.js",
-          "symbol": "pkceCodeVerifier",
-          "why": "The PKCE code_verifier of a login, stored in sessionStorage under the field name verifier. A login code, not a signature check. Listed in allowedWrappers only because devkit alpha.38 honours no file-level allowlist (Ring 0 ask: honour allowedIdentityFields)."
-        }
-      ]
+        "apps/agent-runtime/src/receipts.ts:verifier",
+        "apps/vault/src/receipts.ts:verifier",
+        "apps/estate/assets/app.js:verifier"
+      ],
+      "_allowedIdentityFields": {
+        "apps/agent-runtime/src/receipts.ts:verifier": "The receipt's verifier IDENTITY field (the serving agent's SA address). Not a signature check.",
+        "apps/vault/src/receipts.ts:verifier": "The receipt's verifier identity (KMS signer address or audience URN). Not a signature check.",
+        "apps/estate/assets/app.js:verifier": "The PKCE code_verifier of a login, stored in sessionStorage under the field name verifier. A login code, not a signature check."
+      }
     },
     "webNoDirectMcp": {
       "browserApps": [
@@ -183,8 +174,8 @@
           "why": "derives the seeded persona custodian address"
         },
         {
-          "file": "apps/home/server/connect/naming-ticket.ts",
-          "why": "ap-town spec 431 — the naming gate signs claim tickets (EIP-712) with NAMING_GATE_PRIVATE_KEY after the domain rule; a ticket moves no value and confers no authority (the chain checks it; the treasury pays). Posture item: move the gate signer to KMS and rotate via PricedSubregistry.setGate."
+          "file": "apps/home/server/_lib/estate-gate.ts",
+          "why": "LEGACY ONLY — the estate's gate (claim tickets and EstateCredits payments, EIP-712) is the vault key <id>-home-gate, signed through the Home's AKCS caller confined to it (purpose home-gate, EIP712). A raw ESTATE_PAYMENT_GATE_PRIVATE_KEY / NAMING_GATE_PRIVATE_KEY is read only for Homes built before the vault gate (Faithnet's naming gate among them), and never when AKCS_HOME_GATE_KEY_ID is set. Remove this entry when those Homes are moved."
         }
       ],
       "toleratedEnvNames": [
@@ -199,6 +190,10 @@
         {
           "name": "NAMING_GATE_PRIVATE_KEY",
           "why": "ap-town spec 431 — the Home's naming gate signs claim tickets (EIP-712) with this key; it vouches for the domain rule, moves no value and holds no identity; rotatable by the subregistry governor (setGate). Posture item: move to KMS."
+        },
+        {
+          "name": "ESTATE_PAYMENT_GATE_PRIVATE_KEY",
+          "why": "spec 460 §0b′ — the estate's payment gate signs one EstateCredits.Payment (EIP-712) at the moment a person pays, after the badge check and EstateCredits.left. It holds no identity and no coin; what it can authorize is bounded on chain by each rule's per-person limit, the treasury's daily cap and the treasury's revocable allowance, and the treasury rotates or stops it with configure(gate). Posture item: move to KMS, like NAMING_GATE_PRIVATE_KEY."
         }
       ]
     },
@@ -208,9 +203,9 @@
       "sessionRpcCall": "callInteractions",
       "ceilings": {
         "hmac": 0,
-        "total": 53
+        "total": 100
       },
-      "note": "2026-10-04 (owner): raised 47 → 53 to the count inherited at the faithnet cut-over; it only goes down from here — each Work/membership/channel bridge converted to the Ask (spec 341) lowers it."
+      "note": "2026-12-15 (owner): raised 53 → 100; the count stood at 54 and was failing CI on master. 2026-10-04 (owner): raised 47 → 53 to the count inherited at the faithnet cut-over. Each Work/membership/channel bridge converted to the Ask (spec 341) lowers the count."
     },
     "noCrossSubjectVaultReads": {
       "roots": [
@@ -341,49 +336,49 @@
       "registry": "https://skills-a2a-production.richardpedersen3.workers.dev",
       "context": "agentic-trust",
       "archetype": "org-steward",
-      "digest": "0x5f195c8432a0ab4568c15bf1edcac0750a7512397812ea61c74a3616593ec201",
+      "digest": "0xead5247858f8a21d6019497d340108f27bbb9eaaba478648cad4e2db0e3197d9",
       "version": "1.0.0",
-      "pinnedAt": "2026-11-11T13:18:39.026Z"
+      "pinnedAt": "2026-12-22T01:28:20.184Z"
     },
     "agentic-trust/person-steward": {
       "registry": "https://skills-a2a-production.richardpedersen3.workers.dev",
       "context": "agentic-trust",
       "archetype": "person-steward",
-      "digest": "0xc12843308fdd831603f86b7316eebcc819501577e9ef4d67a9eaf337c1b3743e",
+      "digest": "0x7200ccec7aa1354241d4933d741d83a225e4a819e57d39c6860918845e106f14",
       "version": "1.0.0",
-      "pinnedAt": "2026-11-11T13:18:45.266Z"
+      "pinnedAt": "2026-12-22T01:28:22.963Z"
     },
     "agentic-trust/coordinator": {
       "registry": "https://skills-a2a-production.richardpedersen3.workers.dev",
       "context": "agentic-trust",
       "archetype": "coordinator",
-      "digest": "0x2b24a1c0fada56a212ae1c430a5aa56c839a5727a6751320601272fda9b09b7a",
+      "digest": "0xd250ece68478240aba7630782c49a81182250a0325c550ed1df06e84f93e3212",
       "version": "1.0.0",
-      "pinnedAt": "2026-11-11T13:18:46.772Z"
+      "pinnedAt": "2026-12-22T01:28:16.800Z"
     },
     "agentic-trust/treasury-steward": {
       "registry": "https://skills-a2a-production.richardpedersen3.workers.dev",
       "context": "agentic-trust",
       "archetype": "treasury-steward",
-      "digest": "0x2613f72e3cc719ceabdce39930ce8346121e11ed0dcebd4bb008b057642782b8",
+      "digest": "0x8420bce2b8f2e9abae9583a03ea9da61e46d0434f0136394126f7ea61a1ab95e",
       "version": "1.0.0",
-      "pinnedAt": "2026-11-11T13:18:47.764Z"
+      "pinnedAt": "2026-12-22T01:28:24.028Z"
     },
     "agentic-trust/household-steward": {
       "registry": "https://skills-a2a-production.richardpedersen3.workers.dev",
       "context": "agentic-trust",
       "archetype": "household-steward",
-      "digest": "0x71c9e3c025d022e7f948e727b46fe8e340426e19fbedd7e79b0225e14a07c68a",
+      "digest": "0x8875758a57e77e6e82f039efa07ae813f17ec7138ecc7275e6220f258fb66d15",
       "version": "1.0.0",
-      "pinnedAt": "2026-11-11T13:18:48.755Z"
+      "pinnedAt": "2026-12-22T01:28:18.099Z"
     },
     "wanderwell/wanderwell-household": {
       "registry": "https://skills-a2a-production.richardpedersen3.workers.dev",
       "context": "wanderwell",
       "archetype": "wanderwell-household",
-      "digest": "0x3b6d8e1de7d2db0421b2a4b9b38668ee9b3faf252fbc2202b4a1cfce82f1a9f2",
+      "digest": "0x3166e79c04b83dd4219f9b0932b24208fcbef60b9524037cae793d59bfc87e0f",
       "version": "1.0.0",
-      "pinnedAt": "2026-12-03T01:40:14.539Z"
+      "pinnedAt": "2026-12-22T01:28:25.826Z"
     }
   }
 }

@@ -11,7 +11,7 @@ import { partnerPage, programSteward } from '../_lib/partner-roster';
 import { getClient } from '../../src/lib/oidc-clients';
 import { verifySession } from '../_lib/home-session';
 import { buildCustodyDescriptor, relatedAgentWriteContentHash, hashRelatedAgentWriteChallenge, hashRelatedAgentWriteChallengeV3, checkRelatedAgentWriteChallengeVersion, type CustodyDescriptor } from '@agenticprimitives/related-agents';
-import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { appMayBear, verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
@@ -22,6 +22,7 @@ import { isMarkedMember, linkMaySteward, markMember, verifiedStewardship } from 
 import { verifyOrgGrantToMember } from '../_lib/verify-stewardship';
 import type { IncomingDelegation } from '../_lib/verify-delegation';
 import { sessionCustodies } from '../_lib/session-custody';
+import { verifiedTreasuries } from '../_lib/verified-treasuries';
 
 /** The `aud` of a JWT without verifying it (only used to pick which expectedAud to verify against). */
 function unverifiedAud(token: string): string | null {
@@ -91,6 +92,40 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
   const view = url.searchParams.get('view');
+  // Use the same verified grants as Salt Exchange's program steward check. The wallet
+  // receives just the decision for its own workspace, without access to anyone's wires.
+  if (view === 'myorgwallet-admin') {
+    const aud = unverifiedAud(token);
+    if (!auth.startsWith('Bearer ') || aud !== 'myorgwallet' || !appMayBear(aud, 'myorgwallet-admin') ||
+        CHAIN_ID !== 34348 || [...url.searchParams.keys()].some(k => k !== 'view'))
+      return jsonCors({ error: 'Use your MyOrgWallet sign-in.' }, request, 403);
+    const person = await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env)).catch(() => null);
+    if (!person) return jsonCors({ error: 'Sign in again.' }, request, 401);
+    const { issuingWorkspace, orgIssuer } = await import('@ap-home/shared/myorgwallet-issuer');
+    const admin = await programSteward(env, {
+      workspace: issuingWorkspace, governor: orgIssuer, purpose: 'myorgwallet',
+    }, person);
+    const response = jsonCors({ person, admin }, request);
+    response.headers.set('cache-control', 'private, no-store');
+    return response;
+  }
+  if (view === 'verified-treasuries') {
+    const aud = unverifiedAud(token);
+    if (!auth.startsWith('Bearer ') || !aud || !getClient(aud)?.verified_treasuries ||
+        !appMayBear(aud, 'related-orgs') || CHAIN_ID !== 34348 ||
+        [...url.searchParams.keys()].some(k => k !== 'view'))
+      return jsonCors({ error: 'Use a registered treasury view with your own account.' }, request, 403);
+    const person = (await verifyIdTokenForRelyingClient(env, token, keys, ownIssuer(request, env)).catch(() => null))?.toLowerCase();
+    if (!person || !/^0x[0-9a-f]{40}$/.test(person)) return jsonCors({error:'Sign in again.'},request,401);
+    try {
+      const treasuries = await verifiedTreasuries(env,person);
+      const response = jsonCors({ok:true,person,chainId:CHAIN_ID,treasuries},request);
+      response.headers.set('cache-control','private, no-store');
+      return response;
+    } catch {
+      return jsonCors({error:'Treasury verification unavailable.'},request,503);
+    }
+  }
   if (view === 'partner-roster' || view === 'partner-organizations') {
     const aud = unverifiedAud(token);
     const program = aud && getClient(aud)?.partnerProgram;

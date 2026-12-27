@@ -8,10 +8,12 @@
 
 /** Home API routes an app's OWN id_token may be presented to, when its curated entry lists them (`home_api_bearer`).
  *  Each names a route family: `org-invite` covers every steward route that reads its caller through
- *  `callerFromInviteAuth` (invite, predict, decide, remove, agent); `friend-invite` covers its email, lookup and claim. */
+ *  `callerFromInviteAuth` (invite, predict, decide, remove, agent); `friend-invite` covers its email, lookup and claim.
+ *  `org-badges` is read-only: the verified MyOrgWallet badges of one organization the person stewards, and nothing else
+ *  of its library. */
 export type HomeApiBearerRoute =
-  | 'governing-organizations' | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
-  | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token' | 'linkedin-badge';
+  | 'governing-organizations' | 'myorgwallet-admin' | 'related-orgs' | 'app-invite' | 'org-invite' | 'library' | 'channels' | 'inbox' | 'friend-invite' | 'findable'
+  | 'profile' | 'household-stewards' | 'uupg-alliance-request' | 'session-token' | 'linkedin-badge' | 'account-badge' | 'org-badges' | 'person-badges' | 'name-search';
 
 /** A relying app registered with this trust site (the OIDC client registry, configured). */
 export interface RelyingApp {
@@ -22,6 +24,10 @@ export interface RelyingApp {
    *  entries only — a member-registered app is never looked up here, so registering an app buys no bearer. Absent =
    *  none. Checked by `appMayBear` (server/_lib/person-bearer.ts). */
   home_api_bearer?: readonly HomeApiBearerRoute[];
+  /** Restrict a relying app to email invitations sent through that app. Claims stay at Home. */
+  isolated_friend_invites?: boolean;
+  /** Allow the signed-in person to read the verified treasury address projection. */
+  verified_treasuries?: boolean;
   /** Exact-match redirect URIs (no substring/prefix — CN-1). */
   redirect_uris: string[];
   allowed_scopes: string[];
@@ -190,6 +196,21 @@ export interface RelyingApp {
   serviceAgentConfig?: {
     a2aBase: string;
   };
+  /** An app that may ask, at `/wallet-record`, for a credential the MyOrgWallet workspace issues into a vault of the
+   *  person who approves it. Home accepts the request only from this app's registered origins and returns the receipt to
+   *  `returnPath` on the origin that asked. `badgesOnly` limits the app to asking for one credential to be issued: it
+   *  cannot list, import or publish what a vault holds. */
+  walletRecordConfig?: {
+    returnPath: string;
+    badgesOnly?: boolean;
+  };
+  /** The playbook the `workspace-playbook` ceremony assigns to this app's workspace: the Skills CONTEXT and ARCHETYPE
+   *  whose compiled definition the steward approves. CURATED here, never taken from the request, so an app cannot ask
+   *  a steward to approve some other behaviour (src/home/workspace-playbook.ts). */
+  workspacePlaybookConfig?: {
+    context: string;
+    archetype: string;
+  };
   /** A relying app that keeps a KIT-BUILT REGISTRY (spec 279) its organizations list into: an `org-create` that
    *  carries `registry_entry` ends with the org registered there (`src/lib/mission-registry.ts`). The registry
    *  id is CURATED here, never taken from the request — a write signed by the org's own account must not be
@@ -283,7 +304,9 @@ export interface NewMemberOnboarding {
  * EVERY FIELD BUT `asset` AND `name` IS OPTIONAL, and every omission means "don't".
  */
 export interface MemberCurrency {
-  /** The ERC-20 this app's members transact in. MUST equal `paymentConfig.asset` (see above); a
+  /** Optional seed-only test chain. This mode cannot create a payment leg or a spend grant. */
+  faucet_only_chain?: number;
+  /** With a spend mandate this MUST equal `paymentConfig.asset` (see above); a
    *  disagreement, a missing `paymentConfig`, the zero address or anything that is not a 20-byte hex
    *  address all switch the capability off rather than guessing. */
   asset: `0x${string}`;

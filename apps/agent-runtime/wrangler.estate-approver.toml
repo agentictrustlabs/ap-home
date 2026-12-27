@@ -1,0 +1,39 @@
+# The estate's issuance approver (Ring 0 spec 465 §6.2.3): `src/evidence/estate-approver-worker.ts`.
+# A private Worker: no route, no workers.dev host. Only the estate authority Worker binds it (`ESTATE_APPROVER`).
+# A template. An estate's release replaces every `replace-` name and sets the variables and secrets named in the
+# entrypoint's `EstateApproverEnv`. Nothing here is a secret.
+name = "replace-estate-approver"
+main = "src/evidence/estate-approver-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+# The issuer vault host's approver interface: `kept(operation, token)` and `approvedBadge(operation, facet, token)`.
+[[services]]
+binding = "ESTATE_MEMBERSHIP_HOST"
+service = "replace-estate-vault"
+entrypoint = "EstateMembershipHost"
+
+# The town's accreditation walk and its finality service (ap-town).
+[[services]]
+binding = "MEMBERSHIP_ACCREDITATION"
+service = "replace-town-accreditation"
+[[services]]
+binding = "TOWN_FINALITY"
+service = "replace-town-finality"
+
+# The kept children and the mailbox receipt ledger. Serving plane only.
+[[durable_objects.bindings]]
+name = "APPROVER_STATE"
+class_name = "EstateApproverState"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["EstateApproverState"]
+
+# Variables (data): AUTHORITY_CONFIG, APPROVER_CALLER, ISSUANCE_STANDING, ISSUER, ACCREDITATION,
+#   UNIVERSAL_SIGNATURE_VALIDATOR, TOWN_EPOCH, AKCS_BASE_URL, AKCS_TENANT_ID, AKCS_APPROVER_KEY_ID,
+#   MAILBOX_RECEIPT_JWK, MAILBOX_RECEIPT_ESTATE, MAILBOX_RECEIPT_ORIGIN,
+#   MAILBOX_RECEIPT_AUDIENCE.
+# Secrets: RPC_URL, ESTATE_MEMBERSHIP_HOST_TOKEN, AKCS_APPROVER_TOKEN.

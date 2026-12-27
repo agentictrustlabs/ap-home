@@ -10,7 +10,7 @@
 // "one-time-code" keep the OS keyboard + SMS autofill working; the code auto-verifies on digit 6.
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../../context/session';
-import { secureHomeNoName, activateVault } from '../../home/onboarding';
+import { secureHomeNoName } from '../../home/onboarding';
 import { seedImpactProfileFields } from '../../profile-store';
 
 /** As-you-type display formatting for NANP numbers; anything led by `+` (or too long) is left alone. */
@@ -85,9 +85,8 @@ export function PhoneAuthCard({ onLinked }: { /** Called with the verified addre
           // Phone-bootstrap: this phone owns a KMS-custodied home. Secure it on-chain (no gesture), then
           // open the session. Add a passkey from Security & Recovery for the durable credential.
           setNote('Securing your home…');
-          const res = await secureHomeNoName({ token: d.token }, { claimPendingNameVia: 'phone' });
+          const res = await secureHomeNoName({ token: d.token }, { claimPendingNameVia: 'phone', playbookLater: true });
           if (!res.ok) throw new Error(res.error);
-          void activateVault(res.home.address, 'phone', { token: d.token }); // spec 278 — best-effort vault
         }
         const p = await openSession(d.token, 'phone', false);
         onLinked?.(phone);

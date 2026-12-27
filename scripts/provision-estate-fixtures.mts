@@ -3,6 +3,9 @@
  *
  *   FIXTURE_JSON=scripts/split/ap-home-fixture.json npx tsx scripts/provision-estate-fixtures.mts [--dry-run]
  *
+ * FAITHCHAIN'S (CHAIN_NAME, `.org`/`.treasury` names). A one-click estate on a town that publishes a descriptor
+ * (generation 5, names rooted at AP Commons) uses scripts/provision-gate-fixture.mts, which also WRITES the fixture.
+ *
  * For the estate the live gates run against (spec 399 §5.5 — seven green nights), the fixture file names WHO plays
  * each role and this script makes it true, idempotently, through each person's OWN Ask with plans supplied:
  *   1. the steward charters `org` and `peerOrg` (`organization.create`, parent = the steward's own agent);

@@ -169,6 +169,13 @@ async function readChannels(person: Address): Promise<ChannelV1[]> {
   return rec && rec.v === 1 && Array.isArray(rec.items) ? rec.items : [];
 }
 
+/** The person's verified email addresses (Security → Sign-in), newest first, unlinked ones left out. */
+export const verifiedEmailsOf = (items: ChannelV1[]): string[] =>
+  [...new Set(items.filter((c) => c.kind === 'email' && !c.unlinkedAt && c.value).sort((a, b) => b.linkedAt.localeCompare(a.linkedAt)).map((c) => c.value.trim().toLowerCase()))];
+export async function readVerifiedEmails(person: Address): Promise<string[]> {
+  return verifiedEmailsOf(await readChannels(person));
+}
+
 /**
  * Gather and join. Reads that fail are NAMED in `unknown` and the rest still renders (398 §6.3) — except the chain
  * counts, which are the set itself: without them the page says Unknown and nothing else.

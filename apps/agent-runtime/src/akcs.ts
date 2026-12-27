@@ -5,6 +5,7 @@
 // AKCS_TOKEN to a short-lived static token minted by the AKCS CLI (`faithkms: just demo-stack-init`);
 // a real deployment wires a workload TokenProvider instead of a static secret.
 
+import { identityOnce } from './key-service-identity.js';
 import {
   loadSecret,
   staticTokenProvider,
@@ -54,6 +55,7 @@ export function agenticKmsConfig(
     tenantId: required(env, 'AKCS_TENANT_ID'),
     tokenProvider: staticTokenProvider(loadSecret<'akcs-token'>(required(env, 'AKCS_TOKEN'))),
     acceptedProtectionLevels: levels,
+    fetch: identityOnce(),
     ...(opts.envelopePurpose ? { envelopePurpose: opts.envelopePurpose } : {}),
     ...(opts.signingPurpose ? { signingPurpose: opts.signingPurpose } : {}),
     ...(opts.chainId ? { chainId: opts.chainId } : {}),
@@ -88,7 +90,7 @@ export function custodyDerivationOpts(
 }
 
 /** The HOLDER caller's config (private-scripture W3): the same key service and tenant, under `AKCS_HOLDER_TOKEN` — a caller
- *  that may create keys and sign `ES256_SHA256` presentations and nothing else, so the runtime's main caller never creates keys. */
+ *  for device provisioning. Only the authority carries the separate presentation-signing caller. */
 export function holderKmsConfig(env: AkcsEnv & { AKCS_HOLDER_TOKEN?: string }): AgenticKmsConfig {
   const token = env.AKCS_HOLDER_TOKEN?.trim();
   if (!token) throw new Error('[demo-a2a] the reader pass needs AKCS_HOLDER_TOKEN, the holder caller (no fallback to the runtime caller)');

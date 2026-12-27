@@ -3,8 +3,11 @@
 // the pieces that become left-nav items under Manage: Profile, Members, Records, Access. Each is a real
 // route so the sidebar's exact-path active state works; each renders the relevant OrgDetail export over
 // the person↔org delegations. One shared loader for the MyOrg record.
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
+import { CredentialBadges, type BadgeSources } from '../CredentialBadges';
+import { libraryBadgeReader } from '../../../lib/credential-badge-sources';
+import { vaultListWithDelegation, vaultReadWithDelegation } from '../../../lib/vault-client';
 import { useSession } from '../../../context/session';
 import { SectionShell } from '../SectionShell';
 import { OrgInvitePanel } from '../OrgInvitePanel';
@@ -118,6 +121,32 @@ export function OrgRecordsSection({ orgSa }: { orgSa: string }) {
           delegation={record.membershipDelegation}
         />
       )}
+    </SectionShell>
+  );
+}
+
+// ── Credentials — the organization's badges: credentials it HOLDS (read over the stewardship delegation, like Records) ─
+export function OrgCredentialsSection({ orgSa }: { orgSa: string }) {
+  const { session, agentAddress } = useSession();
+  const { record, loaded, token } = useOrgRecord(orgSa);
+  const delegation = record?.stewardshipDelegation ?? null;
+  const sources = useMemo<BadgeSources | null>(() => {
+    if (!delegation) return null;
+    return {
+      holder: orgSa.toLowerCase(),
+      listVault: () => vaultListWithDelegation(delegation),
+      readVault: (t) => vaultReadWithDelegation(delegation, t),
+      ...(token && agentAddress ? { listLibrary: libraryBadgeReader(token, agentAddress as Address, orgSa as Address) } : {}),
+    };
+  }, [delegation, orgSa, token, agentAddress]);
+  if (!session) return <NotSignedIn title="Credentials" />;
+  if (!loaded) return <Loading title="Credentials" />;
+  if (!record) return <NoRecord title="Credentials" />;
+  return (
+    <SectionShell title="Credentials" description="Verifiable credentials other agents issued to this organization, and what backs each one.">
+      {sources
+        ? <CredentialBadges sources={sources} whose="this organization's" />
+        : <p className="manage-card-blurb">No stewardship delegation — can&rsquo;t read the org&rsquo;s vault.</p>}
     </SectionShell>
   );
 }

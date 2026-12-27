@@ -88,6 +88,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -121,7 +126,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-treasury-fund",
         "version": "0",
-        "contractDigest": "0x220a59a3d4226bb06ae5f0a238e378273880bc74125889c7bda2cf5026fbc287"
+        "contractDigest": "0xb12e22b848c4388df309bb4fe31fc9f062c62ff386862dd2e8e97f408b83d495"
       }
     },
     {
@@ -157,6 +162,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -212,7 +222,7 @@
       "source": {
         "skillId": "skill:agentic-trust/treasury-payment-execute",
         "version": "0",
-        "contractDigest": "0x5db3b737c9dce2d9dcbdb1d2dfa8a6a60ad82eed86b835fea9f4f3e57183a9ce"
+        "contractDigest": "0x578b28cf0e59aaaf506028d10ffd91ed807fb3b9d408abd2e8483e97719bc86d"
       }
     },
     {
@@ -245,6 +255,11 @@
         "navigationTarget": "messages"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "message"
       },
@@ -292,7 +307,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-message-send",
         "version": "0",
-        "contractDigest": "0xe08dfb9b507dc9b0688fecd2e82e610e8efd5326a9a04509acfe222823fabfa1"
+        "contractDigest": "0x2252fd868888b500c88f89072e7428b2aa4b9bad3be493905774231470285749"
       }
     },
     {
@@ -324,6 +339,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "membership"
       },
@@ -350,7 +370,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-treasury-charter",
         "version": "0",
-        "contractDigest": "0x5675a17789be482b0bc0b984b6bbef0a2cd257ff0e91b3aae71a05bb30076905"
+        "contractDigest": "0x576b75335a33da368155fe1e34b631980dd736a623473c7678dbce072ee0064e"
       }
     },
     {
@@ -439,6 +459,11 @@
         "navigationTarget": "members"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "membership"
       },
@@ -471,7 +496,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-membership-invite",
         "version": "0",
-        "contractDigest": "0xd374bf750b36c3b60806f4e73d658663fa7ba9b324f703506aff5b4bf5296787"
+        "contractDigest": "0x540ccd005180829906d52dde54002ed14a81d2c7779e3481eb656885d3b920b7"
       }
     },
     {
@@ -503,6 +528,11 @@
         "navigationTarget": "agents"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "membership"
       },
@@ -530,7 +560,7 @@
       "source": {
         "skillId": "skill:agentic-trust/team-charter",
         "version": "0",
-        "contractDigest": "0x5512c4e51ded410ba6f212f164462e291e6f2f9559d29e0dc2525bf2ca0153b2"
+        "contractDigest": "0xd03f8aceae1aab7ac8289209c1e749bf98336eb64e3d5f477a8435196fa73c94"
       }
     },
     {
@@ -569,6 +599,11 @@
         "navigationTarget": "treasuries"
       },
       "idempotency": "one-per-resource-version",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -595,7 +630,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-primary-payee",
         "version": "0",
-        "contractDigest": "0x791d362e23e8460d7a384cba045d43db5c8e52b5f4af958ada2313a4ebd32d06"
+        "contractDigest": "0x217990316f178931b11fd1954d7e73105893e31ccb7e6b1c74aaeb14d52a053d"
       }
     },
     {
@@ -631,6 +666,11 @@
         "navigationTarget": "settings"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -662,7 +702,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-access-revoke",
         "version": "0",
-        "contractDigest": "0xd4fb77f37ea2b199d01b7a49100ac585fd280785f8beb10effb4ebe5625dc9cc"
+        "contractDigest": "0x5cf03a26fd7cdb54c56749c02ca083bbaa70285fc03107e9636ecb606a18e0f7"
       }
     },
     {
@@ -822,6 +862,11 @@
         "navigationTarget": "work"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -856,7 +901,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-contribution-propose",
         "version": "0",
-        "contractDigest": "0x6c9d881de28106b05230d0c1aa63a6ec3dd412e9e3175099e66b104d5015a469"
+        "contractDigest": "0x3d04f555305eac86948aff8082d60898b0ad39ff036726de0447510a109d67a6"
       }
     },
     {
@@ -905,6 +950,11 @@
         "navigationTarget": "work"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -938,7 +988,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-contribution-allocate",
         "version": "0",
-        "contractDigest": "0xa555279d17af7d5b98ec240816473e33b29e96d28df88cf7fc28416cff07da7d"
+        "contractDigest": "0xa27e2adf5fcd714ebb70f9d35361dce3287da3294f7355e2e7d880e9a923863e"
       }
     },
     {
@@ -1028,6 +1078,11 @@
         "navigationTarget": "agents"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT15S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "membership"
       },
@@ -1069,7 +1124,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-service-charter",
         "version": "0",
-        "contractDigest": "0x480d6c770299d554fccb3e08a0599c25223ffb1da57cd365faa00f59642c205e"
+        "contractDigest": "0xd48e2a7ec812aa39d18045d6c34c372b6b5a2c68cb18b1fa41b84120bdc54359"
       }
     },
     {
@@ -1113,6 +1168,11 @@
         "navigationTarget": "work"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -1150,7 +1210,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-endeavor-milestone",
         "version": "0",
-        "contractDigest": "0x3692ae582fd1e33ce84e9911cdcfe06d6e0e3d05a6157de46c335ef437708d94"
+        "contractDigest": "0xa704bade00a61ecc212c968ec46d07517489d937b0af314e29cd475dc55e6038"
       }
     },
     {
@@ -1210,6 +1270,11 @@
         "navigationTarget": "work"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "decision"
       },
@@ -1251,7 +1316,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-endeavor-decision-request",
         "version": "0",
-        "contractDigest": "0xec04cd2f91283bdce49317d5a1d7566a6b624485499ed48597a6c261b7d1b54e"
+        "contractDigest": "0x2d4f1bb7f3a6d5639e84e8b409c49574264af2b2ce47f00cb8f9cf1d1aef86b9"
       }
     },
     {
@@ -1300,6 +1365,11 @@
         "navigationTarget": "work"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "decision"
       },
@@ -1350,7 +1420,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-endeavor-decide",
         "version": "0",
-        "contractDigest": "0x19fa414eb198b3ad232c5875f79548053ad47f1aebb6d439d6b1962013bfdb47"
+        "contractDigest": "0x141e2527083e200910bc3f3e9466290b86e8cdcb8838c173b2f9356b9490aaac"
       }
     },
     {
@@ -1392,6 +1462,11 @@
         ]
       },
       "idempotency": "one-per-resource-version",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -1440,7 +1515,7 @@
       "source": {
         "skillId": "skill:agentic-trust/person-standing-instruction",
         "version": "0",
-        "contractDigest": "0xa7412e65c628fc8101a6331129a8d64e15d1b410679423937f61f9e60e37bfca"
+        "contractDigest": "0x5f566f11cb772703ac8d5e1fd4ce10d4a1d56838d5628716750ea4ca3807c4cc"
       }
     },
     {
@@ -1743,6 +1818,11 @@
         "navigationTarget": "work"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -1779,7 +1859,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-commitment-withdraw",
         "version": "0",
-        "contractDigest": "0x3759328f436bf6361aebf7ff983585f341ee564edf0c98ce3dca27b24c812822"
+        "contractDigest": "0xfec2d5faa7262eb5cf036a84baf11a2b3b8ea2db3588a609502f95ac03432352"
       }
     },
     {
@@ -1823,6 +1903,11 @@
         "navigationTarget": "work"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -1859,7 +1944,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-commitment-reallocate",
         "version": "0",
-        "contractDigest": "0x38fd7f1a07fbf40860f7a7da912b65d97aee2ddda67f159c59008a28178a6365"
+        "contractDigest": "0x6b38e6c510652b342992d1f5498332d259083c7aa80a93305e197a679ddcd90c"
       }
     },
     {
@@ -1903,6 +1988,11 @@
         "navigationTarget": "work"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -1944,7 +2034,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-step-satisfy",
         "version": "0",
-        "contractDigest": "0xa1092989439296cf9029099ef129a90d74dc572e953fb23728ab5c440544979d"
+        "contractDigest": "0xfa4d90d3f621a131a2cdb970dc76cb78d37849dc4b1dc0f71328c4e42391162f"
       }
     },
     {
@@ -2109,6 +2199,11 @@
         "navigationTarget": "activities"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "never",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -2125,7 +2220,7 @@
       "source": {
         "skillId": "skill:agentic-trust/github-pr-open",
         "version": "0",
-        "contractDigest": "0xb3c5bdc49ba0aa5a7708c55fa2e3e226d9896a4ebc98d7551531a23457e7a83d"
+        "contractDigest": "0x018d87d11159e9491a55279e66fcc1e78afd6a0d6812c12e3b12144b15946ae2"
       }
     },
     {
@@ -2168,6 +2263,11 @@
         "navigationTarget": "activities"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "never",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "message"
       },
@@ -2185,7 +2285,7 @@
       "source": {
         "skillId": "skill:agentic-trust/github-pr-comment",
         "version": "0",
-        "contractDigest": "0xa1a363644f60fbb8b97b82853ba48c775ed3169fa82feb91f5d797be4f8b5aa7"
+        "contractDigest": "0xd37191f936e777b1150d37ab798fa4e2882d6040af746d6479c13fbceb242cc6"
       }
     },
     {
@@ -2281,6 +2381,11 @@
         "navigationTarget": "activities"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "never",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -2297,7 +2402,7 @@
       "source": {
         "skillId": "skill:agentic-trust/github-pr-merge",
         "version": "0",
-        "contractDigest": "0x1830250d6155043ba417d9d8e226e03d55b5934cd0bc670a0b1c5c91d45bf3af"
+        "contractDigest": "0x171be51b222010ebb49734f87f7117facdbf2576fae3fda0c1c2347f26eed879"
       }
     },
     {
@@ -2343,6 +2448,11 @@
         "navigationTarget": "build"
       },
       "idempotency": "one-per-request",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "never",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "artifact"
       },
@@ -2391,7 +2501,7 @@
       "source": {
         "skillId": "skill:agentic-trust/build-run",
         "version": "0",
-        "contractDigest": "0x2453126e375e4d376dcbbe63a40b2ed30a8d0b609441e72a3d972b8cb3ecf655"
+        "contractDigest": "0x9177cecaa0cdfc33013e21ab895da7d0ad56c07c35f3f47171f0ff8e0e83f5c6"
       }
     },
     {
@@ -2755,6 +2865,11 @@
         "navigationTarget": "build"
       },
       "idempotency": "one-per-resource-version",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "never",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -2780,7 +2895,7 @@
       "source": {
         "skillId": "skill:agentic-trust/build-promote",
         "version": "0",
-        "contractDigest": "0xed5cb260b0a707da974917bbbf1763848afa97169931e81bf5351a6e011a5657"
+        "contractDigest": "0x6567f1a86e233774f245e70a7209444b933c767cb1367dc6a29cbacf5bee091a"
       }
     },
     {
@@ -2975,6 +3090,11 @@
         "navigationTarget": "library"
       },
       "idempotency": "replay-safe",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -2998,7 +3118,7 @@
       "source": {
         "skillId": "skill:agentic-trust/library-file-save",
         "version": "0",
-        "contractDigest": "0x6bf760c57e8843bd027a8a6dbfbf27bd2113887e4942a70e59c2a74d7b48f789"
+        "contractDigest": "0x8313c36ac0ef70403fc9b1ab0645be0099f7da39f8e95631634c99a16d844261"
       }
     },
     {
@@ -3050,6 +3170,11 @@
         "navigationTarget": "library"
       },
       "idempotency": "replay-safe",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -3073,7 +3198,7 @@
       "source": {
         "skillId": "skill:agentic-trust/library-file-visibility",
         "version": "0",
-        "contractDigest": "0xcbdc298bb6e10f7712cbf0a11973b9df5afa3b3226daf34617f4bdb98e33043f"
+        "contractDigest": "0x524793c60fc99b2fa262c6f8f2fcfc6166a55ac0021ef2ef0737308bc9cdc3db"
       }
     },
     {
@@ -3115,6 +3240,11 @@
         "navigationTarget": "library"
       },
       "idempotency": "replay-safe",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "receipt"
       },
@@ -3137,7 +3267,7 @@
       "source": {
         "skillId": "skill:agentic-trust/library-file-publish",
         "version": "0",
-        "contractDigest": "0x693d1b587246254c0f4aacbc085ffc1cae948b4d98bf1bcd7c29fbc1bb38b54c"
+        "contractDigest": "0x88b3b21bb5a9382c894afa0abac7aeb56d580e0e054a22bbaee1f5ceaf7437f3"
       }
     },
     {
@@ -3270,6 +3400,11 @@
         "navigationTarget": "members"
       },
       "idempotency": "replay-safe",
+      "adapter": {
+        "verificationWindow": "PT0S",
+        "retry": "idempotent-by-key",
+        "cancellation": "none"
+      },
       "result": {
         "kind": "membership"
       },
@@ -3312,7 +3447,7 @@
       "source": {
         "skillId": "skill:agentic-trust/org-member-role-set",
         "version": "0",
-        "contractDigest": "0xbfae6362c8145c1301539b9725b8246c59b41725bd98d9732bef336b0a8e7961"
+        "contractDigest": "0x7741c767d63f250dd639b8e4804a90290ad4ccf9b562a220abaae67ecdef0ad6"
       }
     }
   ],
@@ -3416,55 +3551,55 @@
     ]
   },
   "sourceCommitments": {
-    "skill:agentic-trust/person-message-send": "0xe08dfb9b507dc9b0688fecd2e82e610e8efd5326a9a04509acfe222823fabfa1",
-    "skill:agentic-trust/person-treasury-charter": "0x5675a17789be482b0bc0b984b6bbef0a2cd257ff0e91b3aae71a05bb30076905",
+    "skill:agentic-trust/person-message-send": "0x2252fd868888b500c88f89072e7428b2aa4b9bad3be493905774231470285749",
+    "skill:agentic-trust/person-treasury-charter": "0x576b75335a33da368155fe1e34b631980dd736a623473c7678dbce072ee0064e",
     "skill:agentic-trust/person-records-read": "0x4a382d31db6bb2181bba65c1d82512ee7b4628ff744f537ce99a7e393e2dfb91",
     "skill:agentic-trust/person-membership-read": "0xd6d2632e2f8710dc4f31f7076e36fc76dfd1c307853d48f7b03e76eb43289f31",
-    "skill:agentic-trust/person-treasury-fund": "0x220a59a3d4226bb06ae5f0a238e378273880bc74125889c7bda2cf5026fbc287",
-    "skill:agentic-trust/person-membership-invite": "0xd374bf750b36c3b60806f4e73d658663fa7ba9b324f703506aff5b4bf5296787",
-    "skill:agentic-trust/person-primary-payee": "0x791d362e23e8460d7a384cba045d43db5c8e52b5f4af958ada2313a4ebd32d06",
-    "skill:agentic-trust/person-access-revoke": "0xd4fb77f37ea2b199d01b7a49100ac585fd280785f8beb10effb4ebe5625dc9cc",
-    "skill:agentic-trust/treasury-payment-execute": "0x5db3b737c9dce2d9dcbdb1d2dfa8a6a60ad82eed86b835fea9f4f3e57183a9ce",
+    "skill:agentic-trust/person-treasury-fund": "0xb12e22b848c4388df309bb4fe31fc9f062c62ff386862dd2e8e97f408b83d495",
+    "skill:agentic-trust/person-membership-invite": "0x540ccd005180829906d52dde54002ed14a81d2c7779e3481eb656885d3b920b7",
+    "skill:agentic-trust/person-primary-payee": "0x217990316f178931b11fd1954d7e73105893e31ccb7e6b1c74aaeb14d52a053d",
+    "skill:agentic-trust/person-access-revoke": "0x5cf03a26fd7cdb54c56749c02ca083bbaa70285fc03107e9636ecb606a18e0f7",
+    "skill:agentic-trust/treasury-payment-execute": "0x578b28cf0e59aaaf506028d10ffd91ed807fb3b9d408abd2e8483e97719bc86d",
     "skill:agentic-trust/org-steward": "0x6adfc426c5f16c308ce68774152351e9be1362fb9392afa0e004dccad048d228",
     "skill:agentic-trust/org-work-read": "0x9f7bd38245d4d6739d5192379a73c7c996060a1d024cf687f603ee3dde2cafe0",
     "skill:agentic-trust/org-endeavor-read": "0x52ec7431f31c46a9c1c1adeb9c6d4d877f786c80774fc8d50c077980a98c2442",
-    "skill:agentic-trust/org-contribution-propose": "0x6c9d881de28106b05230d0c1aa63a6ec3dd412e9e3175099e66b104d5015a469",
-    "skill:agentic-trust/org-contribution-allocate": "0xa555279d17af7d5b98ec240816473e33b29e96d28df88cf7fc28416cff07da7d",
+    "skill:agentic-trust/org-contribution-propose": "0x3d04f555305eac86948aff8082d60898b0ad39ff036726de0447510a109d67a6",
+    "skill:agentic-trust/org-contribution-allocate": "0xa27e2adf5fcd714ebb70f9d35361dce3287da3294f7355e2e7d880e9a923863e",
     "skill:agentic-trust/treasury-balance-read": "0x6da6c0cbd4776d7d4e3e2e840a89f1307a7c4494a7e4f530fd49c342afa5c260",
-    "skill:agentic-trust/person-service-charter": "0x480d6c770299d554fccb3e08a0599c25223ffb1da57cd365faa00f59642c205e",
-    "skill:agentic-trust/org-endeavor-milestone": "0x3692ae582fd1e33ce84e9911cdcfe06d6e0e3d05a6157de46c335ef437708d94",
-    "skill:agentic-trust/org-endeavor-decision-request": "0xec04cd2f91283bdce49317d5a1d7566a6b624485499ed48597a6c261b7d1b54e",
-    "skill:agentic-trust/org-endeavor-decide": "0x19fa414eb198b3ad232c5875f79548053ad47f1aebb6d439d6b1962013bfdb47",
-    "skill:agentic-trust/person-standing-instruction": "0xa7412e65c628fc8101a6331129a8d64e15d1b410679423937f61f9e60e37bfca",
+    "skill:agentic-trust/person-service-charter": "0xd48e2a7ec812aa39d18045d6c34c372b6b5a2c68cb18b1fa41b84120bdc54359",
+    "skill:agentic-trust/org-endeavor-milestone": "0xa704bade00a61ecc212c968ec46d07517489d937b0af314e29cd475dc55e6038",
+    "skill:agentic-trust/org-endeavor-decision-request": "0x2d4f1bb7f3a6d5639e84e8b409c49574264af2b2ce47f00cb8f9cf1d1aef86b9",
+    "skill:agentic-trust/org-endeavor-decide": "0x141e2527083e200910bc3f3e9466290b86e8cdcb8838c173b2f9356b9490aaac",
+    "skill:agentic-trust/person-standing-instruction": "0x5f566f11cb772703ac8d5e1fd4ce10d4a1d56838d5628716750ea4ca3807c4cc",
     "skill:agentic-trust/person-discovery-find": "0xc8d3e299a5fdb00abc79a12500768209423843f86169c0c8f65b5cd3c90e7b21",
     "skill:agentic-trust/person-engagement-invoke": "0x242531df921d97426163e6f14293d5c62d5d8eaa33c6b1fd7937223e8e8bea91",
     "skill:agentic-trust/person-discovery-inspect": "0xd2fd3a6df2385f837ef8dd5cc064500be76002e1ebc49c27d04400bbf1aee4e6",
     "skill:agentic-trust/person-invitations-read": "0x930073f5fbbe78d652f90688c3e5979fed0c3c8f6c12c98994334f64026da34f",
-    "skill:agentic-trust/org-commitment-withdraw": "0x3759328f436bf6361aebf7ff983585f341ee564edf0c98ce3dca27b24c812822",
-    "skill:agentic-trust/org-commitment-reallocate": "0x38fd7f1a07fbf40860f7a7da912b65d97aee2ddda67f159c59008a28178a6365",
-    "skill:agentic-trust/org-step-satisfy": "0xa1092989439296cf9029099ef129a90d74dc572e953fb23728ab5c440544979d",
-    "skill:agentic-trust/team-charter": "0x5512c4e51ded410ba6f212f164462e291e6f2f9559d29e0dc2525bf2ca0153b2",
+    "skill:agentic-trust/org-commitment-withdraw": "0xfec2d5faa7262eb5cf036a84baf11a2b3b8ea2db3588a609502f95ac03432352",
+    "skill:agentic-trust/org-commitment-reallocate": "0x6b38e6c510652b342992d1f5498332d259083c7aa80a93305e197a679ddcd90c",
+    "skill:agentic-trust/org-step-satisfy": "0xfa4d90d3f621a131a2cdb970dc76cb78d37849dc4b1dc0f71328c4e42391162f",
+    "skill:agentic-trust/team-charter": "0xd03f8aceae1aab7ac8289209c1e749bf98336eb64e3d5f477a8435196fa73c94",
     "skill:agentic-trust/access-grants-audit": "0x8b8353e25a7f11b70f53f2fa1d1ac01afbb3227c344faed030b746a3538ef699",
     "skill:agentic-trust/github-repo-read": "0x9b79dbfc488bfc2ae9279a5feaebfa3e1344500719472062ffdf21c16a134de7",
-    "skill:agentic-trust/github-pr-open": "0xb3c5bdc49ba0aa5a7708c55fa2e3e226d9896a4ebc98d7551531a23457e7a83d",
-    "skill:agentic-trust/github-pr-comment": "0xa1a363644f60fbb8b97b82853ba48c775ed3169fa82feb91f5d797be4f8b5aa7",
+    "skill:agentic-trust/github-pr-open": "0x018d87d11159e9491a55279e66fcc1e78afd6a0d6812c12e3b12144b15946ae2",
+    "skill:agentic-trust/github-pr-comment": "0xd37191f936e777b1150d37ab798fa4e2882d6040af746d6479c13fbceb242cc6",
     "skill:agentic-trust/github-pr-read": "0xbb427259a8bd2fb69ba046b1407b1118574a0a6aa3d2da911d03d1cc2e24a035",
-    "skill:agentic-trust/github-pr-merge": "0x1830250d6155043ba417d9d8e226e03d55b5934cd0bc670a0b1c5c91d45bf3af",
-    "skill:agentic-trust/build-run": "0x2453126e375e4d376dcbbe63a40b2ed30a8d0b609441e72a3d972b8cb3ecf655",
+    "skill:agentic-trust/github-pr-merge": "0x171be51b222010ebb49734f87f7117facdbf2576fae3fda0c1c2347f26eed879",
+    "skill:agentic-trust/build-run": "0x9177cecaa0cdfc33013e21ab895da7d0ad56c07c35f3f47171f0ff8e0e83f5c6",
     "skill:agentic-trust/build-run-list": "0x1db8b01989069f7bca3be4eebd242dc2efed64d71f800a92ff6c6c2733b26a57",
     "skill:agentic-trust/github-repos-list": "0x1af1743bb9c32870f8254b599d72e73ecc8242721846e4f4be8e8802003d89ea",
     "skill:agentic-trust/mcp-connectors-list": "0x688021dc4a8d8c6f3b5dcd5fb481985fd04f5548d6e72164659d3d5a7a53bee5",
     "skill:agentic-trust/library-files-list": "0x44fb24225c7c115e49f840179a1141da98941966a0e086c40f23acad6ea284f8",
     "skill:agentic-trust/library-file-read": "0xb6f5e8c43e86a8c134d1b5744b884f160cb15689b2b145fb47c6ae25911cb7fe",
     "skill:agentic-trust/build-review": "0x92ddd77ece07257da14a8acaac6ab17af68caa53206ae21da9974cfcdb9afa4f",
-    "skill:agentic-trust/build-promote": "0xed5cb260b0a707da974917bbbf1763848afa97169931e81bf5351a6e011a5657",
+    "skill:agentic-trust/build-promote": "0x6567f1a86e233774f245e70a7209444b933c767cb1367dc6a29cbacf5bee091a",
     "skill:agentic-trust/library-public-list": "0xf53a5686315b80acecf162265d37d8c860af5d31c74528d8e4770efe4ecb3e96",
     "skill:agentic-trust/library-public-read": "0xbd676204ed3c2c5831b146e4494fc8fb541c510d758f35ecb8d9eec3d16154f3",
-    "skill:agentic-trust/library-file-save": "0x6bf760c57e8843bd027a8a6dbfbf27bd2113887e4942a70e59c2a74d7b48f789",
-    "skill:agentic-trust/library-file-visibility": "0xcbdc298bb6e10f7712cbf0a11973b9df5afa3b3226daf34617f4bdb98e33043f",
-    "skill:agentic-trust/library-file-publish": "0x693d1b587246254c0f4aacbc085ffc1cae948b4d98bf1bcd7c29fbc1bb38b54c",
+    "skill:agentic-trust/library-file-save": "0x8313c36ac0ef70403fc9b1ab0645be0099f7da39f8e95631634c99a16d844261",
+    "skill:agentic-trust/library-file-visibility": "0x524793c60fc99b2fa262c6f8f2fcfc6166a55ac0021ef2ef0737308bc9cdc3db",
+    "skill:agentic-trust/library-file-publish": "0x88b3b21bb5a9382c894afa0abac7aeb56d580e0e054a22bbaee1f5ceaf7437f3",
     "skill:agentic-trust/org-invitations-read": "0xc0b22385605795c7b5df23b37389285aff6b8bfddb93530509043a918b855fb3",
     "skill:agentic-trust/agent-holdings-read": "0x2b11f5c07a7356f761aa792c295d68cedee33db7ec196f34eabf12ef08c02882",
-    "skill:agentic-trust/org-member-role-set": "0xbfae6362c8145c1301539b9725b8246c59b41725bd98d9732bef336b0a8e7961"
+    "skill:agentic-trust/org-member-role-set": "0x7741c767d63f250dd639b8e4804a90290ad4ccf9b562a220abaae67ecdef0ad6"
   }
 }

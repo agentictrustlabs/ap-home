@@ -24,6 +24,8 @@ export const ID_RE = /^[a-z][a-z0-9-]{1,30}$/;
 
 /** The ids that are never an estate's: the town's own words, and the two estates that already exist. */
 export const RESERVED_IDS = new Set([
+  'ap-commons', 'commons', 'fr-town-1', 'fr-town-2', 'ap1-town', 'front-range-town',
+  'directory', 'catalog', 'gateway', 'edge', 'vault', 'a2a', 'mcp', 'connect', 'email', 'credentials', 'accreditation',
   'faithnet', 'impact-agent', 'imbnet', 'faithchain', 'hopenet', 'hopechain', 'town', 'estate', 'home', 'admin',
   'operator', 'naming', 'registry', 'discovery', 'skills', 'inference', 'rpc', 'kms', 'akcs', 'federation',
 ]);

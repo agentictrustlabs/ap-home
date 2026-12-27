@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { AgentAccountClient, buildExecuteBatchCallData, type ContractCall } from '@agenticprimitives/agent-account';
 import { createPublicClient, decodeEventLog, encodeFunctionData, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { paymasterServiceOf, withPaymasterService } from '../apps/shared/src/paymaster-service.ts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const all = (k: string): string[] => process.argv.flatMap((v, i) => (v === `--${k}` && process.argv[i + 1] ? [process.argv[i + 1]] : []));
@@ -101,7 +102,8 @@ if (reApprove.length) for (const d of reApprove) console.log(`    re-approve ${d
 else if (addr(remove) && epoch !== null) console.log('    no --re-approve digests: every standing wire keyed to the old epoch stops working. Pass them, or know there are none.');
 else if (addr(remove)) console.log('    no epoch on this implementation, so no standing wire is keyed to one and there is nothing to carry across');
 if (dry) { console.log('  would send the ceremony userOp'); process.exit(0); }
-const client = new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
+// PAYMASTER_SERVICE=chain-gateway (the build sets it from the town's record): the town's gateway signs the op's paymaster data.
+const client = withPaymasterService(new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: paymasterServiceOf(process.env), rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT });
 const OP_EVENT = { type: 'event', name: 'UserOperationEvent', inputs: [{ name: 'userOpHash', type: 'bytes32', indexed: true }, { name: 'sender', type: 'address', indexed: true }, { name: 'paymaster', type: 'address', indexed: true }, { name: 'nonce', type: 'uint256' }, { name: 'success', type: 'bool' }, { name: 'actualGasCost', type: 'uint256' }, { name: 'actualGasUsed', type: 'uint256' }] } as const;
 const built = await client.buildCallUserOp({ sender: agent, callData: buildExecuteBatchCallData(calls), paymaster: PAYMASTER });
 built.userOp.signature = await sign(built.userOpHash);
