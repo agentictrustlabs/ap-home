@@ -243,6 +243,17 @@ export function federatedHome(
       await response.body?.cancel();
     } catch { /* Actual issuance always requires an independent live check. */ }
   }
+  async function prepareName() {
+    // The same hint to the naming issuer (Ring 0 spec 466 L40): its public trust decision is read while the person
+    // chooses a name. The estate's public audience only: no name, no session, no proof.
+    if (!enrolments) return;
+    try {
+      const response = await nameIssuerService!.fetch(new Request('https://issuers.internal/prepare-name', {
+        method:'POST', redirect:'manual', headers:{'x-ap-audience':audience},
+      }));
+      await response.body?.cancel();
+    } catch { /* Actual issuance always requires an independent live check. */ }
+  }
   const receipt = privatePost(env.FEDERATED_RECEIPTS, 'issuers');
   const trust = privatePost(env.FEDERATED_TRUST, 'trust');
   const readers: HomeOfferReaders = {
@@ -357,6 +368,8 @@ export function federatedHome(
      * with the estate's public audience only. It confers nothing, and the send
      * that may follow runs every check itself. */
     warm: prepareEmail,
+    /** The same for the naming issuer. Nothing where this Home enrols no owned name. */
+    warmName: prepareName,
     async act(action: Parameters<typeof journey.act>[0]) {
       try {
         const view = await journey.act(action);

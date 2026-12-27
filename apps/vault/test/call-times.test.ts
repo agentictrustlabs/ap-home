@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { callName, logCallTimes, timedDb } from '@ap-home/shared/call-times';
+import { callName, logCallTimes } from '@ap-home/shared/call-times';
+import { timedDb } from '../src/timed-db';
 
 it('names a trip without anything a person would mind, and gives the database its own statement', async () => {
   expect(callName('https://kms.example/v1/keys/person-1/sign')).toBe('kms.example/sign');

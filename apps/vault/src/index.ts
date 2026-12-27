@@ -13,7 +13,8 @@ import { CATALOG_PAGED_FORMAT } from './catalog-pages.js';
 import { Hono } from 'hono';
 import { macRootOf, windowMacProvider, MAC_WINDOW_KEY_ID } from '@ap-home/shared/service-mac-window';
 import { CallLedger, CallRefused } from './call-ledger';
-import { logCallTimes, timeCall, timedDb } from '@ap-home/shared/call-times';
+import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
+import { timedDb } from './timed-db';
 import { gatewaySecrets, scrubResponse } from './secret-scrub.js';
 import { withPosture, withPostureScope, noteObservation, fromEvidence, postureHealth } from './audit-posture.js';
 import {

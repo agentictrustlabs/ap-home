@@ -1539,10 +1539,12 @@ app.post('/session/federated-credentials', async (c) => {
     // next. The issuer's public trust read takes seconds when it is not
     // current, so it starts now and is never awaited.
     // The warm-up outlives the answer only where the platform gives a context to keep it alive.
-    if (command.action === 'status' && view.email === 'none') {
+    // The naming issuer's own is started the same way for a person who holds no Name Registered yet.
+    if (command.action === 'status' && (view.email === 'none' || view.name === 'none')) {
       let keep: ((p: Promise<unknown>) => void) | undefined;
       try { const ctx = c.executionCtx; keep = (p) => ctx.waitUntil(p); } catch { keep = undefined; }
-      keep?.(journey.warm());
+      if (view.email === 'none') keep?.(journey.warm());
+      if (view.name === 'none') keep?.(journey.warmName());
     }
     // A fresh challenge followed holder consent, proof and an acknowledged
     // vault write. A redundant readiness check could mask that success as
