@@ -105,6 +105,9 @@ export const OPEN_JOIN_TRIES = 120;
 export const OPEN_JOIN_WAIT_MS = 250;
 /** And how many of those it leaves the winner to deliver what it signed, before delivering it itself. */
 export const OPEN_JOIN_DELIVERY_TRIES = 12;
+/** The same for an `open` that finds the credential signed already: the request that signed it is past its first write,
+ *  so less is left to wait for. A credential nobody is delivering is delivered by this request a second later. */
+export const OPEN_SIGNED_DELIVERY_TRIES = 4;
 /** An unsigned issuance observed less than this long ago is taken to be in the hands of the request that opened it. */
 export const OPEN_JOIN_YOUNG_SECONDS = 60;
 const quiet = <T>(p: Promise<T>) => { p.catch(() => {}); return p; };
@@ -189,12 +192,15 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const current = row ? await load((row.data as { operation: Hex32 }).operation) : null;
     if (row && (!current || current.key !== key)) refuse('membership_delivery_invalid');
     if (current && usable(current.d)) {
-      if (current.d.signed) return deliver(current);
+      const young = seconds() - current.d.connection.observedAt < OPEN_JOIN_YOUNG_SECONDS;
+      // Signed moments ago and not delivered: the request that signed it is delivering it now (its `record` is still
+      // running). Delivering it here too made both slower, and the one that lost the last write answered "pending".
+      if (current.d.signed) return young && !current.d.confirmed ? follow(current, OPEN_SIGNED_DELIVERY_TRIES) : deliver(current);
       // Opened moments ago and not signed yet: another request is signing it now (the request made at sign-in, or
       // the other half of a race). This one waits for that signature and goes on from the record, instead of asking
       // for a second signature over the same document (spec 466 L7). Older than that, the first request has stopped,
       // and this one is handed the connection to sign.
-      if (seconds() - current.d.connection.observedAt < OPEN_JOIN_YOUNG_SECONDS) return join(pointer, key);
+      if (young) return follow(current);
       return { state: 'open', connection: current.d.connection, slots: current.d.slots };
     }
     const connection: MembershipConnection = { estate: pins.estate, chainId: pins.chainId, member, operation, observedAt, expiresAt };
@@ -244,12 +250,20 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const row = await vault.readStored(owner, pointer);
     const operation = row && !row.deleted ? (row.data as { operation?: unknown }).operation : null;
     if (!hash(operation)) refuse('membership_delivery_changed');
+    const winner = await load(operation as Hex32);
+    if (!winner || winner.key !== key) refuse('membership_delivery_changed');
+    return follow(winner!);
+  }
+  /** `join` from the winner's record as just read. */
+  async function follow(found: NonNullable<Awaited<ReturnType<typeof load>>>, deliveryTries = OPEN_JOIN_DELIVERY_TRIES): Promise<MembershipIssuanceReply> {
+    const { key } = found, operation = found.d.connection.operation;
+    let winner: typeof found | null = found;
     for (let tries = 0, signed = 0; ; tries++) {
-      const winner = await load(operation as Hex32);
+      if (tries) winner = await load(operation);
       if (!winner || winner.key !== key || !usable(winner.d)) refuse('membership_delivery_changed');
       // The winner is delivering it now. Doing the same work beside it only makes both slower, and one of the two
       // loses the last write (spec 466 L51). If it stopped, this request delivers.
-      if (winner!.d.confirmed || (winner!.d.signed && signed++ >= OPEN_JOIN_DELIVERY_TRIES)) return deliver(winner!);
+      if (winner!.d.confirmed || (winner!.d.signed && signed++ >= deliveryTries)) return deliver(winner!);
       if (!winner!.d.signed && tries >= OPEN_JOIN_TRIES) return { state: 'open', connection: winner!.d.connection, slots: winner!.d.slots };
       await (options.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(OPEN_JOIN_WAIT_MS);
     }

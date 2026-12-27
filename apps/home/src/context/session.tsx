@@ -39,6 +39,8 @@ interface SessionCtx {
   agentDeployed: boolean;
   /** Vault setup and the existing interactions grant refresh have finished for this session. */
   credentialCheckReady: boolean;
+  /** A new person's vault is still being set up beside this session: nothing reads or writes it yet. */
+  settingUp: boolean;
   /** In-memory only. Never serialize the sign-in address into a session or SSO cookie. */
   signInEmail?: string;
   /** A Google return / link notice to surface in the UI (auto-cleared on dismiss). */
@@ -61,7 +63,7 @@ import { DEPLOYMENT_EPOCH } from '../lib/chain';
 import { partnerReviewRequest } from '../lib/partner-review';
 import { restoreSavedSession, shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
-import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, personPlanesInPlace, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
+import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, personPlanesComing, personPlanesInPlace, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
@@ -217,7 +219,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
   const refreshPersonName = useCallback(async () => { await readPersonName(profile); }, [profile, readPersonName]);
-  useEffect(() => { if (phase === 'authed') void readPersonName(profile); }, [phase, profile, readPersonName]);
+  useEffect(() => {
+    if (phase !== 'authed') return;
+    const coming = session && personPlanesComing(session.token);
+    void (coming ? coming.then(() => readPersonName(profile)) : readPersonName(profile));
+  }, [phase, profile, session, readPersonName]);
   // Spec 354 §3 self-heal — a deployed person agent with no playbook gets the estate's default, once per session.
   useEffect(() => {
     setPreparedSession(null);
@@ -231,16 +237,19 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // A sign-up's plane wires (approved inside its deploy) are stored with this, its first session, BEFORE the refresh
     // looks — so the refresh finds the grant and asks for nothing.
     // An agent made a moment ago by onboarding, with both planes put in place there: nothing to read back.
-    const inPlace = personPlanesInPlace(session.token);
-    const interactionsReady = inPlace ? Promise.resolve() : flushPendingPlaneGrants(addr as Address, session.token).catch(() => undefined)
+    // One whose planes are still being put in place there: that setup is waited for, never made a second time beside it.
+    // Only when it says a plane is missing do the checks below run, and they repair it.
+    const inPlace = Promise.resolve(personPlanesComing(session.token) ?? personPlanesInPlace(session.token)).catch(() => false);
+    const interactionsReady = inPlace.then((done) => done ? undefined : flushPendingPlaneGrants(addr as Address, session.token).catch(() => undefined)
       .then(() => activateInteractionsIfNeeded(addr as Address, via, { token: session.token }))
-      .then((r) => { if (r && !r.ok) console.warn('[interactions] leaf/grant refresh skipped:', r.error); }).catch(() => undefined);
+      .then((r) => { if (r && !r.ok) console.warn('[interactions] leaf/grant refresh skipped:', r.error); }).catch(() => undefined));
     // Spec 448 §0 / §D — the organizations this person stewards get the same coverage check, so a grant missing a scope
     // the Home now issues (the steward-managed families) is re-issued before the organization's pages read anything.
     // PROMPTLESS custody only (KMS / social / demo persona): nobody is surprised by a prompt on a page load. A passkey or
     // wallet steward is offered the re-issue by the organization page that is refused (`GrantScopeOfferHost`).
     void (async () => {
       const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
+      await inPlace; // her agents are listed from her vault
       const r = await refreshStewardedGrantCoverage({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
       for (const f of r.failed) console.warn(`[interactions] ${f.agent}: grant coverage not refreshed:`, f.error);
     })().catch(() => undefined);
@@ -268,13 +277,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // never ran onboarding here, so her first vault write (the treasury link below) failed closed with
     // vault_key_unauthorized (found on fr-estate-8: Grace's treasury deployed, its link was refused). Promptless custody
     // only, like the rest of this block; idempotent (is-bound first), so a settled person costs one read.
-    const vaultReady = inPlace ? Promise.resolve(true) : (async () => {
+    const vaultReady = inPlace.then(async (done) => {
+      if (done) return true;
       const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
       if (!promptless) return true;
       const bound = await activateVaultIfNeeded(addr as Address, via, { token: session.token });
       if (!bound.ok) console.warn('[vault] key not activated (activate it later from Security):', bound.error);
       return bound.ok;
-    })().catch((e) => { console.warn('[vault] key not activated:', e); return false; });
+    }).catch((e) => { console.warn('[vault] key not activated:', e); return false; });
     // Do not race a new agent's vault key or assume an email login proves
     // issuer standing. The credential endpoint still enforces custody and consent.
     let active = true;
@@ -493,6 +503,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     agentName,
     agentDeployed,
     credentialCheckReady: !!session && preparedSession === session,
+    settingUp: !!session && preparedSession !== session && agentDeployed && personPlanesComing(session.token) !== null,
     signInEmail: emailHint?.session === session ? emailHint.address : undefined,
     notice,
     clearNotice: () => setNotice(null),

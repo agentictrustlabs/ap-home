@@ -11,7 +11,7 @@ const require = createRequire(new URL('../../package.json', home));
 const { build } = createRequire(require.resolve('tsx'))('esbuild');
 const origin = 'https://home.example.test';
 
-async function open(t, { begin, inPlace, early = 409 }) {
+async function open(t, { begin, inPlace, coming = false, early = 409 }) {
   const { outputFiles } = await build({
     stdin: { resolveDir: fileURLToPath(home), loader: 'tsx', contents: `
       import { createRoot } from 'react-dom/client';
@@ -41,6 +41,8 @@ async function open(t, { begin, inPlace, early = 409 }) {
         export const activateInteractionsIfNeeded = async () => { window.checked.push('grant'); await gate.ready; return { ok: true }; };
         export const activateVaultIfNeeded = async () => { window.checked.push('key'); await gate.ready; return { ok: true }; };
         export const personPlanesInPlace = () => window.inPlace;
+        const setup = {}; setup.done = new Promise(r => { window.setupDone = r; });
+        export const personPlanesComing = () => window.coming ? setup.done : null;
         export const ensureCsrfToken = async () => 't', resetCsrf = () => {};
       ` }));
     } }],
@@ -62,7 +64,7 @@ async function open(t, { begin, inPlace, early = 409 }) {
       : { json: { enabled: true, emailOffered: true, results: { member: view, email: view } } });
   });
   await page.goto(origin);
-  await page.evaluate(v => { window.inPlace = v; }, inPlace);
+  await page.evaluate(v => { window.inPlace = v.inPlace; window.coming = v.coming; }, { inPlace, coming });
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.waitForFunction(() => window.session?.phase === 'anon');
   if (begin) await page.evaluate(() => { void window.client.beginEstateCredentials('tok'); });
@@ -89,6 +91,32 @@ test('a new person whose setup is not finished: no second early request, and the
   await page.waitForFunction(() => window.session.credentialCheckReady);
   await page.evaluate(() => window.client.finishEstateCredentials('tok'));
   assert.deepEqual(asked, ['begin', 'connect']);                           // while the first is still held open
+});
+
+test('a Home opened while its new agent is being set up waits for that setup and makes none of its own', async t => {
+  const { page, asked, failures, ready } = await open(t, { begin: true, inPlace: false, coming: true });
+  await page.waitForFunction(() => window.session.phase === 'authed' && window.session.settingUp);
+  assert.equal(await ready(), false);
+  await page.waitForTimeout(100);
+  assert.deepEqual(asked, ['begin']);
+  assert.deepEqual(await page.evaluate(() => window.checked), []);
+  await page.evaluate(() => window.setupDone(true));
+  await page.waitForFunction(() => window.session.credentialCheckReady && !window.session.settingUp);
+  await page.evaluate(() => window.client.finishEstateCredentials('tok'));
+  assert.deepEqual(asked, ['begin', 'connect']);
+  assert.deepEqual(await page.evaluate(() => window.checked), []);
+  assert.deepEqual(failures, []);
+});
+
+test('a setup that failed behind an open Home is repaired by the session, and only then is it ready', async t => {
+  const { page, asked, ready } = await open(t, { begin: true, inPlace: false, coming: true });
+  await page.waitForFunction(() => window.session.settingUp);
+  await page.evaluate(() => window.setupDone(false));
+  await page.waitForFunction(() => window.checked.length === 2);
+  assert.equal(await ready(), false);
+  assert.deepEqual(asked, ['begin']);
+  await page.evaluate(() => window.planes.open());
+  await page.waitForFunction(() => window.session.credentialCheckReady && !window.session.settingUp);
 });
 
 test('a returning person is as before: asked at sign-in, and again after the checks only if that was refused', async t => {
