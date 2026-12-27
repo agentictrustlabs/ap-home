@@ -14,6 +14,7 @@
 // of which the next tick writes again.
 //
 // The classes are made by a factory because the per-record gate lives in index.ts, which exports them.
+import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { issueStatusRevision, verifyStatusRevision, type CredentialStatusCommand, type Hex32, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
@@ -116,6 +117,8 @@ export interface ListPublisherSeams {
   /** The pause while an `open` waits for another request's signature. Default: a timer. */
   wait?(ms: number): Promise<void>;
 }
+const timedSign = <A extends unknown[], R>(sign: (...a: A) => Promise<R>) => (...a: A) => timeCall('station/sign', () => sign(...a));
+
 export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: ListPublicationPorts, pins: EstateIssuerPins,
   store: { get(): Promise<PublishedStatusSet | undefined>; put(set: PublishedStatusSet): Promise<void> }, now: () => number = Date.now, seams: ListPublisherSeams = {}) {
   const present = PUBLISHER_SETTINGS.filter((k) => env[k] !== undefined && env[k] !== '');
@@ -147,7 +150,7 @@ export function listPublisher<E extends EstateIssuerEnv>(env: E, publication: Li
       publicationKeyId: revision.keyId, publicKeyJwk: revision.publicKeyJwk,
       // One request per publication, to the operator's host. Every returned signature is verified here against its
       // pinned public key before a byte is kept.
-      sign: estatePublicationClient(env.ESTATE_PUBLICATION, env.ESTATE_PUBLICATION_TOKEN?.trim(), pins.estate, env.ESTATE_SIGNING === 'direct' ? 'direct' : 'station'),
+      sign: timedSign(estatePublicationClient(env.ESTATE_PUBLICATION, env.ESTATE_PUBLICATION_TOKEN?.trim(), pins.estate, env.ESTATE_SIGNING === 'direct' ? 'direct' : 'station')),
     });
   } catch { return bad(); }
   const publisher = createListPublisher({ now, issuer: 'eip155:' + pins.chainId + ':' + pins.issuer, urls: statusSetUrls(pins.homeOrigin, pins.facets), store,
@@ -350,7 +353,7 @@ export function estateIssuerWorker<E extends EstateIssuerEnv>(open: OpenIssuerVa
           const issuer = composeEstateIssuer({ ...ports, vault: countedVault(ports.vault, spans), publishLists, proven,
             proofKept: async (head) => { await keeping; return ((await storage.get<KeptProof[]>(PROOFS)) ?? []).some((p) => p.head === head); } });
           if (kind === 'tick' && env.ISSUER_ENROLMENT === 'open' && (await issuer.enrol()).state !== 'enrolled') { words.push('enrolment_pending'); return { state: state = 'pending' }; }
-          const reply = kind === 'tick' ? await issuer.tick(words, spans) : await issuer.confirmAgain(words, spans);
+          const reply = await logCallTimes('issuer-clock', kind, () => kind === 'tick' ? issuer.tick(words, spans) : issuer.confirmAgain(words, spans));
           state = reply.state;
           return reply;
         } finally { await keeping; console.log(JSON.stringify({ kind: 'issuer_' + kind, state, ms: Date.now() - started, spans, words: [...words] })); }
