@@ -1536,6 +1536,7 @@ app.post('/session/federated-credentials', async (c) => {
       if (typeof permit.reference!=='string') throw new CredentialFailure('holder_mailbox_unavailable');
       return permit.reference;
     }, c.req.raw.signal);
+    if (command?.action === 'export') return c.json(await journey.exportHeld(command));
     const view = await journey.act(command as JourneyAction);
     // A person with no Email Verified who opens the page may ask for a code
     // next. The issuer's public trust read takes seconds when it is not
@@ -1565,6 +1566,7 @@ app.post('/session/federated-credentials', async (c) => {
       return c.json({error:e.code}, e.code === 'credential_vault_grant_required' || e.code === 'credential_vault_key_required' ? 409 : 503);
     // A fact about public chain state: this account does not own that name now.
     if (e instanceof Error && e.message === 'name_not_owned') return c.json({ error: 'name_not_owned' }, 409);
+    if (e instanceof Error && e.message === 'not_exportable') return c.json({ error: 'not_exportable' }, 409);
     // Never relay service, vault or JSON parser details. Re-read state to resume.
     // The operator's log gets one fixed word when the failure is one: nothing
     // with a digit run, an address or free text is written.

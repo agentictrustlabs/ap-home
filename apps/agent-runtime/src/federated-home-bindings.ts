@@ -370,6 +370,7 @@ export function federatedHome(
     warm: prepareEmail,
     /** The same for the naming issuer. Nothing where this Home enrols no owned name. */
     warmName: prepareName,
+    exportHeld: journey.exportHeld,
     async act(action: Parameters<typeof journey.act>[0]) {
       try {
         const view = await journey.act(action);

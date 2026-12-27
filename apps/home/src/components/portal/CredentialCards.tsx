@@ -13,7 +13,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { BusyButton } from '../shared/BusyButton';
 import { StatusBadge } from '../../ui';
 import type { EstateCredentialsRead } from '../../home/estate-credentials-client';
-import { exportMembershipCredential } from '../../home/estate-membership-client';
+import { exportCredential } from '../../home/estate-membership-client';
 import {
   CREDENTIAL_CARD_TEST_IDS, estateEmailCard, estateMemberCard, federationEmailCard, independentEmailLine, nameRegisteredCard,
   type CredentialCard,
@@ -123,6 +123,29 @@ function VerifyMyEmail({ token, suggested, onVerified }: { token: string; sugges
   );
 }
 
+const EMAIL_FROM_COMMONS = { commons: 'EmailVerified' } as const;
+const NAME_FROM_COMMONS = { commons: 'NameRegistered' } as const;
+/** The signed credential as a file. The agent checks it again first, so a suspended or revoked one is not handed out. */
+function Download({ token, which, file }: { token: string; which: Parameters<typeof exportCredential>[1]; file: string }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const download = async () => {
+    if (busy) return;
+    setBusy(true); setProblem('');
+    try {
+      const out = await exportCredential(token, which);
+      if (!out) { setProblem('The credential could not be checked just now, so it was not downloaded.'); return; }
+      const url = URL.createObjectURL(new Blob([out.credential], { type: out.mediaType }));
+      Object.assign(document.createElement('a'), { href: url, download: `${file}.vc.jwt` }).click();
+      URL.revokeObjectURL(url);
+    } catch { setProblem('The credential could not be downloaded.'); } finally { setBusy(false); }
+  };
+  return <>
+    <div style={actions}><BusyButton busy={busy} busyLabel="Checking…" style={btnSty} onClick={() => void download()}>Download credential</BusyButton></div>
+    {problem && <p role="alert" style={{ ...errorText, margin: 'var(--sp-2) 0 0' }}>{problem}</p>}
+  </>;
+}
+
 export function CredentialCards({ read, parts, token, estate, agentName, signInEmail, refresh, pendingCheckDelaysMs = PENDING_CHECK_DELAYS_MS }: {
   read: Ready;
   /** The federation ceremony's parts: the independent email check and the name step. */
@@ -139,8 +162,6 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
   const ready = read.kind === 'ready' ? read : null;
   const block = read.kind === 'blocked' ? read.reason : null;
   const [asking, setAsking] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  const [exportProblem, setExportProblem] = useState('');
   const [independent, setIndependent] = useState(false);
   const independentRegion = useId();
 
@@ -176,18 +197,6 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
     return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [waiting, pendingCheckDelaysMs]);
 
-  const download = async () => {
-    if (exporting) return;
-    setExporting(true); setExportProblem('');
-    try {
-      const out = await exportMembershipCredential(token);
-      if (!out) { setExportProblem('The credential could not be checked just now, so it was not downloaded.'); return; }
-      const url = URL.createObjectURL(new Blob([out.credential], { type: out.mediaType }));
-      Object.assign(document.createElement('a'), { href: url, download: 'estate-membership.vc.jwt' }).click();
-      URL.revokeObjectURL(url);
-    } catch { setExportProblem('The credential could not be downloaded.'); } finally { setExporting(false); }
-  };
-
   const member = estateMemberCard(ready?.member ?? null, estate, block);
   // The estate issues Email Verified itself, or (an estate that does not) the federation's check is the only one.
   const ownEmail = !!block || !!ready?.emailOffered;
@@ -203,15 +212,13 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
     <section aria-label="Your credentials" data-testid="credential-list" style={{ marginBottom: 'var(--sp-5)' }}>
       <ol style={{ margin: 0, padding: 0 }}>
         <Card card={member} busy={asking}>
-          {member.state === 'issued' && <div style={actions}>
-            <BusyButton busy={exporting} busyLabel="Checking…" style={btnSty} onClick={() => void download()}>Download credential</BusyButton>
-          </div>}
+          {member.state === 'issued' && <Download token={token} which="member" file="estate-membership" />}
           {(member.state === 'pending' || member.state === 'publishing') && <div style={actions}>{checkAgain('Check now')}</div>}
           {(member.state === 'needs-action' || member.state === 'unknown') && <div style={actions}>{checkAgain()}</div>}
-          {exportProblem && <p role="alert" style={{ ...errorText, margin: 'var(--sp-2) 0 0' }}>{exportProblem}</p>}
         </Card>
 
         <Card card={email} busy={asking}>
+          {email.state === 'issued' && <Download token={token} which={ownEmail ? 'email' : EMAIL_FROM_COMMONS} file="email-verified" />}
           {ownEmail && email.state === 'needs-action' &&
             <VerifyMyEmail token={token} suggested={signInEmail ?? ''} onVerified={async () => {
               const next = await ask();
@@ -235,6 +242,7 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
         </Card>
 
         <Card card={name} busy={parts.busy}>
+          {name.state === 'issued' && <Download token={token} which={NAME_FROM_COMMONS} file="name-registered" />}
           {parts.notice
             ? <div style={{ marginTop: 'var(--sp-3)' }}>{parts.notice}</div>
             : <div style={{ marginTop: 'var(--sp-3)', display: 'grid', gap: '1rem' }}>

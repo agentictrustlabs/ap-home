@@ -2,7 +2,7 @@
 // tool receives the address, PIN, connection receipt, proof or credential bytes.
 // One CAS record in the person's encrypted vault. An error reading it is never
 // interpreted as a missing record. Keep the record name independent of the user.
-import type { BadgeType, JourneyAction, JourneyView, Purchase, Quote, Standing, Display } from '@ap-home/shared/federated-home';
+import type { BadgeType, HeldCredential, JourneyAction, JourneyView, Purchase, Quote, Standing, Display } from '@ap-home/shared/federated-home';
 export type { BadgeType, JourneyAction, JourneyView, Quote, Standing } from '@ap-home/shared/federated-home';
 
 export const FEDERATED_HOME = 'credential.federated:home';
@@ -596,5 +596,26 @@ export function createHomeCredentialJourney<Proof>(o: JourneyOptions<Proof>) {
       ...(data.enrolment ? { enrolment: { name: data.enrolment.name, state: data.NameRegistered ? 'recorded' as const
         : data.enrolment.state === 'refused' ? 'refused' as const : 'pending' as const } } : {}) };
   }
-  return { act };
+  /**
+   * The signed credential itself, for the person it is about to keep or carry to another wallet. The same rule as the
+   * estate's own (`exportMembership`): only what verifies as valid now leaves. Nothing is written and nobody is asked
+   * for a proof.
+   */
+  async function exportHeld(command: unknown): Promise<HeldCredential> {
+    const { type } = command as { type?: unknown };
+    requireThat(Object.keys(command as object).sort().join() === 'action,type' && (type === 'EmailVerified' || type === 'NameRegistered'));
+    const record = await vault.read(FEDERATED_HOME) as RecordV1 | null;
+    const badge = record?.[type];
+    if (!record || record.type !== 'ap.home-federated-credentials.v1' || record.subject !== subject || record.estate !== estate ||
+        record.audience !== audience || record.origin !== origin || !badge?.held || badge.declined || badge.held.type !== type ||
+        !opaque(badge.offerRef)) throw new Error('not_exportable');
+    const about = record.purchase ? { operationId: record.purchase.quote.operationId, name: record.purchase.quote.name }
+      : record.enrolment ? { operationId: record.enrolment.operationId, name: record.enrolment.name } : null;
+    if (type === 'NameRegistered' && !about) throw new Error('not_exportable');
+    const standing = await checks.verify(badge.held, { ...scope, type, offerRef: badge.offerRef, ...(type === 'NameRegistered' ? about! : {}) })
+      .catch(() => 'unknown' as const);
+    if (standing !== 'valid') throw new Error('not_exportable');
+    return { format: 'vc+jwt', mediaType: 'application/vc+jwt', credential: badge.held.credential };
+  }
+  return { act, exportHeld };
 }

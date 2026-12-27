@@ -31,6 +31,28 @@ const connectAndSave = { action: 'connect-and-save' } as const;
 const restart = { action: 'restart', email: start.email } as const;
 
 describe('Home personal credential ceremony', () => {
+  it('gives the holder their own credential only while it verifies, and writes nothing', async () => {
+    const f = fixture(), give = (command: unknown) => createHomeCredentialJourney(f.opts).exportHeld(command);
+    await expect(give({ action: 'export', type: 'EmailVerified' })).rejects.toThrow('not_exportable');
+    await f.act(start);
+    await f.act(confirmAndSave);
+    const before = f.view();
+    expect(await give({ action: 'export', type: 'EmailVerified' })).toEqual({ format: 'vc+jwt', mediaType: 'application/vc+jwt', credential: before.EmailVerified.held.credential });
+    await expect(give({ action: 'export', type: 'NameRegistered' })).rejects.toThrow('not_exportable');
+    for (const bad of [{ action: 'export' }, { action: 'export', type: 'EstateMember' }, { action: 'export', type: 'EmailVerified', to: 'x' }])
+      await expect(give(bad)).rejects.toThrow('credential_action_refused');
+    for (const standing of ['suspended', 'revoked', 'unknown'] as const) {
+      f.opts.checks.verify = async () => standing;
+      await expect(give({ action: 'export', type: 'EmailVerified' })).rejects.toThrow('not_exportable');
+    }
+    f.opts.checks.verify = async () => { throw Error('offline'); };
+    await expect(give({ action: 'export', type: 'EmailVerified' })).rejects.toThrow('not_exportable');
+    f.opts.checks.verify = async () => 'valid';
+    f.opts.subject = f.opts.subject.replace(/.$/, c => c === '1' ? '2' : '1');
+    await expect(give({ action: 'export', type: 'EmailVerified' })).rejects.toThrow('not_exportable');
+    expect(f.view()).toEqual(before);
+  });
+
   it.each(['code','offer'])('restarts an expired pending %s only at the holder’s confirmed deadline', async pending => {
     const f = fixture();
     let now = 10_999;
