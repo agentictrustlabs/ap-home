@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalWindowHeaders } from './src/lib/approval-window-headers.mjs';
+import { agentWebRewrites } from './src/lib/agent-web-rewrites.mjs';
 
 /** @type {import('next').NextConfig} */
 const DEMO_A2A_URL = process.env.DEMO_A2A_URL || 'https://demo-a2a-production.richardpedersen3.workers.dev';
@@ -109,6 +110,7 @@ const nextConfig = {
   // retained only for solo-dev convenience and is not part of the deployment surface.
   async rewrites() {
     return [
+      ...agentWebRewrites(process.env.NEXT_PUBLIC_AGENT_WEB_ZONE),
       // spec 288 §6 — MCP DATA through the edge when required (matched BEFORE the general /a2a rule). The edge
       // matches `/mcp/*` → demo-a2a; the assertion binds the same path demo-a2a verifies.
       ...(DEMO_EDGE_URL

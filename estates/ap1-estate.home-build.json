@@ -4,6 +4,7 @@
  "DEMO_MCP_URL": "https://ap1-estate-vault.richardpedersen3.workers.dev",
  "NEXT_PUBLIC_A2A_DOMAIN": "ap1-estate-runtime.richardpedersen3.workers.dev",
  "NEXT_PUBLIC_AGENT_NAME_PARENTS": "me,org,team,svc,workspace,treasury,registry,church,circle",
+ "NEXT_PUBLIC_AGENT_WEB_ZONE": "ap1.agenticprimitives.net",
  "NEXT_PUBLIC_BRAND_NAME": "ap1-estate",
  "NEXT_PUBLIC_CHAIN_ID": "3432073",
  "NEXT_PUBLIC_CHAIN_NAME": "fr-town-2",

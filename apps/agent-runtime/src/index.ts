@@ -115,7 +115,7 @@ import {
 } from '@agenticprimitives/agent-account';
 import { getRelayerAccount, getPaymasterTopupAccount } from './relayer';
 import { buildSubregistryRegisterCall, buildSubregistryCommitCall, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, labelClaimViolation, buildSetPrimaryNameCall, buildDeclareAgentTypeCalls, agentProfileResolverTypeAbi, derivedTypeForTld, isAgentTld, canonicalTld, agentNameRegistryAbi, namehash, parseAgentName, InvalidNameError as NamingInvalidNameError } from '@agenticprimitives/agent-naming';
-import { AgentNamingClient } from './rooted-naming.js';
+import { AgentNamingClient, namesRoot } from './rooted-naming.js';
 import {
   verifyCustodySession,
   custodyKeysReady,
@@ -369,6 +369,7 @@ import { relayIssuerOperator } from './estate-issuer-operator.js';
 import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIssuerStatus, type IssuerPublishEnv } from './issuer-publish.js';
 import { credentialRequestAction, heldCredentials, presentationSettings, presenterClient, publicVerifierPorts, receiveCredentialRequest, withCredentialRequests,
   type PresentationEnv, type WaitingAnswer, type WaitingCall } from './credential-requests.js';
+import { publishedAgentAt, webChainView, webIdentityAction, webZone, type PublishedAgent, type WebIdentityPorts, type WebIdentityRecord, type WebIdentityWritten } from './agent-web-identity.js';
 import { estateCredentialActions, estateRecordReads, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
@@ -496,6 +497,8 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
    * owner's vault (ADR-0055); this is a rebuild, not a bereavement. Absent binding ⇒ the live card is served.
    */
   RELEASED_CARDS?: KVNamespace;
+  /** Ring 0 spec 469 §4 — the zone a person's agent may answer under at its own host. Absent: no agent here has a web identity. */
+  AGENT_WEB_ZONE?: string;
   /** Spec 400 W1c — the queue that wakes a runtime member's host after a message is admitted (producer + consumer
    *  are this Worker), and the Container binding the host runs in (one instance per member). Both optional: unbound
    *  ⇒ a runtime polls (`ap runtime run`), said in the log. */
@@ -1462,6 +1465,40 @@ app.post('/session/credential-requests', async (c) => {
   }
 });
 
+// Ring 0 spec 469 §4 — THE PERSON'S OWN CHOICE about her agent's web address: see it, publish it with her agent's
+// signature, withdraw it. The same door as above: her own Home session, and live custody of her agent.
+//   { action: 'status' } · { action: 'publish', statement } · { action: 'withdraw' }
+app.post('/session/agent-web-identity', async (c) => {
+  c.header('cache-control', 'private, no-store');
+  const env = c.env, ports = webIdentityPorts(env);
+  if (!ports) return c.json({ error: 'not_configured' }, 404);
+  const origin = c.req.header('origin');
+  const session = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!session || !origin || !buildAllowedOriginMatcher(env)(origin)) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(session, env);
+  if (!who.ok && who.status === 503) return c.json({ error: 'holder_session_unavailable' }, 503);
+  if (!who.ok || who.principal.role !== 'custody-grade' || who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase())
+    return c.json({ error: 'custody_required' }, 403);
+  const body = await c.req.text();
+  if (!body || body.length > 16_384) return c.json({ error: 'invalid_action' }, 400);
+  let input: unknown;
+  try { input = JSON.parse(body); } catch { return c.json({ error: 'invalid_action' }, 400); }
+  try {
+    const actor = await actorOfSession(env, who, session);
+    if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential)) return c.json({ error: 'custody_required' }, 403);
+    const person = who.sa.toLowerCase() as Address;
+    const { status, body: answer } = await webIdentityAction(input, { ...ports, person, chainId: Number(env.CHAIN_ID),
+      nameOf: (agent) => ports.naming.reverseResolve(agent),
+      current: async () => (await callInteractionsInternal(env, person, 'internal.web-identity.read', {})).record as WebIdentityRecord | null,
+      write: (w) => callInteractionsInternal(env, person, 'internal.web-identity.write', w) as unknown as Promise<WebIdentityWritten>,
+    });
+    return c.json(answer, status);
+  } catch (e) {
+    console.warn(JSON.stringify({ kind: 'agent_web_identity_failed', why: e instanceof Error ? e.name : 'unknown' }));
+    return c.json({ error: 'web_identity_unavailable' }, 503);
+  }
+});
+
 // Spec 462. Direct person-to-agent ceremony, separate from login, ask,
 // relying-app sessions and model-visible tools. Global CSRF protection applies.
 app.post('/session/federated-credentials', async (c) => {
@@ -1855,7 +1892,7 @@ const readSkillLabels = readAdvertisedCapabilityIds;
 
 /** The LIVE card for a host context (ADR-0059 — the live-truth surface the Studio inherits from and the
  *  well-known publisher verifies against). One builder, used by the route AND the Studio. */
-async function liveCardFor(env: Env, ctx: AgentHostContext): Promise<Record<string, unknown>> {
+async function liveCardFor(env: Env, ctx: AgentHostContext, ownHost = false): Promise<Record<string, unknown>> {
   let skills: A2aSkill[] = ctx.agent ? skillsFromLabels(await readSkillLabels(env, ctx.agent)) : [];
   // spec 341 §2.3 — advertise what this runtime MOUNTS, not only what the agent claims. Bound agents
   // only: an unbound host (no `ctx.agent`) serves no per-agent skills, because there is no agent whose
@@ -1877,11 +1914,15 @@ async function liveCardFor(env: Env, ctx: AgentHostContext): Promise<Record<stri
   //
   // BEST-EFFORT, like the label read above: a playbook that cannot be read or does not verify leaves the
   // card exactly as it was. A disclosure surface must not fail because an assignment is unreadable.
-  if (ctx.agent) {
+  //
+  // NOT AT THE AGENT'S OWN WEB HOST: the assignment is a record in her vault, and what she agreed to publish there is
+  // her name, her account and what this agent says of itself in public (Ring 0 spec 469 §4.2).
+  if (ctx.agent && !ownHost) {
     const playbook = await loadPlaybook(harnessDeps(env, buildAuditSink(env)).readSubjectRecord, ctx.agent, console.log).catch(playbookOrBare('agent card skills'));
     skills = withRecordMountedSkills(skills, playbook);
   }
-  return buildA2aAgentCard(ctx, Number(env.CHAIN_ID), skills, env.DEMO_EDGE_URL?.trim() || undefined, !!env.SKILLS_CORPUS_URL?.trim());
+  // At its own host the agent's requests come in there, and the Home passes them to the edge.
+  return buildA2aAgentCard(ctx, Number(env.CHAIN_ID), skills, ownHost ? undefined : env.DEMO_EDGE_URL?.trim() || undefined, !!env.SKILLS_CORPUS_URL?.trim());
 }
 
 /** Spec 372 S2 — the live card with its A2A 1.0 fields (interface version, modes, named skills, the
@@ -2302,6 +2343,9 @@ async function serveAgentCard(c: Context<{ Bindings: Env }>): Promise<Response> 
   if (ctx.label && !ctx.agent) {
     return c.json({ error: 'agent_not_found', detail: ctx.ambiguous ? `the host "${ctx.label}" is held by more than one agent and is refused until that is settled` : `no Smart Agent for ${ctx.name ?? ctx.label}` }, 404);
   }
+  return agentCardResponse(c, ctx);
+}
+async function agentCardResponse(c: Context<{ Bindings: Env }>, ctx: AgentHostContext, ownHost = false): Promise<Response> {
   // spec 347 §8.1 — a RELEASED card, when one is published for this agent, is served byte-for-byte: the
   // well-known publisher re-fetches and compares digests, and `atl:cardDigest` on the name points at it.
   // ONE mechanism (ADR-0013): a present-but-unparseable cache entry is a 500, never a quiet fall-through.
@@ -2313,7 +2357,7 @@ async function serveAgentCard(c: Context<{ Bindings: Env }>): Promise<Response> 
       return new Response(entry.bytes, { headers: { 'content-type': 'application/json; charset=utf-8', etag: `"${entry.digest}"`, 'x-ap-card-digest': entry.digest, 'x-ap-card-release': entry.releaseId, 'x-ap-card-source': 'released' } });
     }
   }
-  const live = standardCardFor(await liveCardFor(c.env, ctx));
+  const live = standardCardFor(await liveCardFor(c.env, ctx, ownHost));
   // Live-truth card (ADR-0059): digest over the RFC 8785 canonical bytes (signatures stripped), so a
   // released card's digest and this one are comparable without either side re-implementing anything.
   const digest = cardContentDigest(live as { signatures?: unknown });
@@ -2325,6 +2369,40 @@ export function releasedCardKey(agent: string): string {
 }
 app.get('/.well-known/agent-card.json', serveAgentCard);
 app.get('/.well-known/agent.json', serveAgentCard); // legacy alias
+
+// Ring 0 spec 469 §4 — A PERSON'S AGENT AT ITS OWN WEB ADDRESS (agent-web-identity.ts). The Home answers at that address
+// and asks here by the host it was itself reached at. The host only selects a public record: it is judged against the
+// chain on every read, and no header names an agent on these routes.
+//   GET /agent-web/<host>/did.json · /agent-web/<host>/agent-card.json · /agent-web/<host>/route → the name its requests go to
+function webIdentityPorts(env: Env): WebIdentityPorts & { nameRegistry: string; naming: AgentNamingClient } | null {
+  const zone = webZone(env);
+  if (!zone) return null;
+  const { AGENT_NAME_REGISTRY: registry, AGENT_NAME_UNIVERSAL_RESOLVER: universalResolver, RPC_URL: rpcUrl } = env;
+  if (!registry || !universalResolver || !rpcUrl) throw Error('AGENT_WEB_ZONE needs this chain\'s name registry');
+  const client = createPublicClient({ chain: chainFor(env), transport: http(rpcUrl) }), chainId = Number(env.CHAIN_ID);
+  const naming = new AgentNamingClient({ rpcUrl, chainId, registry: registry as Address, universalResolver: universalResolver as Address });
+  const root = namesRoot(), nameRegistry = `eip155:${root?.chainId ?? chainId}:${(root?.registry ?? registry).toLowerCase()}`;
+  const names = root ? createPublicClient({ transport: http(root.rpcUrl) }) : client;
+  return {
+    zone, naming, nameRegistry, now: () => Math.floor(Date.now() / 1000),
+    // One bare name, held by one agent. A typed name (`x-org`) and a host two agents could claim are nobody's here.
+    holderOf: async (label) => { const at = await resolveAgentByLabel(label, env, '', naming); return at.agent && at.name === `${label}.${nameParents(env)[0]}` ? { agent: at.agent, name: at.name } : null; },
+    served: async (agent) => (await callInteractionsInternal(env, agent, 'internal.web-identity.read', { served: true })).record as WebIdentityRecord | null,
+    chain: (account, name) => webChainView(client as never, names as never, { chainId, nameRegistry }, account, name),
+    accounts: client as never,
+  };
+}
+app.get('/agent-web/:host/:document', async (c) => {
+  c.header('cache-control', 'no-store'); // a withdrawal holds from the next read
+  let at: PublishedAgent | null;
+  try { const ports = webIdentityPorts(c.env); at = ports && await publishedAgentAt(c.req.param('host'), ports); }
+  catch (e) { console.warn(JSON.stringify({ kind: 'agent_web_unavailable', why: e instanceof Error ? e.name : 'unknown' })); return c.json({ error: 'unavailable' }, 503); }
+  const document = c.req.param('document');
+  if (at && document === 'did.json') return c.body(JSON.stringify(at.document), 200, { 'content-type': 'application/did+json' });
+  if (at && document === 'agent-card.json') return agentCardResponse(c, { label: at.host.split('.')[0]!, agent: at.agent, name: at.name, publicOrigin: `https://${at.host}` }, true);
+  if (at && document === 'route') return c.json({ name: at.name });
+  return c.json({ error: 'not_found' }, 404);
+});
 
 // GET /agent-cards/playbook-binding?agent=0x… — spec 354 K6, PUBLIC. The playbook binding a released
 // card publicly promises for this agent, or null when its card carries none / no card is published. Reads

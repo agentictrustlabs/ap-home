@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@ap-federation/credential-request": "file:../../vendor/ap-federation-credential-request-0.1.0.tgz",
+    "registry-kit-spec-469": "file:../../vendor/registry-kit-spec-469.tgz",
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
     "@agenticprimitives/agent-account": "1.0.0-alpha.56",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
