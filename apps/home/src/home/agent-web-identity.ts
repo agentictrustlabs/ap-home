@@ -1,7 +1,7 @@
 // The browser's side of publishing the person's agent at its own web address (Ring 0 spec 469 §4; the runtime's
 // POST /session/agent-web-identity). What she signs is worked out HERE, from her name, this Home's own zone and what the
 // chain says of both. A digest from the server is never signed.
-import { AGENT_WEB_BINDING_MAX_SECONDS, agentWebBindingDigest, agentWebDid, type AgentWebBindingV1 } from 'registry-kit-spec-469'; // @agenticprimitives/registry-kit until its next release is pinned
+import { AGENT_WEB_BINDING_MAX_SECONDS, agentWebBindingDigest, agentWebDid, type AgentWebBindingV1 } from '@agenticprimitives/registry-kit';
 import { readCustodyEpoch } from '@agenticprimitives/agent-account';
 import { namehash } from '@agenticprimitives/agent-naming';
 import type { Address, Hex } from '@agenticprimitives/types';

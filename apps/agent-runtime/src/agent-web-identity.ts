@@ -14,7 +14,7 @@
 // and one showing at a time, is shared by the estate's residents, and is published nowhere by that spec; naming it
 // here would claim a standing control nobody gave it.
 import { agentWebBindingOf, agentWebDid, buildAgentWebDidDocument, verifyAgentWebDidDocument, type AgentWebChainView, type AgentWebDidDocumentV1,
-  type SignedAgentWebBindingV1 } from 'registry-kit-spec-469'; // @agenticprimitives/registry-kit until its next release is pinned
+  type SignedAgentWebBindingV1 } from '@agenticprimitives/registry-kit';
 import { namehash } from '@agenticprimitives/agent-naming';
 import { readCustodyEpoch } from '@agenticprimitives/agent-account';
 import { classifyAccountCode } from '@agenticprimitives/types';

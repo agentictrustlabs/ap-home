@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { decodeFunctionData, encodeAbiParameters, namehash, parseAbi, recoverAddress, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { env as workerEnv } from 'cloudflare:workers';
-import { agentWebBindingDigest, agentWebBindingOf, type AgentWebBindingV1 } from 'registry-kit-spec-469';
+import { agentWebBindingDigest, agentWebBindingOf, type AgentWebBindingV1 } from '@agenticprimitives/registry-kit';
 import { withRealAudit } from './helpers/audit-store.js';
 import { onAgentWebA2a, onAgentWebDocument } from '../../home/server/agent-web';
 import { checkAgentWeb } from '../../../scripts/verify-agent-web.mts';

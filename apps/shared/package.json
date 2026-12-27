@@ -128,7 +128,7 @@
     "@agenticprimitives/fabric": "0.0.0-alpha.44",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
-    "@agenticprimitives/types": "1.0.0-alpha.50",
+    "@agenticprimitives/types": "1.0.0-alpha.56",
     "viem": "2.52.2"
   },
   "devDependencies": {
