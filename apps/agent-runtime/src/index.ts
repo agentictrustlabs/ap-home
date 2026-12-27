@@ -375,6 +375,7 @@ import { createMembershipIssuer, membershipHarness } from './estate-membership-i
 import { issuerKeyReadingPorts, requestIssuerKeyReadings, type IssuerKeyReadingEnv } from './issuer-key-reading.js';
 import { signApprovedEstateBadge } from './estate-badge-issue.js';
 export { ExperimentDO } from './experiment-do.js';
+import { chainSendsObject, withChainSends } from './chain-sends.js';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
 export interface Env extends NetworkEnv, FederatedHomeEnv {
@@ -13339,8 +13340,11 @@ async function resignIssuerStatusLists(env: Env): Promise<void> {
   for (const u of r.unavailable) console.warn(`[issuer] status list not re-signed: ${u.url} — ${u.reason}`);
 }
 
+/** Spec 466 L35 — the chain-writing routes, run beside the chain where the estate places them. */
+export const ChainSends = chainSendsObject<Env>((request, env, ctx) => app.fetch(request, env, ctx));
+
 export default {
-  fetch: app.fetch,
+  fetch: withChainSends<Env>((request, env, ctx) => app.fetch(request, env, ctx)),
   // Present unconditionally; Cloudflare only calls it for zones routed at this Worker.
   email: handleInboundEmail,
   // Spec 400 W1c — the runtime-wake consumer (the only queue this Worker consumes).

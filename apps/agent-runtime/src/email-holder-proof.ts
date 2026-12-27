@@ -102,19 +102,25 @@ export async function signHolderProof<Site>(env:SigningEnv,request:HolderProofRe
     const issuedAt=Math.floor(now()/1000);
     const input=build(site,pins,r,issuedAt,now());
     const proofDigest=digest(r);
-    const approval=await env.HOLDER_APPROVAL.authorizeSigning(structuredClone(r));
-    check(approval&&approval.proofDigest===proofDigest&&approval.validUntil===r.expiresAt&&now()<r.expiresAt);
     const purpose='ES256_SHA256';
-    const signer=await createAkcsEs256Signer({
+    // Spec 466 L34. The key service's access token and the key's public half do
+    // not depend on the approval, so they are asked for beside it. Neither can
+    // sign: the key signs only under evidence, and evidence is asked for after
+    // the approval. One token serves the two calls, and is judged at each.
+    let held:Awaited<ReturnType<SigningEnv['HOLDER_AUTHORITY']['workload']>>|undefined;
+    const good=(w:NonNullable<typeof held>)=>{
+      const at=now();
+      return w.purpose===purpose&&w.baseUrl===access.baseUrl&&w.tenantId===access.tenantId&&w.keyId===access.keyId&&
+        number(w.expiresAt)&&w.expiresAt>at&&w.expiresAt<=at+60000&&at<r.expiresAt&&
+        typeof w.token==='string'&&w.token.length>0&&!/\s/.test(w.token);
+    };
+    const opening=createAkcsEs256Signer({
       baseUrl:access.baseUrl,tenantId:access.tenantId,
       fetch:(url,init)=>env.AKCS.fetch(new Request(url,init)),
       tokenProvider:async()=>{
-        const w=await env.HOLDER_AUTHORITY.workload({...access,purpose});
-        const at=now();
-        check(w.purpose===purpose&&w.baseUrl===access.baseUrl&&w.tenantId===access.tenantId&&w.keyId===access.keyId&&
-          number(w.expiresAt)&&w.expiresAt>at&&w.expiresAt<=at+60000&&at<r.expiresAt&&
-          typeof w.token==='string'&&w.token.length>0&&!/\s/.test(w.token));
-        return w.token;
+        if(!held||!good(held)||held.expiresAt<=now()+5000)held=await env.HOLDER_AUTHORITY.workload({...access,purpose});
+        check(good(held));
+        return held.token;
       },
     },{keyId:access.keyId,signingPurpose:purpose,evidence:async({digest:hashBytes})=>{
       const e=await env.HOLDER_AUTHORITY.evidence({request:structuredClone(r),issuedAt,proofDigest});
@@ -123,6 +129,10 @@ export async function signHolderProof<Site>(env:SigningEnv,request:HolderProofRe
         e.evidenceToken.length>0&&!/\s/.test(e.evidenceToken));
       return {audience:e.audience,evidenceToken:e.evidenceToken};
     }});
+    opening.catch(()=>undefined); // judged below
+    const approval=await env.HOLDER_APPROVAL.authorizeSigning(structuredClone(r));
+    check(approval&&approval.proofDigest===proofDigest&&approval.validUntil===r.expiresAt&&now()<r.expiresAt);
+    const signer=await opening;
     const jwk=signer.publicJwk();
     check(jwk.x===pins.publicKeyJwk.x&&jwk.y===pins.publicKeyJwk.y&&now()<r.expiresAt);
     const sig=await signer.sign(new TextEncoder().encode(input));
