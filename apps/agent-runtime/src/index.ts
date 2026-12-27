@@ -7381,6 +7381,8 @@ export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): 
     chainId: Number(env.CHAIN_ID),
     entryPoint: env.ENTRY_POINT as Address,
     factory: env.AGENT_ACCOUNT_FACTORY as Address,
+    // The receipt is asked for by hash (spec 466 L21), so a short pause costs one small read and nothing is skipped.
+    pollingIntervalMs: 250,
   });
   // THE ONE SUBMIT PATH, BEHIND THE CEILING (userop-fee-cap.ts; ported from global-church/gcid 30bc1213, 8860fd0f,
   // b9fe6f1a). Every op this Worker submits goes through these two methods, whichever route built it, so none can
