@@ -23,8 +23,9 @@ function setup(memberOffered=true) {
     holder:crypto.randomUUID()} as NameEnrolment|null,signed:[] as HolderProofRequest[]};
   const now=()=>state.at;
   const access=new NameAccess();
+  let slow=0;
   const run=(input:NameAccessRequest)=>access.run(site.nameIssuer,scope,input,{
-    custody:async()=>state.custody,
+    custody:async()=>{if(slow)await new Promise(r=>setTimeout(r,slow));return state.custody;},
     custodyDigest:()=>digest({type:'custody',account:scope.subject,epoch:state.epoch}),
   },now,memberOffered?site.nameIssuer:undefined) as Promise<any>;
   const verifier={HOLDER_SITE:JSON.stringify(site),HOLDER_KEY:JSON.stringify(pins)};
@@ -69,7 +70,7 @@ function setup(memberOffered=true) {
       headers:{'content-type':'application/json'},body:JSON.stringify({session:reference,scope:body})}));
     return response.status===200?(await response.json() as {proof:string}).proof:null;
   }
-  return {prove,proveMember,member,memberId,run,state,scope,site,actor,verifier,now};
+  return {prove,proveMember,member,memberId,run,state,scope,site,actor,verifier,now,slowCustody:(ms:number)=>{slow=ms;}};
 }
 
 it('gives one signed proof per consent, bound to the recorded enrolment and live custody',async()=>{
@@ -88,6 +89,57 @@ it('gives one signed proof per consent, bound to the recorded enrolment and live
     await expect(f.run({action:'sign',proof:request})).rejects.toThrow();
   }
   expect(f.state.signed).toHaveLength(3);
+});
+
+// Ring 0 spec 466 L49. The owner's object no longer runs these one at a time.
+it('uses a consent once at every step when its calls overlap',async()=>{
+  const f=setup();
+  const command={operation:'registered',reference:operationId};
+  const intent=issuerIntent(f.scope,{...f.scope,purpose:'name.register',operationId,...command},
+    {EmailVerified:addr('9'),NameRegistered:f.site.nameIssuer});
+  const consent=()=>f.run({action:'consent',actor:f.actor,validUntil:f.state.at+30_000,intent,enrolment:f.state.record!});
+  f.slowCustody(5);
+  const won=async(calls:Promise<unknown>[])=>(await Promise.allSettled(calls)).filter(r=>r.status==='fulfilled').map(r=>(r as PromiseFulfilledResult<any>).value);
+  // Two consents given together are two tickets.
+  const [one,two]=await Promise.all([consent(),consent()]);
+  expect(one.reference).not.toBe(two.reference);
+  const redeem=()=>f.run({action:'redeem',reference:one.reference.split('.')[2]!});
+  const redeemed=await won([redeem(),redeem(),redeem()]);
+  expect(redeemed).toHaveLength(1);
+  const {owner}=redeemed[0];
+  const nonces=[crypto.randomUUID(),crypto.randomUUID()];
+  const asked=await Promise.allSettled(nonces.map(nonce=>f.run({action:'authorize',owner,intent,nonce})));
+  expect(asked.map(a=>a.status).sort()).toEqual(['fulfilled','rejected']);
+  const at=asked.findIndex(a=>a.status==='fulfilled'),{authorization}=(asked[at] as PromiseFulfilledResult<any>).value;
+  const {name,quoteDigest,holder,validUntil}=(await f.run({action:'enrolment',owner,operationId})).enrolment;
+  const proof={action:(intent as any).action,binding:{...f.scope,operationId,request:operationId,name,quoteDigest,holder,validUntil},
+    authorization,expiresAt:authorization.validUntil,nonce:nonces[at]!} as HolderProofRequest;
+  expect(await won([1,2,3].map(()=>f.run({action:'sign',proof})))).toHaveLength(1);
+  // Custody lost, or the time up, while the answer was on its way: refused.
+  const late=f.run({action:'inspect',proof});
+  f.state.at+=30_000;
+  await expect(late).rejects.toThrow();
+});
+
+it('answers a proof question while another write of the same person is running, and only in-Worker callers',async()=>{
+  const {InteractionsDO}=await import('../src/interactions-do.js');
+  const stored=new Map<string,unknown>();
+  const me=addr('1'),origin='https://home.example.invalid';
+  const object=new InteractionsDO({storage:{get:async(k:string)=>stored.get(k),put:async(k:string,v:unknown)=>{stored.set(k,v);},
+    delete:async(k:string)=>stored.delete(k)}} as unknown as DurableObjectState,{
+    CHAIN_ID:'11',ESTATE_ID:'test-home',FEDERATED_HOME_ORIGIN:origin,ALLOWED_ORIGINS:origin,A2A_INTERNAL_MARKER:'in-worker',
+    FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience:addr('2'),profiles:{NameRegistered:{account:'eip155:22:'+addr('3')}}}),
+  } as never);
+  const inside=object as unknown as {serialize(f:()=>Promise<unknown>):Promise<unknown>;holderName:{run():Promise<unknown>}};
+  inside.holderName={run:async()=>({authorized:true})};
+  let finish=()=>{};
+  const write=inside.serialize(()=>new Promise<void>(r=>{finish=r;}));
+  const ask=(marker:string)=>object.fetch(new Request('https://do.test/interactions/'+me+'/internal.holder.name',{method:'POST',
+    headers:{'x-ap-internal':marker},body:'{}'}));
+  const answered=await Promise.race([ask('in-worker'),new Promise<null>(r=>setTimeout(()=>r(null),1000))]);
+  finish();await write;
+  expect(await answered?.json()).toEqual({ok:true,authorized:true});
+  expect((await ask('other')).status).toBe(403);
 });
 
 it('refuses without custody, without a recorded enrolment, after a custody change or for another issuer',async()=>{

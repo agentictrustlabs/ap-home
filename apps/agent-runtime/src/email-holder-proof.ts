@@ -114,6 +114,7 @@ export async function signHolderProof<Site>(env:SigningEnv,request:HolderProofRe
         number(w.expiresAt)&&w.expiresAt>at&&w.expiresAt<=at+60000&&at<r.expiresAt&&
         typeof w.token==='string'&&w.token.length>0&&!/\s/.test(w.token);
     };
+    let asked:ReturnType<SigningEnv['HOLDER_AUTHORITY']['evidence']>|undefined;
     const opening=createAkcsEs256Signer({
       baseUrl:access.baseUrl,tenantId:access.tenantId,
       fetch:(url,init)=>env.AKCS.fetch(new Request(url,init)),
@@ -123,7 +124,8 @@ export async function signHolderProof<Site>(env:SigningEnv,request:HolderProofRe
         return held.token;
       },
     },{keyId:access.keyId,signingPurpose:purpose,evidence:async({digest:hashBytes})=>{
-      const e=await env.HOLDER_AUTHORITY.evidence({request:structuredClone(r),issuedAt,proofDigest});
+      check(asked);
+      const e=await asked;
       check(e.audience===pins.venue&&e.inputDigest==='0x'+Buffer.from(hashBytes).toString('hex')&&
         number(e.expiresAt)&&e.expiresAt<=r.expiresAt&&e.expiresAt>now()&&typeof e.evidenceToken==='string'&&
         e.evidenceToken.length>0&&!/\s/.test(e.evidenceToken));
@@ -132,6 +134,11 @@ export async function signHolderProof<Site>(env:SigningEnv,request:HolderProofRe
     opening.catch(()=>undefined); // judged below
     const approval=await env.HOLDER_APPROVAL.authorizeSigning(structuredClone(r));
     check(approval&&approval.proofDigest===proofDigest&&approval.validUntil===r.expiresAt&&now()<r.expiresAt);
+    // Spec 466 L50. Evidence is about this approved request alone, so it is asked
+    // for now and not after the key has been opened. It is used once, below, and
+    // only if the key is the pinned one and the bytes to sign are the ones it names.
+    asked=env.HOLDER_AUTHORITY.evidence({request:structuredClone(r),issuedAt,proofDigest});
+    asked.catch(()=>undefined); // judged when the key signs
     const signer=await opening;
     const jwk=signer.publicJwk();
     check(jwk.x===pins.publicKeyJwk.x&&jwk.y===pins.publicKeyJwk.y&&now()<r.expiresAt);

@@ -3062,7 +3062,10 @@ export class InteractionsDO {
     if (op === 'internal.holder.name') {
       if (!isInternalCall(request, this.env) || request.method !== 'POST')
         return json({ok:false,error:'Private holder service'},403);
-      return this.serialize(async () => {
+      // Not in this object's write queue (Ring 0 spec 466 L49): nothing here is stored, and in that queue one proof's
+      // seven questions each waited behind every inbox and channel write of the same person. Single use does not need
+      // it: each ticket's state is judged and moved in one step, after the last wait (federated-name-access.ts).
+      return (async () => {
         const subject = 'eip155:' + this.env.CHAIN_ID + ':' + principal;
         const scope = holderScope(this.env, subject);
         const input = body as NameAccessRequest;
@@ -3071,7 +3074,7 @@ export class InteractionsDO {
           custodyDigest: actor => credentialDigestOf({type:'ap.name.custody.v1',subject,actor}),
         }, Date.now, memberIssuer(this.env));
         return json({ok:true,...out});
-      }).catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
+      })().catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
     }
     // Credential requests waiting for this person (Ring 0 spec 467). Serving-plane state: lost, a verifier asks again.
     if (op === 'internal.holder.requests') {
