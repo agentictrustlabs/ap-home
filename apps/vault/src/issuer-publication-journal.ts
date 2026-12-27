@@ -76,20 +76,27 @@ export function createStatusFinalityReader(config:StatusProfile, client:ProfileR
   validate(pin);
   if (!Number.isSafeInteger(readings) || readings < 1 || readings > 5) throw Error('invalid_status_profile');
   const once = async (): Promise<Snapshot> => {
-    if (await client.getChainId() !== pin.chainId) throw Error('wrong_status_chain');
-    const [block,tip] = await Promise.all([client.getBlock({blockTag:'finalized'}),client.getBlock({blockTag:'latest'})]);
+    // The chain id is asked beside the head and checked before anything is read at it.
+    const [chainId,block,tip] = await Promise.all([client.getChainId(),client.getBlock({blockTag:'finalized'}),client.getBlock({blockTag:'latest'})]);
+    if (chainId !== pin.chainId) throw Error('wrong_status_chain');
     if (!hash(block.hash) || !hash(tip.hash) || block.number < 0n || tip.number < block.number ||
         tip.timestamp < block.timestamp) throw Error('invalid_status_block');
     const at = (blockNumber:bigint) => client.readContract({address:pin.resolver,abi:profile,
       functionName:'getBytes32Property',args:[pin.issuer,pin.predicate],blockNumber});
     const [commitment,latest] = await Promise.all([at(block.number),at(tip.number)]);
     const [confirmed,again] = await Promise.all([client.getBlock({blockNumber:block.number}),client.getBlock({blockTag:'latest'})]);
+    // A NEW BLOCK IS NOT A CHANGE (spec 466 L46). What this reading must exclude is a commitment that was replaced
+    // while it was being made, not a chain that kept going: at one block a second a reading always spans a block, and
+    // starting it again each time only made a faster chain slower. So when the head has moved on, the commitment is
+    // read once more at that newer head and must be the same one. A head at the same height or below with another
+    // hash is a reorganisation, and refused as before.
+    const settled = again.hash === tip.hash || (hash(again.hash) && again.number > tip.number && await at(again.number) === commitment);
     const observedAtMs = now();
     const time = Number(block.timestamp)*1000;
     const freshUntilMs = time+300_000;
     if (!Number.isSafeInteger(time) || !Number.isSafeInteger(observedAtMs) || time > observedAtMs ||
         !Number.isSafeInteger(freshUntilMs) || observedAtMs >= freshUntilMs || Number(tip.timestamp)*1000 > observedAtMs ||
-        confirmed.hash !== block.hash || again.hash !== tip.hash || latest !== commitment || (!hash(commitment) && commitment!==zero))
+        confirmed.hash !== block.hash || !settled || latest !== commitment || (!hash(commitment) && commitment!==zero))
       throw Error('publication_not_final');
     return {block:block.number,blockHash:block.hash,commitment,observedAtMs,freshUntilMs};
   };
