@@ -32,13 +32,14 @@ test('the member rule is the custody test, read by the operator: custodian or pa
   assert.equal(await accept(connection, { kind: 'eoa', address: eoa }), true);
   assert.equal(await accept(connection, { kind: 'passkey', digest: passkey }), true);
   assert.deepEqual(asked, [[member, 'isCustodian', eoa], [member, 'hasPasskey', passkey]]);
-  // A credential that does not custody this agent, another chain, another estate, an unreadable chain: not a member.
+  // A credential that does not custody this agent, another chain, another estate: not a member.
   assert.equal(await accept(connection, { kind: 'eoa', address: hex('9') }), false);
   assert.equal(await accept(connection, { kind: 'passkey', digest: hex('9', 64) }), false);
   assert.equal(await accept({ ...connection, chainId: 23 }, { kind: 'eoa', address: eoa }), false);
   assert.equal(await accept({ ...connection, estate: 'other' }, { kind: 'eoa', address: eoa }), false);
+  // An unreadable chain is no answer about the person: "unread", which the issuer turns into "not yet" (spec 466 L47).
   chain.down = true;
-  assert.equal(await accept(connection, { kind: 'eoa', address: eoa }), false);
+  await assert.rejects(accept(connection, { kind: 'eoa', address: eoa }), /^Error: custody_unread$/);
 });
 
 test('submit is composed from the journal’s call, the finality reader and the issuer’s sender, and sends once', async () => {
