@@ -7,12 +7,11 @@
 // in the Worker as before; where it has, its failure is the route's failure, never a reason to run the route again.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DurableObject } from 'cloudflare:workers';
+import { nearObjects, whereAmI } from '@ap-home/shared/near-objects';
 
 export const CHAIN_SENDS: ReadonlySet<string> = new Set([
   '/account/build-call-userop', '/account/submit-call-userop', '/custody/oidc/bootstrap', '/custody/oidc/bootstrap-agent',
 ]);
-const OBJECTS = 4;
-const REGIONS: ReadonlySet<string> = new Set(['wnam', 'enam', 'sam', 'weur', 'eeur', 'apac', 'oc', 'afr', 'me']);
 
 export interface ChainSendsEnv { CHAIN_SENDS?: DurableObjectNamespace; CHAIN_SENDS_NEAR?: string }
 type Handler<E> = (request: Request, env: E, ctx: ExecutionContext) => Response | Promise<Response>;
@@ -24,10 +23,10 @@ export function withChainSends<E extends object>(handler: Handler<E>): Handler<E
   return (request, env, ctx) => {
     const { CHAIN_SENDS: objects, CHAIN_SENDS_NEAR: region } = env as ChainSendsEnv;
     if (!objects || !region || !isSend(request)) return handler(request, env, ctx);
-    if (!REGIONS.has(region)) throw new Error('chain_sends_region');
-    const n = crypto.getRandomValues(new Uint32Array(1))[0]! % OBJECTS;
-    const id = objects.idFromName(`chain-sends-${n}@${region}`);
-    return objects.get(id, { locationHint: region as DurableObjectLocationHint }).fetch(request);
+    const { hint, numbers } = nearObjects(region, 'CHAIN_SENDS_NEAR');
+    const n = numbers[crypto.getRandomValues(new Uint32Array(1))[0]! % numbers.length]!;
+    const id = objects.idFromName(`chain-sends-${n}@${hint}`);
+    return objects.get(id, { locationHint: hint as DurableObjectLocationHint }).fetch(request);
   };
 }
 
@@ -56,6 +55,7 @@ function watchFetch() {
 /** The object: the same handler, the same bindings. It serves only the listed routes. */
 export function chainSendsObject<E extends object>(handler: Handler<E>): new (ctx: DurableObjectState, env: E) => DurableObject<E> {
   return class ChainSends extends DurableObject<E> {
+    where() { return whereAmI(); }
     override async fetch(request: Request): Promise<Response> {
       if (!isSend(request)) return new Response(null, { status: 404 });
       const ctx = { waitUntil: (p: Promise<unknown>) => this.ctx.waitUntil(p), passThroughOnException() {}, props: {} };

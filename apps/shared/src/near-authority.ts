@@ -12,6 +12,7 @@
 //
 // The object class itself is in the vault's Worker (`apps/vault/src/authority-reads.ts`); the runtime binds the same
 // one, so an answer proved for one is not proved again for the other within the policy's own bound.
+import { nearObjects } from './near-objects.js';
 import type { ActAuthorityReads, ChainAuthorityReader, ReadClass } from '@agenticprimitives/chain-state';
 import type { Address, Hex } from 'viem';
 import { epochlessAccountsAllowed } from './epochless-accounts';
@@ -30,25 +31,22 @@ export interface NearAuthorityNamespace {
 }
 export interface NearAuthorityEnv extends AuthorityEnv {
   AUTHORITY_READS?: NearAuthorityNamespace;
-  /** Where the estate's chain is, as a Durable Object location hint. */
+  /** The objects beside the estate's chain (`near-objects.ts`): a region, or a region and a list. */
   AUTHORITY_READS_NEAR?: string;
 }
 
 /** The contract set, the signature validator and the epoch-less declaration: each changes what an answer means. */
 export const nearScopeOf = (env: AuthorityEnv): string => `${deploymentOf(env)}|usv:${String(env.UNIVERSAL_SIGNATURE_VALIDATOR ?? '').toLowerCase()}|epochless:${epochlessAccountsAllowed(env) ? 'served' : 'refused'}`;
 
-/** One subject is always asked of the same object, so its answers are shared; few objects, so they stay in memory. */
-export const NEAR_OBJECTS = 4;
-const HINTS = ['wnam', 'enam', 'sam', 'weur', 'eeur', 'apac', 'oc', 'afr', 'me'];
-
-/** The object that reads for `subject`, or null when this deployment declares none (it then reads for itself). */
+/** The object that reads for `subject`, or null when this deployment declares none (it then reads for itself). One
+ *  subject is always asked of the same object, so its answers are shared; few objects, so they stay in memory. */
 export function nearAuthority(env: NearAuthorityEnv, subject: string): NearAuthority | null {
   const ns = env.AUTHORITY_READS;
   if (!ns) return null;
-  const hint = (env.AUTHORITY_READS_NEAR ?? '').trim();
-  if (hint && !HINTS.includes(hint)) throw new Error('AUTHORITY_READS_NEAR is not a location');
-  const n = Number.parseInt(subject.slice(-2), 16) % NEAR_OBJECTS;
-  return ns.get(ns.idFromName(`authority-${Number.isInteger(n) ? n : 0}@${hint || 'any'}`) as never, hint ? { locationHint: hint as never } : undefined);
+  const { hint, numbers } = nearObjects(env.AUTHORITY_READS_NEAR, 'AUTHORITY_READS_NEAR');
+  const n = Number.parseInt(subject.slice(-2), 16);
+  const which = numbers[(Number.isInteger(n) ? n : 0) % numbers.length]!;
+  return ns.get(ns.idFromName(`authority-${which}@${hint ?? 'any'}`) as never, hint ? { locationHint: hint as never } : undefined);
 }
 
 /** The reads of one class through the near object. A call that does not come back is chain-state's own refusal. */

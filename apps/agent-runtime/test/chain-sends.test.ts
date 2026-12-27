@@ -78,6 +78,10 @@ describe('the chain-writing routes run beside the chain (spec 466 L35)', () => {
     await expect(Promise.resolve(s.serve(post('/account/submit-call-userop'), s.env, ctx))).rejects.toThrow('object unavailable');
     expect(s.ran).toEqual([]);
     const wrong = site('moon');
-    expect(() => wrong.serve(post('/account/submit-call-userop'), wrong.env, ctx)).toThrow('chain_sends_region');
+    expect(() => wrong.serve(post('/account/submit-call-userop'), wrong.env, ctx)).toThrow('CHAIN_SENDS_NEAR is not a location');
+    const named = site('wnam:7,9');
+    for (let i = 0; i < 12; i++) await named.serve(post('/account/submit-call-userop'), named.env, ctx);
+    expect([...new Set(named.asked.map((a) => a.name))].sort()).toEqual(['chain-sends-7@wnam', 'chain-sends-9@wnam']);
+    for (const bad of ['wnam:', 'wnam:1,1', 'wnam:1,x', ':1', 'wnam:1:2']) { const b = site(bad); expect(() => b.serve(post('/account/submit-call-userop'), b.env, ctx)).toThrow('is not a location'); }
   });
 });
