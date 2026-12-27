@@ -381,7 +381,9 @@ async function holderCatalog(
     );
   if (!org && requireVault && catalog.source !== "vault")
     throw Error(
-      "Home could not confirm the personal vault. Open your Home library and sync the vault.",
+      catalog.canSync === true && catalog.artifacts.length > 0
+        ? "Open Library and choose Move to my vault to sync your saved items."
+        : "Home could not confirm the Library catalog. Check vault access in Records, then reload Credentials.",
     );
   return catalog.artifacts;
 }

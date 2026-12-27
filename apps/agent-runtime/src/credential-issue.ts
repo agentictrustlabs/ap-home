@@ -7,14 +7,15 @@
 //   2. ISSUER     the organization's `credential.issuer-facet:<keyId>` record names its facet, the key service's issuing
 //                 key (`issuer-key:` purpose, P-256), the credential type and the claim layout.
 //   3. ISSUE      `issueOpenAcCredential` in that layout, bound to the member's DEVICE key, signed by the issuing key
-//                 under issuance evidence the runtime mints over { digest, issuer_key_id, credential_type }.
+//                 under externally authorized issuance evidence over { digest, issuer_key_id, credential_type }.
 //   4. RECORD     `credential.issued:<digest>` in the ORGANIZATION's vault (appc:Issuance): digest, facet, type, member,
 //                 the device key's thumbprint — never the claim values.
 //   5. DELIVER    the credential returns in the act's result for the member's agent to keep in HER vault.
 // The claim values: `member` is the organization's own fact (the roster says so); any other claim in the layout is one
 // the steward vouches for in the args and signs for with the mandate — never invented here.
 import { InputRequired, type ToolSpec, type ToolInvoker } from '@agenticprimitives/orchestration';
-import { issueOpenAcCredential, OpenAcIssueRefusal } from '@agenticprimitives/privacy-credentials-openac/issuer';
+import type { OpenAcOrder, PrepareIssuance } from './evidence/client.js';
+import { OpenAcIssueRefusal } from '@agenticprimitives/privacy-credentials-openac/issuer';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { REQUEST_PREFIX, type CredentialRequestV1 } from './credential-request.js';
 import { subjectOfRead } from '@agenticprimitives/context';
@@ -82,12 +83,19 @@ export interface CredentialIssueDeps {
   issuingSign: (akcsKeyId: string, message: Uint8Array, evidence: { evidenceToken: string; audience: string }) => Promise<Uint8Array>;
   /** The issuing key's public JWK, as the key service publishes it — what a holder's prover verifies the signature with. */
   issuerPublicJwk: (akcsKeyId: string) => Promise<Record<string, unknown>>;
-  /** The runtime's attestation key: a statement naming the digest, the facet and the type. */
-  mintIssuanceEvidence: (subject: string, claims: { digest: string; issuer_key_id: string; credential_type: string }) => Promise<string>;
+  /** Obtain only an approved signing input, its disclosures and bound evidence. */
+  prepareIssuance: PrepareIssuance;
   credentialDigestOf: (jwt: string) => Promise<string>;
   thumbprintOf: (jwk: { x: string; y: string }) => string;
-  sha256Hex: (bytes: Uint8Array) => Promise<string>;
   nameOf?: (address: string) => Promise<string | null>;
+}
+
+export async function signApprovedOpenAc(deps: Pick<CredentialIssueDeps, 'prepareIssuance' | 'issuingSign'>, order: OpenAcOrder) {
+  const { input, disclosures, evidenceToken } = await deps.prepareIssuance(order);
+  const signature = await deps.issuingSign(order.akcsKeyId, new TextEncoder().encode(input), { evidenceToken, audience: order.keyId });
+  if (signature.length !== 64) throw Error('invalid_issuer_signature');
+  const encoded = btoa(String.fromCharCode(...signature)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return { jwt: input + '.' + encoded, disclosures };
 }
 
 const isP256 = (k: unknown): k is { kty: 'EC'; crv: 'P-256'; x: string; y: string } => {
@@ -134,13 +142,10 @@ export function credentialIssueInvoker(deps: CredentialIssueDeps, mandateDelegat
     }
     let issued;
     try {
-      issued = await issueOpenAcCredential({
-        issuer: facet.issuer, claims, holderDeviceKey: { kty: 'EC', crv: 'P-256', x: (args.deviceKey as { x: string }).x, y: (args.deviceKey as { y: string }).y }, size: facet.vcSize ?? '1k',
-        sign: async (message) => {
-          const digest = `0x${await deps.sha256Hex(message)}`;
-          const evidenceToken = await deps.mintIssuanceEvidence(org, { digest, issuer_key_id: facet.keyId, credential_type: facet.credentialType });
-          return deps.issuingSign(facet.akcsKeyId, message, { evidenceToken, audience: facet.keyId });
-        },
+      issued = await signApprovedOpenAc(deps, {
+        kind: 'membership', subject: org, keyId: facet.keyId, credentialType: facet.credentialType,
+        akcsKeyId: facet.akcsKeyId, operation: member, issuer: facet.issuer, claims, size: facet.vcSize ?? '1k',
+        holderKey: { kty: 'EC', crv: 'P-256', x: (args.deviceKey as { x: string }).x, y: (args.deviceKey as { y: string }).y },
       });
     } catch (e) {
       if (e instanceof OpenAcIssueRefusal) return { refused: `the credential was not issued — ${e.message}`, code: e.code };

@@ -1,0 +1,185 @@
+{
+  "_": "spec 441 — THE ESTATE'S DECLARATION, written by the one-click builder (scripts/estate-oneclick). Its five inputs were derived from one: the name. Everything else is DERIVED (scripts/estate-shape.mts) or the town's.",
+  "id": "ap1-estate",
+  "name": "ap1-estate",
+  "homeHost": "ap1.agenticprimitives.net",
+  "_homeHost": "The rpId of every resident's passkey. It cannot change later without every resident enrolling again.",
+  "zone": "ap1-estate-runtime.richardpedersen3.workers.dev",
+  "_zone": "No zone of its own: the runtime's workers.dev host is where its agents answer, so it is the zone (impact-agent's altZones precedent).",
+  "town": "fr-town-2",
+  "kmsTenant": "ap1-estate",
+  "_stage": "Development estate with demo sign-in, demo system signing and the automatic steward disabled.",
+  "stage": "development",
+  "homeSettings": {
+    "DEMO_PERSONAS_ENABLED": "false",
+    "DEMO_PERSONA_SYSTEM_SIGNING": "false"
+  },
+  "_runtimeSettings": "spec 448 CR-5 — SESSION_PROVENANCE_CUTOVER (unix seconds): a Home session with no provenance claim issued before it is refused. Declared here so deriveVars writes it into the runtime's [env.<id>.vars] and every deploy keeps it; scripts/estate-session-cutover.mts moves it. SESSION_DEPLOY_DAILY_CAP: sponsored deploys one verified person makes under her own custody credential per UTC day (spec 448 §0; the runtime uses 50 when undeclared).",
+  "runtimeSettings": {
+    "SESSION_PROVENANCE_CUTOVER": "1797938674",
+    "SESSION_DEPLOY_DAILY_CAP": "50"
+  },
+  "estateName": "ap1-estate.estate",
+  "_estateName": "The agent that IS this estate on faithchain, as faithnet.estate is faithnet's. Chosen by the person who asked for it.",
+  "hosts": {
+    "runtime": "https://ap1-estate-runtime.richardpedersen3.workers.dev",
+    "vault": "https://ap1-estate-vault.richardpedersen3.workers.dev",
+    "edge": "https://ap1-estate-edge.richardpedersen3.workers.dev",
+    "homeMcp": "https://ap1-estate-home-mcp.richardpedersen3.workers.dev"
+  },
+  "_hosts": "Where each Worker answers when there is no zone to put mcp./edge. under. deriveVars reads these (estate-shape.patch).",
+  "altZones": [],
+  "extraOrigins": [],
+  "agents": {
+    "harness": "0x71d1cafB8C464581e80EBEE99379525051206A78",
+    "interactions": "0x9b3DEE9F4EfEf3f0e3710afb9C1994990e5A9799",
+    "estate": "0x22741d65e1640cc5a59c3dd82abacc12396624ac",
+    "registry": "0x7b73fafc2717af6b996cf116511afa4c40018876"
+  },
+  "_extras": "This estate's own product choices. ORCHESTRATION_LLM is impact-agent's: the model the harness plans with, paid through the GEMINI_API_KEY the build installs.",
+  "extras": {
+    "ORCHESTRATION_LLM": "gemini",
+    "EMAIL_FROM": "invites@faithnet.ai",
+    "EMAIL_FROM_NAME": "ap1-estate",
+    "AUTHORITY_READS_NEAR": "wnam:5,6,9,10",
+    "CHAIN_SENDS_NEAR": "wnam:4,5,7,8",
+    "AGENT_WEB_ZONE": "ap1.agenticprimitives.net",
+    "CREDENTIAL_PRESENTATION": "{\"actor\":\"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799\",\"publicKeyJwk\":{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"poarbMMzedhNAaod5wf8-6mHc-ng5NI6uq92R1K3mPM\",\"y\":\"B_Yj7545jutd4-cM_H6_-oC7vnrUYxnKJqS0H6b9c70\"}}",
+    "MAILBOX_RECEIPT_JWK": "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"IIygyl4W7c5K238sv9crq7GfFSg5IIQ_hAqfBL4faKw\",\"y\":\"0zKdnag6PcA_DJ2mdaf5xbksdXPDTmyAHIHFiXChnCI\"}",
+    "MAILBOX_RECEIPT_ESTATE": "ap1-estate",
+    "MAILBOX_RECEIPT_ORIGIN": "https://ap1.agenticprimitives.net",
+    "MAILBOX_RECEIPT_AUDIENCE": "urn:ap:estate-issuance:ap1-estate"
+  },
+  "_releaseBindings": "What the approved credential releases (Email Verified, Name Registered, Estate Member) bound on this estate, declared so every builder deploy carries it: the runtime's seven private service bindings and three public variables, and the Home's one variable. They were added to the live Workers by the releases' own uploads and were in no file here, so a plain deploy of the estate's block removed them. The builder writes the runtime's into its wrangler.toml block (run.mts --only release-bindings) and the Home's into its generated config; check:estate-shape holds the block to this. FEDERATED_PROTECTED_NAMING stays false until the owner decides otherwise.",
+  "releaseBindings": {
+    "runtime": {
+      "vars": {
+        "FEDERATED_CREDENTIALS_PROFILE": "{\"audience\":\"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799\",\"profiles\":{\"EmailVerified\":{\"account\":\"eip155:3431798:0xbbf267acf0c857ee97d60bc6ba1302d552626e0f\",\"context\":{\"credentialProfile\":\"https://email.agenticprimitives.net/credentials/terms/v1#credentialProfile\",\"definitionDigest\":\"https://email.agenticprimitives.net/credentials/terms/v1#definitionDigest\",\"holder\":\"https://email.agenticprimitives.net/credentials/terms/v1#holder\",\"mailboxVerified\":\"https://email.agenticprimitives.net/credentials/terms/v1#mailboxVerified\",\"policyDigest\":\"https://email.agenticprimitives.net/credentials/terms/v1#policyDigest\"},\"did\":\"did:web:email.agenticprimitives.net:a:0xbbf267acf0c857ee97d60bc6ba1302d552626e0f\",\"frameworkDigest\":\"0xec650dff551f9cfdd20343120d2d766d7c375d336c6b80d72acba04e238961d9\",\"keyId\":\"issuer-key:vc-jose:email-verified-v1\",\"lifetimeSeconds\":86400,\"pins\":{\"definitionDigest\":\"0x14f6394a4dd95cb8cea98fe669774a32512a8402a3cd0687e31cb78fc85a3ca4\",\"policyDigest\":\"0x82daf3911e4fb71a603a5880eec540e0886ae4feadfdd5d76a0d0cf62e63cba2\"},\"publicKeyJwk\":{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"VrNZz6lAdvJUNLNDAdfGlJUBaGU50Bh8jJFodCPUuR4\",\"y\":\"LIPcal-NtMA2KzRv00zZHk4wnEZlSfbUmLfhSLLDW2k\"},\"revocationList\":\"https://email.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aemail-verified-v1/revocation/0\",\"rootDigest\":\"0x0ba4519e93d423dcfc3274f9ea651930f2be0220f4dd690680d45e17524edce6\",\"suspensionList\":\"https://email.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aemail-verified-v1/suspension/0\",\"typeId\":\"https://email.agenticprimitives.net/credentials/EmailVerified/1\"},\"NameRegistered\":{\"account\":\"eip155:3431798:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20\",\"did\":\"did:web:names.agenticprimitives.net:a:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20\",\"keyId\":\"issuer-key:vc-jose:name-registered-v1\",\"publicKeyJwk\":{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"JsiZW7Oj_Hi1eI4Og4TDYH_quqTEytXVsIPk8NY-GCw\",\"y\":\"Hz0sxkPk9PxtHWcqasApXtBQxIrX67L0tXYBj53rS9Q\"},\"typeId\":\"https://names.agenticprimitives.net/credentials/NameRegistered/1\",\"context\":{\"holder\":\"https://names.agenticprimitives.net/credentials/terms/v1#holder\",\"credentialProfile\":\"https://names.agenticprimitives.net/credentials/terms/v1#credentialProfile\",\"definitionDigest\":\"https://names.agenticprimitives.net/credentials/terms/v1#definitionDigest\",\"policyDigest\":\"https://names.agenticprimitives.net/credentials/terms/v1#policyDigest\",\"name\":\"https://names.agenticprimitives.net/credentials/terms/v1#name\",\"epoch\":\"https://names.agenticprimitives.net/credentials/terms/v1#epoch\"},\"pins\":{\"definitionDigest\":\"0xd08a493eeaf355acbd09218e93a0ccecc3bbecd1ae76cfb2ea77d7760b41eaaa\",\"policyDigest\":\"0x74082b756da3fa36224dd8511e4783d2a82314b2360de15a67b47ada2d2d296a\"},\"rootDigest\":\"0x807a2cdf8aa2130aaab56c6c45e823138669021b91c8fd9b6afb0ca28edde933\",\"frameworkDigest\":\"0xec650dff551f9cfdd20343120d2d766d7c375d336c6b80d72acba04e238961d9\",\"lifetimeSeconds\":86400,\"revocationList\":\"https://names.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aname-registered-v1/revocation/0\",\"suspensionList\":\"https://names.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aname-registered-v1/suspension/0\"}}}",
+        "FEDERATED_HOME_ORIGIN": "https://ap1.agenticprimitives.net",
+        "FEDERATED_PROTECTED_NAMING": "false"
+      },
+      "services": {
+        "FEDERATED_HOLDER": "ap1-estate-email-holder",
+        "FEDERATED_ISSUERS": "ap-federation-email-split",
+        "FEDERATED_NAME_HOLDER": "ap1-estate-name-holder",
+        "FEDERATED_NAME_ISSUERS": "ap-federation-names-split",
+        "FEDERATED_RECEIPTS": "ap1-estate-email-receipts",
+        "FEDERATED_TRUST": "ap1-estate-email-trust",
+        "HOLDER_HOME_AUTH": "ap1-estate-home"
+      }
+    },
+    "home": {
+      "vars": {
+        "FEDERATED_PROTECTED_NAMING": "false",
+        "ESTATE_EMAIL_CREDENTIAL": "true"
+      }
+    }
+  },
+  "_auditArchive": "The vault archives audit_events older than 30 days to this R2 bucket (created with a lock rule on prefix audit_events/ by the cloud-resources step), verifies by reading back, then prunes.",
+  "auditArchive": {
+    "bucket": "ap1-estate-vault-audit-archive"
+  },
+  "_runtimeAuditArchive": "The agent runtime's required, hash-chained audit store (OPS D1) is archived here: rows older than 30 days, verified by reading back and as one stretch of the chain, then pruned. Its own bucket (lock rule on audit_events/, created by the cloud-resources step).",
+  "runtimeAuditArchive": {
+    "bucket": "ap1-estate-runtime-audit-archive"
+  },
+  "_aims": "spec 450 §2 / §10 — the AIMS conformance statement's declared absences: each input has no producer yet, so its condition BLOCKS the claim. Absences only, never a clearing value; the statement is generated by scripts/aims-statement.mts.",
+  "aims": {
+    "absent": {
+      "keyService": "the key service's signed caller policy (faithkms GET /v1/policy, served by the estate runtime at /key-service/policy) is not read yet: the absence is removed once the key service that publishes it runs, its policy signer is pinned (town profile kms.policySigner) and the estate's runtime caller holds no RAW_32_BYTE_DIGEST or EIP7702_AUTHORIZATION (spec 441 W6)",
+      "contracts": "Home lacks a trusted source of automated audit ledger evidence for the deployed contract generation. A separate run must verify closure of applicable findings and passing gates after the production switches are set (ADR-0064).",
+      "durableResume": "the agent runtime parks runs and resumes them across turns (approvals, act-as-me), and durable resume across turns is PREVIEW until spec 451 (aims-w2 D12)",
+      "missingAdapters": "the adapter census (verify-aims-adapter-census) is not green for this estate yet: the pinned playbooks load under missingAdapter 'report' until the ~/skills adapter declarations are republished, recompiled by the corpus service and re-pinned (aims-w2 H14); aims-statement --census replaces this absence once a green census exists",
+      "httpSignatureProfile": "no door of this estate verifies RFC 9421 signatures: the estate's A2A door admits on agent assertions and the federation doors on request proofs and DPoP (aims-w2 F2, D7)"
+    }
+  },
+  "requestedBy": "0x6a4d25ef58717067c19b1d28c84b05e9caaf66d6",
+  "createdBy": "createestate.faithnet.town",
+  "estateServices": {
+    "limit": "100",
+    "rules": [
+      {
+        "id": "member",
+        "badge": "member",
+        "limit": "100",
+        "kinds": [
+          "naming",
+          "ai-tokens",
+          "kms"
+        ]
+      },
+      {
+        "id": "demo-person",
+        "badge": "demo-person",
+        "limit": "10",
+        "kinds": [
+          "naming"
+        ]
+      }
+    ]
+  },
+  "homeProvider": "cloudflare",
+  "estateNameRegistered": true,
+  "issuer": {
+    "type": "ap.estate-issuer.v1",
+    "statusMode": "vault",
+    "agent": "0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799",
+    "chainId": 3432073,
+    "attestationRegistry": "0xeb566b8d95ac7fc295491db3a30e064e94cfe25c",
+    "facets": [
+      {
+        "suite": "es256-vc-jose",
+        "akcsKeyId": "01a2ae10-eaa3-7821-92d7-cc25420dd26a",
+        "document": {
+          "facet": {
+            "type": "IssuerKeyFacetV1",
+            "subjectAgent": "0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799",
+            "keyId": "issuer-key:vc-jose:ap1-estate-connect-1",
+            "suite": "es256-vc-jose",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "QSFVpCuJW0RJRnWEl8NwRByThlb-_MGD1E3rXPB_r-I",
+              "y": "4GHQTgApnIpd8UOiw5fZGnhDj9e4EK45N-I_dB1N-8k"
+            },
+            "credentialTypes": [
+              "OpenBadgeCredential",
+              "urn:ap:EstateMembership",
+              "urn:ap:EstateEmailVerified"
+            ],
+            "validFrom": "2026-12-25T18:38:53.045Z"
+          },
+          "facetHash": "sha256:a44cac2fdea6e2ba76c034a1c3e5d693830d6791de9d30322b48f3e4fae9671a",
+          "signature": "0xa27c546bc0ef872aefff209277260d2576738643c3ef87a069cd64287a9ce85f50d8bd746fb4221a10e4483d2f3876242e24e856aed496a29f950dbc480395a71c"
+        },
+        "attestation": "0xb94bac1b25908ffc1573bd637cea375eb7f6b81e6d302dd119f9ebfebceff061"
+      },
+      {
+        "suite": "es256-sd-jwt",
+        "akcsKeyId": "01a2ae10-ed9f-7d81-a3f0-66fd32164125",
+        "document": {
+          "facet": {
+            "type": "IssuerKeyFacetV1",
+            "subjectAgent": "0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799",
+            "keyId": "issuer-key:sd-jwt:ap1-estate-connect-1",
+            "suite": "es256-sd-jwt",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "xex--ZCgQidMZvO3k_VOhjhegMHWlGQpum0f8VzfzGA",
+              "y": "qaq1TAc3wv3bY9g3Re95ifuG1QGjVSzXQn-ShInJUTI"
+            },
+            "credentialTypes": [
+              "demo-person",
+              "email-connected"
+            ],
+            "validFrom": "2026-12-25T18:38:53.045Z"
+          },
+          "facetHash": "sha256:e45b5df7b82d3336fa14a40c4938ac7f75ab7c8ed9836a5eb9b405744a9dd561",
+          "signature": "0x06cdac431a24396438bad086d5487538fe8c5c5124c0da79d91ba4b07a4b2bf30355ebbe7050b0e584f8b9ec703317f7d330a067113016d90c4987c0f6f140141c"
+        },
+        "attestation": "0x4120002c8a9d7935957b8b23b0fa3b0e6f193b4a2fbcd0185ad6e809e161f482"
+      }
+    ]
+  }
+}

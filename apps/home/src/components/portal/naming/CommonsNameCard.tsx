@@ -31,23 +31,28 @@ export function NameRouteNotice({ route }: { route: 'checking' | 'unavailable' }
     : 'The AP Commons naming service is unavailable. Reload this page to check again.'}</p>;
 }
 
-export function CommonsNameCard({ owner, via, token, tld, initialLabel, onDone }: {
-  owner: Address; via: Via; token: string | null; tld: string; initialLabel?: string | undefined; onDone: (name: string) => void;
+export function CommonsNameCard({ owner, via, token, tld, initialLabel, onDone, onPaid }: {
+  owner: Address; via: Via; token: string | null; tld: string; initialLabel?: string | undefined; onDone: (name: string) => void; onPaid?: ((name: string) => void) | undefined;
 }) {
+  return <ClaimForm key={owner.toLowerCase() + '.' + tld} {...{ owner, via, token, tld, initialLabel, onDone, onPaid }} />;
+}
+
+function ClaimForm({ owner, via, token, tld, initialLabel, onDone, onPaid }: Parameters<typeof CommonsNameCard>[0]) {
   const [value, setValue] = useState(initialLabel ?? '');
   const label = nameLabel(value);
   return (
     <div style={{ ...cardSty, marginBottom: '1.1rem' }}>
-      <h3 style={{ marginTop: 0, marginBottom: '.3rem' }}>{`Claim your .${tld} name`}</h3>
-      <p style={{ fontSize: '.85rem', color: 'var(--color-text-body)', margin: '0 0 .7rem' }}>
-        Names live on AP Commons, one namespace for every town. Pick a name; the line below says who pays for it.
-      </p>
-      <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-        <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="new name" autoCapitalize="none" spellCheck={false}
-          aria-label={`New .${tld} name`} style={{ ...inputSty, flex: 1, minWidth: 180 }} />
-        <span style={{ ...mutedText, fontSize: '.82rem' }}>.{tld}</span>
-      </div>
-      <EstatePaysName owner={owner} via={via} token={token} tld={tld} label={label} available={false} onDone={onDone} />
+      <h3 style={{ marginTop: 0, marginBottom: '.3rem' }}>Your .{tld} name</h3>
+      <EstatePaysName owner={owner} via={via} token={token} tld={tld} label={label} available={false} onDone={onDone} {...(onPaid ? { onPaid } : {})}>
+        <p style={{ fontSize: '.85rem', color: 'var(--color-text-body)', margin: '0 0 .7rem' }}>
+          Names live on AP Commons, one namespace for every town. Pick a name; the line below says who pays for it.
+        </p>
+        <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="new name" autoCapitalize="none" spellCheck={false}
+            aria-label={`New .${tld} name`} style={{ ...inputSty, flex: 1, minWidth: 180 }} />
+          <span style={{ ...mutedText, fontSize: '.82rem' }}>.{tld}</span>
+        </div>
+      </EstatePaysName>
     </div>
   );
 }

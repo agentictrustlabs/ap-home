@@ -1,7 +1,8 @@
 // The browser side of "the estate pays federation services" (spec 460 §0b′): read the Home's public config, ask the
 // estate's payment gate, and present what it signed — always from the person's (or the org treasury's) own agent, as
 // one user operation. Nothing here holds a balance or a key; the estate's money never passes through the person.
-import { createPublicClient, http, type Address, type Hex } from 'viem';
+import { ensureCsrfToken } from '../csrf';
+import { createPublicClient, hashTypedData, http, type Address, type Hex } from 'viem';
 import type { ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { CHAIN, DEFAULT_RPC_URL } from '../lib/chain';
 import { TOWN_NAMING_ORIGIN } from '../lib/domain';
@@ -9,7 +10,8 @@ import { declareTypeCalls, executeCalls, presentRegisteredName, requestClaimTick
 import {
   buildAllowanceCall, buildConfigureCall, buildDirectNameCalls, buildDirectPrepayCalls, buildEstatePayCall, encodeDeskRequest,
   commonsNameState, erc20Abi, estateCreditsAbi, federationServicesAbi, isBridged, kindHash, paymentFromWire,
-  type BadgeId, type CommonsNameRead, type CommonsNameState, type EstateOnChain, type EstateServicesAnswer, type EstateServicesPublic, type PaymentWire, type ServiceKind,
+  accreditedPolicy, aprim, paymentDomain, plainPaymentError, PAYMENT_TYPES, SERVICE_LABEL,
+  type AccreditedBadgePolicy, type BadgeId, type CommonsNameRead, type CommonsNameState, type EstateOnChain, type EstateServicesAnswer, type EstateServicesPublic, type PaymentWire, type ServiceKind,
 } from '../lib/estate-services';
 
 let cached: Promise<EstateServicesAnswer> | null = null;
@@ -19,8 +21,12 @@ export function loadEstateServices(): Promise<EstateServicesAnswer> {
   return cached;
 }
 
+type Challenge = {
+  policy: AccreditedBadgePolicy; audience: string; subject: string; requestDigest: Hex;
+  payment: PaymentWire; credits: Address; nonce: Hex; expiry: number;
+};
 export type GateAnswer =
-  | { ok: true; preview?: boolean; rule: string; badge?: BadgeId; eligibility?: 'development-member'; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
+  | { ok: true; preview?: boolean; challenge?: Challenge; rule: string; badge?: BadgeId; eligibility?: 'development-member'; left: string; amount: string; credits?: Address; payment?: PaymentWire; signature?: Hex; data?: Hex }
   | { ok: false; error: string; detail?: string; left?: string; badge?: BadgeId; need?: 'email' | 'verify' | 'demo' };
 
 /** Ask the estate's payment gate. A preview signs nothing. */
@@ -31,23 +37,67 @@ export async function askEstateGate(token: string, body: Record<string, unknown>
   return { ok: false, error: String(b.error ?? `HTTP ${res.status}`), ...(b.detail ? { detail: String(b.detail) } : {}), ...(b.left != null ? { left: String(b.left) } : {}), ...(b.badge ? { badge: b.badge as BadgeId } : {}), ...(b.need ? { need: b.need as 'email' | 'verify' | 'demo' } : {}) };
 }
 
+// The signed transaction and the disclosure must name the same payment. The
+// browser sees an opaque single-use presentation reference, never a VC.
+export async function authorizedPayment(
+  cfg: EstateServicesPublic, token: string, person: Address, kind: ServiceKind,
+  email: string | undefined, terms: Record<string, unknown>,
+): Promise<GateAnswer> {
+  const rule = cfg.credits?.rules.find(r => r.kinds.includes(kind));
+  // Keep the separate domain proof at the ticket endpoint. Gate terms cannot opt into email disclosure.
+  const paymentTerms = { ...terms };
+  delete paymentTerms.email;
+  if (rule?.badge !== 'accredited') return askEstateGate(token, {
+    ...paymentTerms, kind, ...(rule?.badge === 'email-verified' && email?.trim() ? { email: email.trim() } : {}),
+  });
+  const refusal = { ok: false, error: 'An approved, current credential is required.' } as const;
+  const body = { ...paymentTerms, kind, rule: rule.id };
+  const prepared = await askEstateGate(token, { ...body, prepare: true });
+  if (!prepared.ok) return prepared;
+  const c = prepared.challenge;
+  if (!c || !cfg.gate || !cfg.credits || !rule.accredited) return refusal;
+  const digest = (wire: PaymentWire) => hashTypedData({ domain: paymentDomain(cfg.coin.chainId, cfg.coin.credits),
+    types: PAYMENT_TYPES, primaryType: 'Payment', message: paymentFromWire(wire) });
+  if (c.credits !== cfg.coin.credits || c.subject !== 'eip155:' + cfg.coin.chainId + ':' + person.toLowerCase() ||
+      c.audience !== 'eip155:' + cfg.coin.chainId + ':' + cfg.gate.toLowerCase() ||
+      JSON.stringify(accreditedPolicy(c.policy)) !== JSON.stringify(accreditedPolicy(rule.accredited)) ||
+      c.payment.estate !== cfg.credits.estateId || c.payment.rule !== rule.ruleHash || c.payment.kind !== kindHash(kind) ||
+      c.payment.person.toLowerCase() !== person.toLowerCase() || digest(c.payment) !== c.requestDigest) return refusal;
+  if (!window.confirm('Present ' + c.policy.badgeType + ' to ' + c.audience +
+      ' for this ' + SERVICE_LABEL[kind] + ' payment of ' + aprim(BigInt(c.payment.amount)) + ' APrim?')) return refusal;
+  const res = await fetch('/a2a/session/federated-credentials', { method: 'POST', redirect: 'manual', cache: 'no-store',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'X-CSRF-Token': await ensureCsrfToken() },
+    body: JSON.stringify({ action: 'approve-estate-badge', consent: true, challenge: c }),
+  });
+  if (!res.ok) return refusal;
+  const { presentationRef } = await res.json();
+  if (typeof presentationRef !== 'string' || !/^[a-zA-Z0-9_-]{22,128}$/.test(presentationRef)) return refusal;
+  const response = await askEstateGate(token, { ...body, approval: { nonce: c.nonce, expiry: c.expiry, presentationRef } });
+  if (!response.ok) return response;
+  return response.credits === c.credits && response.payment && digest(response.payment) === c.requestDigest ? response : refusal;
+}
+
+/** A person's own operation on these cards. When it cannot be prepared the person reads one plain sentence; the raw
+ *  estimation text (the reverted call) is in the runtime's log (`build_call_userop_failed`). */
+const personCalls: typeof executeCalls = async (...a) => {
+  const r = await executeCalls(...a);
+  return r.ok ? r : { ...r, error: plainPaymentError(r.error) };
+};
+
 const ticketWire = (t: ClaimTicketV1): Record<string, string> => ({ ...t, price: t.price.toString(), expiry: t.expiry.toString() });
 const pc = () => createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
-type Result = { ok: true; txHash?: Hex; presented: boolean } | { ok: false; error: string };
+type Result = { ok: true; txHash?: Hex; presented: boolean } | { ok: false; error: string; uncertain?: true; txHash?: Hex };
 
-/** A ticket for `<label>.<tld>` at the Commons desk, from this Home's naming gate (its domain and type rules apply). */
-async function deskTicket(token: string, person: Address, label: string, tld: string, email?: string, declare?: { signOwner: SignHash; onStep?: (s: string) => void }) {
-  const ask = () => requestClaimTicket(token, { label, tld, owner: person, payer: person, desk: true, ...(email ? { email } : {}) });
-  const t = await ask();
-  // The gate signs only for an owner whose declared type is the one `.<tld>` names (spec 346 §2.3) — as purchaseName
-  // does: an agent that never declared one (a new estate's demo person, fr-estate-5) declares it first, as itself.
-  if (!t.ok && t.refused === 'type' && declare) {
-    declare.onStep?.('Declaring what kind of agent this is…');
-    const d = await executeCalls(person, declare.signOwner, await declareTypeCalls(person, tld));
-    if (!d.ok) return { ok: false as const, error: `could not declare the agent's type: ${d.error}` };
-    return ask();
-  }
-  return t;
+/** A ticket for `<label>.<tld>` at the Commons desk, from this Home's naming gate (its domain and type rules apply),
+ *  and the calls that go before the payment in the same operation. An agent that never declared its type declares it
+ *  there: one transaction, one signature, and neither happens without the other (Ring 0 spec 466 L25). */
+async function deskTicket(token: string, person: Address, label: string, tld: string, email?: string) {
+  const t = await requestClaimTicket(token, { label, tld, owner: person, payer: person, desk: true, declares: true, ...(email ? { email } : {}) });
+  if (!t.ok) return t;
+  // Read while the next step runs; a failure is met where the calls are used.
+  const first = t.declare ? declareTypeCalls(person, tld) : Promise.resolve([]);
+  first.catch(() => undefined);
+  return { ...t, first };
 }
 
 /** After the desk claimed it: present the name, when Commons is this chain (otherwise the bridge delivers it there). */
@@ -58,16 +108,16 @@ async function presentIfLocal(cfg: EstateServicesPublic, person: Address, signOw
 }
 
 /** The estate pays for the person's own name: ticket → gate → `EstateCredits.pay` from the person's agent. */
-export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
+export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; email?: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
   const { cfg, token, person, label, tld, email, signOwner, onStep } = input;
   onStep?.('Asking your Home for a ticket…');
-  const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
+  const t = await deskTicket(token, person, label, tld, input.domainEmail);
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.('Asking the estate to pay…');
-  const g = await askEstateGate(token, { kind: 'naming', email, ticket: ticketWire(t.ticket), ticketSignature: t.signature });
+  const g = await authorizedPayment(cfg, token, person, 'naming', email, { ticket: ticketWire(t.ticket), ticketSignature: t.signature });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
   onStep?.(`Claiming ${label}.${tld} — the estate pays…`);
-  const r = await executeCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)]);
+  const r = await personCalls(person, signOwner, [...await t.first, buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)], { singleSubmission: isBridged(cfg.coin) });
   if (!r.ok) return r;
   return { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: await presentIfLocal(cfg, person, signOwner, label, tld, onStep) };
 }
@@ -76,10 +126,10 @@ export async function buyNameEstatePays(input: { cfg: EstateServicesPublic; toke
 export async function buyNameWithAprim(input: { cfg: EstateServicesPublic; token: string; person: Address; label: string; tld: string; domainEmail?: string; signOwner: SignHash; onStep?: (s: string) => void }): Promise<Result> {
   const { cfg, token, person, label, tld, signOwner, onStep } = input;
   onStep?.('Asking your Home for a ticket…');
-  const t = await deskTicket(token, person, label, tld, input.domainEmail, { signOwner, onStep });
+  const t = await deskTicket(token, person, label, tld, input.domainEmail);
   if (!t.ok) return { ok: false, error: t.error };
   onStep?.(`Paying ${label}.${tld} with your APrim…`);
-  const r = await executeCalls(person, signOwner, buildDirectNameCalls(cfg.coin, person, t.ticket.price, encodeDeskRequest(t.ticket, t.signature, null)));
+  const r = await personCalls(person, signOwner, [...await t.first, ...buildDirectNameCalls(cfg.coin, person, t.ticket.price, encodeDeskRequest(t.ticket, t.signature, null))], { singleSubmission: isBridged(cfg.coin) });
   if (!r.ok) return r;
   return { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: await presentIfLocal(cfg, person, signOwner, label, tld, onStep) };
 }
@@ -88,12 +138,12 @@ export async function buyNameWithAprim(input: { cfg: EstateServicesPublic; token
 export async function prepayService(input: { cfg: EstateServicesPublic; token: string; person: Address; kind: Exclude<ServiceKind, 'naming'>; amount: bigint; amountText: string; estatePays: boolean; email?: string; signOwner: SignHash }): Promise<Result> {
   const { cfg, token, person, kind, amount, signOwner } = input;
   if (!input.estatePays) {
-    const r = await executeCalls(person, signOwner, buildDirectPrepayCalls(cfg.coin, kind, person, amount));
+    const r = await personCalls(person, signOwner, buildDirectPrepayCalls(cfg.coin, kind, person, amount));
     return r.ok ? { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: false } : r;
   }
-  const g = await askEstateGate(token, { kind, amount: input.amountText, email: input.email });
+  const g = await authorizedPayment(cfg, token, person, kind, input.email ?? '', { amount: input.amountText });
   if (!g.ok || !g.payment || !g.signature || !g.data || !g.credits) return { ok: false, error: g.ok ? 'the gate signed nothing' : (g.detail ?? g.error) };
-  const r = await executeCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)]);
+  const r = await personCalls(person, signOwner, [buildEstatePayCall(g.credits, paymentFromWire(g.payment), g.signature, g.data)]);
   return r.ok ? { ok: true, ...(r.txHash ? { txHash: r.txHash } : {}), presented: false } : r;
 }
 
@@ -139,13 +189,13 @@ export async function readCommonsName(cfg: EstateServicesPublic, name: string, f
 export const commonsNameStateOf = async (cfg: EstateServicesPublic, name: string, person: Address): Promise<CommonsNameState> =>
   commonsNameState(await readCommonsName(cfg, name), person);
 
-/** After a bridged payment: ask Commons until the name is the person's (the federation relays the message — a minute
- *  or so). `true` once it is; `false` when it has not arrived in the time allowed (it may still: the page says so). */
+/** After a bridged payment: ask Commons until the name is the person's (the federation relays the message, in
+ *  seconds). `true` once it is; `false` when it has not arrived in the time allowed (it may still: the page says so). */
 export async function waitForCommonsName(cfg: EstateServicesPublic, name: string, person: Address, opts: { tries?: number; everyMs?: number; fetchFn?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {}): Promise<boolean> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  for (let i = 0; i < (opts.tries ?? 36); i++) {
+  for (let i = 0; i < (opts.tries ?? 180); i++) {
     if (commonsNameState(await readCommonsName(cfg, name, opts.fetchFn), person) === 'mine') return true;
-    await sleep(opts.everyMs ?? 5000);
+    await sleep(opts.everyMs ?? 1000);
   }
   return false;
 }

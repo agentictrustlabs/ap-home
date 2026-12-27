@@ -82,7 +82,7 @@ export function scrubCredential(text: string, ...values: Array<string | null | u
  * `internal-marker-split`, `no-private-keys`). Public configuration that happens to match (`COMPOSER_MAX_TOKENS`, a
  * boolean flag) is shorter than a needle (12 characters) and is never matched.
  */
-export const SECRET_BINDING_NAME = /(SECRETS?|_KEYS?|TOKENS?|PASSWORD|_JSON|SALT|MARKER|HEADERS)$|^AP_CONNECTOR_GITHUB_TOKEN_/;
+export const SECRET_BINDING_NAME = /^CREDENTIAL_EVIDENCE$|(SECRETS?|_KEYS?|TOKENS?|PASSWORD|_JSON|SALT|MARKER|HEADERS)$|^AP_CONNECTOR_GITHUB_TOKEN_/;
 
 /** Every secret this runtime holds, as exact needles: the RPC gateway key and URLs, each secret-named binding's value (from
  *  the Worker's env, and from `process.env` where a package reads it there — the local key provider's master secret),
@@ -97,7 +97,16 @@ export function runtimeSecrets(env: Record<string, unknown>): string[] {
     for (const part of v.split(',')) { const i = part.indexOf('='); if (i > 0) values.push(part.slice(i + 1)); } // `k=v,k=v` header lists
     if (v.trim().startsWith('{')) { try { const j = JSON.parse(v) as { private_key?: unknown; private_key_id?: unknown }; take(j.private_key); take(j.private_key_id); } catch { /* not JSON */ } }
   };
-  for (const src of [env, procEnv as Record<string, unknown>]) for (const [name, v] of Object.entries(src)) if (SECRET_BINDING_NAME.test(name)) take(v);
+  for (const src of [env, procEnv as Record<string, unknown>]) for (const [name, v] of Object.entries(src)) if (SECRET_BINDING_NAME.test(name)) {
+    take(v);
+    if (name === 'CREDENTIAL_EVIDENCE' && typeof v === 'string') {
+      try {
+        const { issuer, holder } = JSON.parse(v);
+        take(issuer);
+        take(holder);
+      } catch { /* an invalid binding cannot provide a caller */ }
+    }
+  }
   return [...new Set([...gatewaySecrets(env), ...credentialNeedles(values)])].sort((a, b) => b.length - a.length);
 }
 

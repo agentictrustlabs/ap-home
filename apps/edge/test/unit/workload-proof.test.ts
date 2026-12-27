@@ -1,6 +1,7 @@
 import { workloadProbe } from '../../../agent-runtime/src/workload-probe';
 const { createSigner } = vi.hoisted(() => ({ createSigner: vi.fn() }));
-vi.mock('@agenticprimitives/key-custody', () => ({ createAkcsEs256Signer: createSigner }));
+// The runtime's own copy: this Worker does not depend on key custody, so the bare name would mock nothing it loads.
+vi.mock('../../../agent-runtime/node_modules/@agenticprimitives/key-custody', () => ({ createAkcsEs256Signer: createSigner }));
 import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
 import { expect, it, vi } from 'vitest';
 import { clientKeyBindingDigest } from '@agenticprimitives/agent-profile';

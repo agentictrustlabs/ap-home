@@ -1,0 +1,35 @@
+name = "email-authority-template"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[env.holder]
+name = "ap-home-holder-authority-split"
+main = "src/email-authority-holder.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.holder.services]]
+binding = "HOLDER_CURRENT"
+service = "replace-estate-runtime"
+entrypoint = "HolderApprovalReader"
+
+[env.issuer]
+name = "ap-federation-email-delegation-split"
+main = "src/email-authority-issuer.ts"
+workers_dev = false
+preview_urls = false
+routes = []
+[[env.issuer.services]]
+binding = "ISSUER_STATE"
+service = "ap-federation-email-vault-split"
+entrypoint = "IssuerState"
+
+[env.vault]
+name = "ap-federation-vault-keys-split"
+main = "src/email-authority-vault.ts"
+workers_dev = false
+preview_urls = false
+routes = []

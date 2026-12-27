@@ -163,7 +163,7 @@ export function LibrarySection({ orgSa, heldAgent }: {
   const [requests, setRequests] = useState<{ requester: string; artifactId: string; artifactName?: string; actions: string[]; at: number }[]>([]);
   // Spec 412 — where the list came from: her vault (what her agent serves), or this Home's cache (what an app wrote under a
   // token that cannot write her vault). `cache` offers to move it; said, never hidden.
-  const [source, setSource] = useState<'vault' | 'cache' | null>(null);
+  const [source, setSource] = useState<'vault' | 'cache' | 'unconfirmed' | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sharedLoading, setSharedLoading] = useState(false);
@@ -222,7 +222,13 @@ export function LibrarySection({ orgSa, heldAgent }: {
       finally { setLoading(false); }
       return;
     }
-    try { const b = await api('GET'); setItems(b.artifacts ?? []); setRequests(b.requests ?? []); setSource((b.source as 'vault' | 'cache' | undefined) ?? null); setForbidden(false); }
+    try {
+      const b = await api('GET');
+      setItems(b.artifacts ?? []);
+      setRequests(b.requests ?? []);
+      setSource(b.source === 'cache' ? (b.canSync === true ? 'cache' : 'unconfirmed') : b.source === 'vault' ? 'vault' : null);
+      setForbidden(false);
+    }
     catch (e) { if ((e as { forbidden?: boolean }).forbidden) setForbidden(true); else setErr((e as Error).message); }
     finally { setLoading(false); }
   }, [api, heldAgent, managed.loaded, heldSvc, heldDelegation]);
@@ -396,7 +402,10 @@ export function LibrarySection({ orgSa, heldAgent }: {
           </div>
           {/* Spec 412 — THE CACHE IS NOT THE VAULT. An app that saved here under its own token could not write your vault, so
               your agent (and your public shelf) never saw these. One act under your own session moves them. */}
-          {!orgSa && source === 'cache' && items.length > 0 && (
+          {!orgSa && !heldAgent && source === 'unconfirmed' && (
+            <p role="status">Home could not confirm your vault catalog. Check access in <a href="/records">Records</a> and reload the Library. Any items shown are cached.</p>
+          )}
+          {!orgSa && !heldAgent && source === 'cache' && items.length > 0 && (
             <div className="ui-card ui-card--quiet" data-testid="library-cache-banner" style={{ padding: 'var(--sp-3) var(--sp-4)', marginBottom: '.6rem', display: 'flex', gap: '.8rem', alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ flex: 1, minWidth: 240, fontSize: 13 }}>
                 <b>These {items.filter((a) => !a.isFolder).length} items are in this Home&apos;s cache, not your vault.</b> An app saved them under its own token, which cannot write your vault — so your agent cannot read them and none of them can be public yet. Moving them is your own act, under your session.

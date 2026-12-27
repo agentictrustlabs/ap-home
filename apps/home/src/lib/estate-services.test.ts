@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { decodeAbiParameters, decodeFunctionData, keccak256, namehash, toBytes, type Address, type Hex } from 'viem';
 import { namehash as pkgNamehash } from '@agenticprimitives/agent-naming';
 import {
-  PAYMENT_TYPES, aprim, buildConfigureCall, estateCreditsAbi, estateIdOfTreasury, isTreasuryEstateId, coverageFrom, coverageLine, encodeDeskRequest, estateIdOf, kindHash, nameBind, operatorStep,
+  PAYMENT_TYPES, aprim, buildConfigureCall, estateCreditsAbi, estateIdOfTreasury, isTreasuryEstateId, coverageFrom, coverageLine, estateSpentLine, plainPaymentError, PAYMENT_NOT_PREPARED, encodeDeskRequest, estateIdOf, kindHash, nameBind, operatorStep,
   parseEstateServicesConfig, ruleFor, toAprimUnits, toPublic,
 } from './estate-services';
 
@@ -120,6 +120,14 @@ describe('what the screens say', () => {
     expect(coverageLine('FRF', coverageFrom({ ok: false, error: 'badge_required', badge: 'email-verified', need: 'verify' }, 1n), 1n)).toMatch(/Add it under Security/);
     expect(coverageFrom({ ok: false, error: 'not_configured' }, 1n)).toEqual({ state: 'none' });
     expect(coverageLine('FRF', { state: 'none' }, null)).toBe('');
+    // The treasury cannot pay now: the gate's own sentence, never "covers".
+    const spent = coverageFrom({ ok: false, error: 'estate_funds_spent', detail: estateSpentLine('FRF', 'naming') }, 1n);
+    expect(spent.state).toBe('spent');
+    expect(coverageLine('FRF', spent, 1n)).toBe('FRF has used up what it set aside for names. Ask the estate’s operator to top it up, then try again.');
+    // A person's operation that could not be prepared reads as one sentence; other refusals pass through.
+    expect(plainPaymentError('buildCallUserOp failed — [agent-account] buildCallUserOp: the call could not be estimated (Execution reverted 0x34fcd5be…)')).toBe(PAYMENT_NOT_PREPARED);
+    expect(PAYMENT_NOT_PREPARED).not.toMatch(/0x|revert/i);
+    expect(plainPaymentError('user declined')).toBe('user declined');
   });
   it('the operator panel’s next step', () => {
     const gate = A(8); const mine = A(9);

@@ -336,6 +336,32 @@ export async function liveVaultResourcesWithPrefix(db: D1Database, owner: string
   return res.results ?? [];
 }
 
+/** The most records one page of `vaultObjectPage` returns (each with its companion). */
+export const VAULT_PAGE_ROWS = 500;
+const PAGE_COLUMNS = ['owner_address', 'resource', 'classification', 'ciphertext_b64', 'wrapped_dek_b64', 'crypto_meta', 'updated_at', 'deleted_at', 'rev'] as const;
+/**
+ * One page of an owner's live rows whose resource starts with `prefix`, as stored, in resource order, in ONE statement
+ * (one round trip however many rows). With `companion`, each row comes with the row named `companion` + the same
+ * suffix, read in the same statement: tombstoned or not, null when there is none. `after` is the last resource of the
+ * page before; `next` is null on the last page. The key range uses the primary key, not a scan of the owner's vault.
+ */
+export async function vaultObjectPage(db: D1Database, owner: string, prefix: string, opts: { companion?: string; after?: string } = {}):
+  Promise<{ rows: Array<{ row: VaultObjectRow; companion: VaultObjectRow | null }>; next: string | null }> {
+  if (!/^[\x21-\x7d]+$/.test(prefix)) throw new Error('vault_prefix_invalid');
+  const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+  const own = PAGE_COLUMNS.map((c) => `s.${c} AS ${c}`), other = opts.companion ? PAGE_COLUMNS.map((c) => `c.${c} AS c_${c}`) : [];
+  const res = await db.prepare(`SELECT ${[...own, ...other].join(', ')} FROM vault_objects s
+      ${opts.companion ? 'LEFT JOIN vault_objects c ON c.owner_address = s.owner_address AND c.resource = ? || substr(s.resource, ?)' : ''}
+      WHERE s.owner_address = ? AND s.resource >= ? AND s.resource < ? AND s.resource > ? AND s.deleted_at IS NULL
+      ORDER BY s.resource LIMIT ?`)
+    .bind(...(opts.companion ? [opts.companion, prefix.length + 1] : []), owner.toLowerCase(), prefix, end, opts.after ?? '', VAULT_PAGE_ROWS + 1)
+    .all<VaultObjectRow & Record<string, unknown>>();
+  const found = res.results ?? [];
+  const rows = found.slice(0, VAULT_PAGE_ROWS).map((row) => ({ row: row as VaultObjectRow, companion: opts.companion && row.c_resource != null
+    ? Object.fromEntries(PAGE_COLUMNS.map((c) => [c, row[`c_${c}`]])) as unknown as VaultObjectRow : null }));
+  return { rows, next: found.length > VAULT_PAGE_ROWS ? rows.at(-1)!.row.resource : null };
+}
+
 /** Which of these resources hold a live row. */
 export async function liveVaultResources(db: D1Database, owner: string, resources: readonly string[]): Promise<Set<string>> {
   const out = new Set<string>();
@@ -356,6 +382,15 @@ export async function tombstoneVaultObjectRow(db: D1Database, owner: string, res
     )
     .bind(owner.toLowerCase(), resource)
     .run();
+}
+
+/**
+ * Remove one vault object's row for good. Unlike a tombstone, nothing of the record stays: no ciphertext, no key
+ * material, no row. For records that are derived and bounded by design (the issuer's receipts of public observations
+ * past their life, spec 466 L17), never for a person's own records, which are tombstoned.
+ */
+export async function removeVaultObjectRow(db: D1Database, owner: string, resource: string): Promise<void> {
+  await db.prepare('DELETE FROM vault_objects WHERE owner_address = ? AND resource = ?').bind(owner.toLowerCase(), resource).run();
 }
 
 /** Enumerate the owner's live encrypted vault objects (no payloads). */

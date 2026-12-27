@@ -2,7 +2,7 @@
  * Spec 460 §0b′ — the estate's payment gate. The session, the email index and the chain are injected; the gate's own
  * logic (config, custody, the badge NOW, the exact request, `left` on chain, the one signature) is real.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { keccak256, namehash, recoverTypedDataAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { CLAIM_TICKET_TYPES, claimTicketDomain, namehash as pkgNamehash, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
@@ -33,14 +33,18 @@ let onChain: EstateOnChain;
 let leftUnits: bigint;
 let listed: boolean;
 const leftAsked: unknown[][] = [];
+let funds: { allowance: bigint; balance: bigint } | null;
+const fundsAsked: unknown[][] = [];
 const chain: EstateChain = {
   estate: async () => onChain,
   left: async (...a) => { leftAsked.push(a); return leftUnits; },
   listed: async () => listed,
+  funds: async (...a) => { fundsAsked.push(a); if (!funds) throw new Error('rpc down'); return funds; },
 };
 const deps: EstatePayDeps = {
   session: async () => session,
   emailAgent: async (_e, email) => emails.get(email) ?? null,
+  commonsClaim: async () => ({ state: 'unused' }),
   commonsPrice: async ({ label }) => (label.length >= 8 ? 10_000000n : 40_000000n),
   demoPerson: (env, person) => (env as { DEMO_PERSONAS_ENABLED?: string }).DEMO_PERSONAS_ENABLED === 'true' && person === PERSON,
   chain: () => chain,
@@ -57,6 +61,7 @@ beforeEach(() => {
   session = { person: PERSON, custodies: true };
   emails = new Map([['me@example.org', PERSON], ['them@example.org', OTHER]]);
   onChain = { treasury: TREASURY, gate, dailyCap: 1000_000000n, spentToday: 0n, onlyKind: ZERO32 };
+  funds = { allowance: 1000_000000n, balance: 1000_000000n }; fundsAsked.length = 0;
   leftUnits = 100_000000n;
   listed = true;
   leftAsked.length = 0;
@@ -103,6 +108,16 @@ describe('who is paying', () => {
 });
 
 describe('the badge is required, and checked now', () => {
+  it('a local email facet never sponsors a protected name via the legacy gate', async () => {
+    for (const mode of ['true', 'invalid']) {
+      const r = await ask({ kind: 'naming', preview: true, label: 'longlabel', tld: 'me',
+        email: 'me@example.org', rule: 'email-verified' }, { ...baseEnv, FEDERATED_PROTECTED_NAMING: mode });
+      expect(r.status).toBe(403);
+      expect(r.body.error).toBe('protected_naming');
+      expect(r.body.signature).toBeUndefined();
+      expect(leftAsked).toEqual([]);
+    }
+  });
   it('no email named → badge_required (need: email)', async () => {
     const r = await ask({ kind: 'kms', amount: '5' });
     expect(r.status).toBe(402);
@@ -141,6 +156,22 @@ describe('the demo-person badge: a development Home’s demo people only', () =>
   });
 });
 
+describe('the member badge: anyone signed in, however they connected', () => {
+  const MEMBER = JSON.stringify({ ...JSON.parse(CONFIG), credits: { ...JSON.parse(CONFIG).credits, rules: [{ id: 'member', badge: 'member', limit: '20', kinds: ['naming', 'kms'] }] } });
+  it('pays with no email and no demo roster, for a session that custodies the person', async () => {
+    const r = await ask({ kind: 'kms', amount: '5' }, { ...baseEnv, ESTATE_SERVICES_JSON: MEMBER });
+    expect(r.status).toBe(200);
+    expect(r.body.badge).toBe('member');
+    expect((r.body.badgeCredential as { name: string }).name).toBe('Member');
+  });
+  it('still refuses a session whose credential does not custody the person', async () => {
+    session = { person: OTHER, custodies: false };
+    const r = await ask({ kind: 'kms', amount: '5' }, { ...baseEnv, ESTATE_SERVICES_JSON: MEMBER });
+    expect(r.status).toBe(403);
+    expect(r.body.error).toBe('not_yours');
+  });
+});
+
 describe('the limit is the chain’s `left`', () => {
   it('asks `left` for this estate, rule, person and the rule’s limit', async () => {
     await ask({ kind: 'ai-tokens', amount: '5', email: 'me@example.org', preview: true });
@@ -160,6 +191,50 @@ describe('the limit is the chain’s `left`', () => {
     expect(p.status).toBe(200);
     expect(p.body).toMatchObject({ ok: true, preview: true, left: '3000000', amount: '2000000' });
     expect(p.body.signature).toBeUndefined();
+  });
+  describe('the treasury can pay it now (its allowance to EstateCredits and its balance)', () => {
+    const SENTENCE = 'Front Range Faith has used up what it set aside for names. Ask the estate’s operator to top it up, then try again.';
+    const preview = () => ask({ kind: 'naming', preview: true, label: 'longenough', tld: 'me', email: 'me@example.org' });
+    it('enough: covers, reads the treasury the chain names, and shows the smaller of the rule’s remainder and what it can pay', async () => {
+      leftUnits = 100_000000n; funds = { allowance: 30_000000n, balance: 500_000000n };
+      const p = await preview();
+      expect(p.status).toBe(200);
+      expect(p.body).toMatchObject({ ok: true, preview: true, left: '30000000', amount: '10000000' });
+      expect(fundsAsked[0]).toEqual([COIN, TREASURY, CREDITS]);
+      funds = { allowance: 500_000000n, balance: 500_000000n };
+      expect((await preview()).body).toMatchObject({ ok: true, left: '100000000' });
+    });
+    it('allowance short: the preview does not cover, and the refusal is one fixed code and one plain sentence', async () => {
+      funds = { allowance: 0n, balance: 910_000000n };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const p = await preview();
+      expect(p.status).toBe(409);
+      expect(p.body).toEqual({ error: 'estate_funds_spent', detail: SENTENCE });
+      expect(warn).toHaveBeenCalledWith('estate_funds_short', '0', '910000000');
+      warn.mockRestore();
+      expect(JSON.stringify(p.body)).not.toMatch(/0x|910/);
+    });
+    it('balance short: the same refusal, and nothing is signed for a metered service either', async () => {
+      funds = { allowance: 100_000000n, balance: 4_000000n };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const p = await preview();
+      expect(p.status).toBe(409);
+      expect(p.body).toEqual({ error: 'estate_funds_spent', detail: SENTENCE });
+      const k = await ask({ kind: 'kms', amount: '5', email: 'me@example.org' });
+      expect(k.status).toBe(409);
+      expect(k.body).toEqual({ error: 'estate_funds_spent', detail: 'Front Range Faith has used up what it set aside for these services. Ask the estate’s operator to top it up, then try again.' });
+      expect(k.body.signature).toBeUndefined();
+      warn.mockRestore();
+    });
+    it('the read fails: refused plainly, cover is not assumed', async () => {
+      funds = null;
+      const p = await preview();
+      expect(p.status).toBe(503);
+      expect(p.body).toMatchObject({ error: 'chain_unreadable' });
+      const k = await ask({ kind: 'kms', amount: '5', email: 'me@example.org' });
+      expect(k.status).toBe(503);
+      expect(k.body.signature).toBeUndefined();
+    });
   });
   it('an estate not configured with THIS gate, or by another treasury, or an unlisted service, pays nothing', async () => {
     onChain = { ...onChain, gate: A(0xbad) };
@@ -192,6 +267,21 @@ describe('one payment, signed by the gate, bound to the exact request', () => {
     const sig = await key.signTypedData({ domain: claimTicketDomain(CHAIN, COMMONS_ME), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t });
     return { t, sig, ticket: { ...t, price: t.price.toString(), expiry: t.expiry.toString() } as unknown as Record<string, string> };
   };
+
+  it('checks the owner again after a preview, before signing an estate payment', async () => {
+    const { ticket, sig } = await ticketFor();
+    const request = { kind: 'naming', email: 'me@example.org', ticket, ticketSignature: sig };
+    const handler = makeEstatePay({ ...deps, commonsClaim: async ({ owner }) => {
+      expect(owner).toBe(PERSON);
+      return { state: 'claimed', name: 'other.me' };
+    } });
+    for (const body of [request, { kind: 'naming', email: request.email, preview: true, label: 'grace', tld: 'me' }]) {
+      const response = await handler({ request: new Request('https://home.test/connect/estate-pay', {
+        method: 'POST', body: JSON.stringify(body) }), env: baseEnv });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'already_claimed', detail: expect.stringContaining('other.me') });
+    }
+  });
 
   it('a signed-in development member can claim one standard .me without a badge or a new spend counter', async () => {
     session = { person: OTHER, custodies: true }; // not on the demo roster
@@ -255,5 +345,117 @@ describe('one payment, signed by the gate, bound to the exact request', () => {
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ ok: true, preview: true, left: '100000000' });
     expect(r.body.signature).toBeUndefined();
+  });
+});
+
+describe('spec 461 accredited payment gate', () => {
+  const policy = {
+    badgeType: 'https://example.org/qualification', rootDigest: ('0x' + 'a'.repeat(64)) as Hex,
+    definitionDigest: ('0x' + 'b'.repeat(64)) as Hex, policyDigest: ('0x' + 'c'.repeat(64)) as Hex,
+  };
+  const presentationRef = 'private-approved-reference';
+  const at = Math.floor(deps.now().getTime() / 1000);
+  const payment = { kind: 'kms', amount: '5' };
+  const rule = { badge: 'accredited', id: 'qualification', limit: '50', accredited: policy, kinds: ['kms', 'naming'] };
+  const host = (rules: unknown[] = [rule]) => ({ ...baseEnv,
+    ESTATE_SERVICES_JSON: JSON.stringify({ ...JSON.parse(CONFIG), credits: { ...JSON.parse(CONFIG).credits, rules } }),
+  });
+
+  async function prepared(mode: 'match' | 'denied' | 'stale' | 'wrong-recipient' = 'match') {
+    const { createOpenBadgeGateBinding } = await import('../_lib/open-badge-gate');
+    const audience = 'eip155:' + CHAIN + ':' + gate.toLowerCase();
+    const subject = 'eip155:' + CHAIN + ':' + PERSON;
+    const recipient = 'urn:ap:recipient:local';
+    let digest: Hex;
+    let consumed = 0;
+    const service = createOpenBadgeGateBinding({
+      audience, policy, now: () => at, readers: {},
+      async readAuthorizedPresentation(q) {
+        if (q.presentationRef !== presentationRef) return null;
+        return { presentationRef, requestDigest: digest, credential: 'private.jwt.credential',
+          recipient: mode === 'wrong-recipient' ? 'urn:ap:recipient:someone-else' : recipient,
+          audience, subject };
+      },
+      async evaluateOpenBadgeGate(q) {
+        if (q.readers.recipient !== recipient || mode === 'denied' || consumed) return { decision: 'deny' as const };
+        consumed++;
+        return { decision: 'match' as const, subject, audience, requestDigest: q.requestDigest, ...policy,
+          credentialDigest: ('0x' + 'd'.repeat(64)) as Hex, checkedAt: at, freshUntil: mode === 'stale' ? at : at + 30 };
+      },
+    });
+    const env = { ...host(), ESTATE_BADGE_GATE: service };
+    const r = await ask({ ...payment, prepare: true }, env);
+    expect(r.status).toBe(200);
+    expect(r.body.signature).toBeUndefined();
+    const c = r.body.challenge as { requestDigest: Hex; nonce: Hex; expiry: number };
+    digest = c.requestDigest;
+    const approval = { nonce: c.nonce, expiry: c.expiry, presentationRef };
+    return { env, approval, consumed: () => consumed };
+  }
+
+  it('signs only after the exact approved transaction, with no fabricated badge in the response', async () => {
+    const { env, approval, consumed } = await prepared();
+    const r = await ask({ ...payment, approval }, env);
+    expect(r.status).toBe(200);
+    expect(consumed()).toBe(1);
+    const signed = paymentFromWire(r.body.payment as PaymentWire);
+    expect(await recoverTypedDataAddress({ domain: paymentDomain(CHAIN, CREDITS), types: PAYMENT_TYPES,
+      primaryType: 'Payment', message: signed, signature: r.body.signature as Hex })).toBe(gate);
+    expect(signed.expiry).toBe(BigInt(approval.expiry));
+    expect(r.body.badgeCredential).toBeUndefined();
+    expect(JSON.stringify(r.body)).not.toContain(presentationRef);
+    expect((await ask({ ...payment, approval }, env)).status).toBe(403);
+  });
+
+  it('refuses alternate payments, subjects, fabricated facets and invalid standing', async () => {
+    const { env, approval, consumed } = await prepared();
+    expect((await ask({ ...payment, amount: '6', approval }, env)).status).toBe(403);
+    expect((await ask({ ...payment, approval: { ...approval, expiry: at } }, env)).status).toBe(400);
+    expect((await ask({ ...payment, email: 'me@example.org' }, env)).status).toBe(400);
+    expect((await ask(payment, env)).status).toBe(403);
+    session = { person: OTHER, custodies: true };
+    expect((await ask({ ...payment, approval }, env)).status).toBe(403);
+    expect(consumed()).toBe(0);
+    session = { person: PERSON, custodies: true };
+    for (const mode of ['denied', 'stale', 'wrong-recipient'] as const) {
+      const f = await prepared(mode);
+      expect((await ask({ ...payment, approval: f.approval }, f.env)).status).toBe(403);
+    }
+  });
+
+  it('does not downgrade a missing reader, wrong policy or ambiguous rule to an email check', async () => {
+    expect((await ask(payment, host())).body.error).toBe('badge_reader_unavailable');
+    for (const rules of [[{ ...rule, accredited: undefined }], [{ ...rule, accredited: { ...policy, rootDigest: ZERO32 } }],
+        [rule, JSON.parse(CONFIG).credits.rules[0]], [{ ...rule, badge: ['accredited'] }]]) {
+      expect((await ask(payment, host(rules))).body.error).toBe('config_invalid');
+    }
+  });
+});
+
+
+describe('Commons owner lookup and payment status', () => {
+  const config = JSON.parse(CONFIG);
+  config.federation.coin.commonsChainId = CHAIN + 1;
+  const env = { ...baseEnv, ESTATE_SERVICES_JSON: JSON.stringify(config) };
+  const read = (query: string, options: EstatePayDeps = deps) =>
+    makeEstateServicesGet(options, async () => ({ state: 'refunded' }))({
+      request: new Request('https://home.test/connect/estate-services?' + query), env,
+    });
+  const q = 'owner=' + PERSON + '&tld=me';
+  it('checks a configured root and never translates a read error to free', async () => {
+    expect(await (await read(q)).json()).toEqual({ claim: { state: 'unused' } });
+    expect((await read(q.replace('me', 'constructor'))).status).toBe(400);
+    expect((await read(q, { ...deps, commonsClaim: async () => { throw Error('down'); } })).status).toBe(503);
+  });
+  it('scopes receipt lookups to a signed-in custodian', async () => {
+    const query = q + '&label=grace&tx=' + ZERO32;
+    expect((await read(query + 'bad')).status).toBe(400);
+    expect(await (await read(query)).json()).toEqual({ payment: { state: 'refunded' } });
+    session = { person: OTHER, custodies: true };
+    expect((await read(query)).status).toBe(403);
+    session = { person: PERSON, custodies: false };
+    expect((await read(query)).status).toBe(403);
+    session = null;
+    expect((await read(query)).status).toBe(401);
   });
 });

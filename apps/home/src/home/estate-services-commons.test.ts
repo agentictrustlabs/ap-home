@@ -28,7 +28,10 @@ describe('the naming service’s answer, for the person', () => {
   it('free, theirs, someone else’s, not claimable, unknown', () => {
     expect(commonsNameState({ status: 'available', owner: null, agent: null }, PERSON)).toBe('available');
     expect(commonsNameState({ status: 'expired', owner: A(9), agent: null }, PERSON)).toBe('available');
-    expect(commonsNameState({ status: 'registered', owner: A(9), agent: PERSON.toUpperCase().replace('0X', '0x') }, PERSON)).toBe('mine');
+    expect(commonsNameState({ status: 'registered', owner: A(9), agent: PERSON.toUpperCase().replace('0X', '0x') }, PERSON)).toBe('target');
+    expect(commonsNameState({ status: 'registered', owner: PERSON, agent: A(9) }, PERSON)).toBe('mine');
+    expect(commonsNameState({ status: 'registered', owner: null, agent: PERSON }, PERSON)).toBe('unknown');
+    expect(commonsNameState({ status: 'registered', owner: A(0), agent: PERSON }, PERSON)).toBe('unknown');
     expect(commonsNameState({ status: 'registered', owner: A(9), agent: A(9) }, PERSON)).toBe('taken');
     expect(commonsNameState({ status: 'not-claimable', owner: null, agent: null }, PERSON)).toBe('unclaimable');
     expect(commonsNameState(null, PERSON)).toBe('unknown');
@@ -41,6 +44,13 @@ describe('the naming service’s answer, for the person', () => {
     expect(seen[0]).toBe('https://names.commons.example/api/name/grace.me');
     const down = (async () => new Response('no', { status: 502 })) as unknown as typeof fetch;
     expect(await readCommonsName(cfg, 'grace.me', down)).toBeNull();
+  });
+  it('never reports a bridged purchase complete on a target-only match', async () => {
+    const cfg = cfgOf('https://names.commons.example');
+    const pointsHere = async () => Response.json({ status: 'registered', owner: A(9), agent: PERSON });
+    expect(await waitForCommonsName(cfg, 'grace.me', PERSON as Parameters<typeof waitForCommonsName>[2], {
+      fetchFn: pointsHere, sleep: async () => undefined, tries: 2,
+    })).toBe(false);
   });
   it('after a bridged payment, asks until the name is the person’s — and gives up honestly', async () => {
     const cfg = cfgOf('https://names.commons.example');

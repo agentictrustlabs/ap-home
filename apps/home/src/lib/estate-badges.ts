@@ -28,11 +28,18 @@ export interface OpenBadgeCredentialV3 {
   evidence: { type: ['Evidence']; name: string; description: string }[];
 }
 
-const ACHIEVEMENT: Record<BadgeId, { name: string; narrative: string; evidence: string }> = {
+// Local payment descriptions only. An accredited badge must come from its independent issuer.
+type LocalBadge = Exclude<BadgeId, 'accredited'>;
+const ACHIEVEMENT: Record<LocalBadge, { name: string; narrative: string; evidence: string }> = {
   'email-verified': {
     name: 'Verified email',
     narrative: 'Holds an email address on this Home whose one-time code was verified, linked to this agent at the moment of the check.',
     evidence: 'The Home’s email sign-in index names this agent for an address the person presented.',
+  },
+  member: {
+    name: 'Member',
+    narrative: 'Signed in on this Home with a credential that custodies this agent, checked at the moment of the payment.',
+    evidence: 'The Home’s session for this request is custody-grade for this agent.',
   },
   'demo-person': {
     name: 'Demo person',
@@ -42,7 +49,7 @@ const ACHIEVEMENT: Record<BadgeId, { name: string; narrative: string; evidence: 
 };
 
 /** The badge as the gate states it: valid only for the payment it was checked for (`ttlSeconds`, default 10 min). */
-export function badgeCredential(input: { badge: BadgeId; issuerOrigin: string; issuerName: string; chainId: number; person: Address; now: Date; ttlSeconds?: number; checkId: string }): OpenBadgeCredentialV3 {
+export function badgeCredential(input: { badge: LocalBadge; issuerOrigin: string; issuerName: string; chainId: number; person: Address; now: Date; ttlSeconds?: number; checkId: string }): OpenBadgeCredentialV3 {
   const a = ACHIEVEMENT[input.badge];
   const origin = input.issuerOrigin.replace(/\/$/, '');
   return {

@@ -5,7 +5,7 @@
 // a second attention model; invitations are what Today never counted (ezra.me was invited and had no signal).
 import { assembleToday, type TodayInputs } from './today';
 
-export type WaitingKind = 'signature' | 'decision' | 'input' | 'invitation';
+export type WaitingKind = 'signature' | 'decision' | 'input' | 'unsettled' | 'invitation';
 
 export interface WaitingItem {
   id: string;
@@ -34,7 +34,7 @@ export function assembleWaiting(input: WaitingInputs): WaitingItem[] {
   const out: WaitingItem[] = [];
   for (const d of today.decisions) {
     // A decision with a run is a parked act — her signature; one without is an approval she was named for (Work).
-    out.push({ id: `d:${d.id}`, kind: d.runRef ? 'signature' : 'decision', title: d.title, ...(d.detail ? { detail: d.detail } : {}), href: d.href ?? WHERE_TODAY, ...(d.at ? { at: d.at } : {}) });
+    out.push({ id: `d:${d.id}`, kind: d.unsettled ? 'unsettled' : d.runRef ? 'signature' : 'decision', title: d.title, ...(d.detail ? { detail: d.detail } : {}), href: d.href ?? WHERE_TODAY, ...(d.at ? { at: d.at } : {}) });
   }
   for (const a of today.active) {
     if (a.state?.state !== 'awaiting-input') continue;
@@ -51,4 +51,4 @@ export function assembleWaiting(input: WaitingInputs): WaitingItem[] {
   return out.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
 }
 
-export const WAITING_LABEL: Record<WaitingKind, string> = { signature: 'Needs your signature', decision: 'Needs your decision', input: 'Needs your answer', invitation: 'Invitation' };
+export const WAITING_LABEL: Record<WaitingKind, string> = { signature: 'Needs your signature', decision: 'Needs your decision', input: 'Needs your answer', unsettled: 'Continue or cancel', invitation: 'Invitation' };

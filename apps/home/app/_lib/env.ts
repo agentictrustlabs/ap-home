@@ -1,5 +1,5 @@
 // Build the broker `Env` (the shape the ported Pages-Function bodies expect)
-// from Vercel's `process.env` + the Vercel KV adapter. This is the ONLY runtime
+// from runtime settings and the selected atomic store. This is the ONLY runtime
 // seam that changes between the Cloudflare Pages broker and the Vercel one — the
 // endpoint logic in `server/**` is ported verbatim (spec 232 §3).
 //
@@ -9,6 +9,17 @@
 import type { Env } from '../../server/_lib/server-broker';
 import { DEMO_EDGE_ORIGIN_DEFAULT } from '../../src/lib/domain';
 import { kv } from './kv';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
+import { d1Broker, type BrokerDB } from './broker-d1';
+
+function authStore() {
+  if (process.env.AP_HOME_STORAGE === 'd1') {
+    const env = getCloudflareContext().env as unknown as { HOME_AUTH: BrokerDB };
+    return d1Broker(env.HOME_AUTH);
+  }
+  if (process.env.AP_HOME_STORAGE) throw Error('Unsupported Home authentication store');
+  return kv;
+}
 
 // Trim surrounding whitespace from env values — pasted dashboard values often carry a trailing
 // space/newline, and e.g. a GOOGLE_REDIRECT_URI with a trailing space no longer EXACTLY matches
@@ -23,7 +34,7 @@ export function makeEnv(): Env {
   return {
     BROKER_PRIVATE_JWK: process.env.BROKER_PRIVATE_JWK ?? '',
     BROKER_KID: t(process.env.BROKER_KID),
-    AUTH_CODES: kv,
+    AUTH_CODES: authStore(),
     RPC_URL: t(process.env.RPC_URL),
     REDIRECT_URI_ALLOWLIST: t(process.env.REDIRECT_URI_ALLOWLIST),
     LINKEDIN_CLIENT_ID: t(process.env.LINKEDIN_CLIENT_ID),
@@ -49,6 +60,19 @@ export function makeEnv(): Env {
     NAMING_GATE_PRIVATE_KEY: t(process.env.NAMING_GATE_PRIVATE_KEY),
     // Spec 460 §0b′ — the estate pays federation services (both optional; absent ⇒ no such feature).
     ESTATE_SERVICES_JSON: t(process.env.ESTATE_SERVICES_JSON),
+    FEDERATED_PROTECTED_NAMING: process.env.FEDERATED_PROTECTED_NAMING,
+    ESTATE_BADGE_GATE: process.env.AP_HOME_STORAGE === 'd1'
+      ? (getCloudflareContext().env as unknown as Pick<Env, 'ESTATE_BADGE_GATE'>).ESTATE_BADGE_GATE : undefined,
+    // Spec 465 §6.3 rule 2: the private mailbox challenge Worker and the pins its receipts are verified against.
+    // A binding exists only on the Worker runtime; where it is absent, sign-in's code stays in this server's store.
+    MAILBOX_CHALLENGE: process.env.AP_HOME_STORAGE === 'd1'
+      ? (getCloudflareContext().env as unknown as Pick<Env, 'MAILBOX_CHALLENGE'>).MAILBOX_CHALLENGE : undefined,
+    MAILBOX_RECEIPT_JWK: t(process.env.MAILBOX_RECEIPT_JWK),
+    MAILBOX_RECEIPT_ESTATE: t(process.env.MAILBOX_RECEIPT_ESTATE),
+    MAILBOX_RECEIPT_ORIGIN: t(process.env.MAILBOX_RECEIPT_ORIGIN),
+    MAILBOX_RECEIPT_AUDIENCE: t(process.env.MAILBOX_RECEIPT_AUDIENCE),
+    // Spec 465 D12: `true` ⇒ the estate issues Email Verified from the sign-in code's receipt. Off by default.
+    ESTATE_EMAIL_CREDENTIAL: t(process.env.ESTATE_EMAIL_CREDENTIAL),
     // The domain rule (naming-ticket.ts): on unless this says 'off' (off for end-to-end testing, the owner's choice).
     NAMING_DOMAIN_RULE: t(process.env.NAMING_DOMAIN_RULE),
     ESTATE_PAYMENT_GATE_PRIVATE_KEY: t(process.env.ESTATE_PAYMENT_GATE_PRIVATE_KEY),

@@ -97,6 +97,7 @@ beforeEach(() => {
         owner,
         ownerKind: "person",
         source: landed ? "vault" : "cache",
+        canSync: !landed,
         artifacts,
       });
     }),
@@ -285,6 +286,15 @@ it("requires vault confirmation on save and on discovery", async () => {
   await expect(
     listHolderCredentialReferences("session", person.address),
   ).rejects.toThrow(/sync/);
+});
+
+it("keeps unavailable vault reads unknown and does not suggest an impossible sync", async () => {
+  for (const artifacts of [[], [{ id: "cached" }]]) {
+    vi.stubGlobal("fetch", async () => Response.json({
+      owner: person.address, ownerKind: "person", source: "cache", canSync: false, artifacts,
+    }));
+    await expect(listHolderCredentialReferences("session", person.address)).rejects.toThrow(/check vault access/i);
+  }
 });
 
 it("recovers a previous person-issued organization record for explicit reissuance", async () => {

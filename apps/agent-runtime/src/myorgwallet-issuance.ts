@@ -1,10 +1,9 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import {
   canonicalize,
-  issueSdJwt,
   type SignedIssuerKeyFacetV1,
 } from "@agenticprimitives/privacy-credentials";
-import { createEs256EvidenceMinter } from "@agenticprimitives/delegation";
+import { externalIssuance, type EvidenceEnv } from "./evidence/client.js";
 import { classifiedSignatureVerifier } from "@ap-home/shared/classified-signature";
 import {
   issuingWorkspace,
@@ -23,18 +22,14 @@ import {
   http,
   isAddress,
   keccak256,
-  sha256,
   toBytes,
   type Hex,
 } from "viem";
 
-type Env = InternalMarkerEnv & {
+type Env = InternalMarkerEnv & EvidenceEnv & {
   INTERACTIONS?: DurableObjectNamespace;
   RPC_URL: string;
   CHAIN_ID: string;
-  ISSUANCE_EVIDENCE_ES256_KEY?: string;
-  ISSUANCE_EVIDENCE_ISSUER?: string;
-  ISSUANCE_EVIDENCE_AUDIENCE?: string;
 };
 type Approval = {
   purpose: string;
@@ -174,62 +169,14 @@ export class MyOrgWalletIssuance extends WorkerEntrypoint<Env> {
       await liveBinding(binding, client)
     )(binding.facet.keyId);
     if (!grant.ok) throw Error("Invalid organization issuer authorization.");
-    const {
-      ISSUANCE_EVIDENCE_ES256_KEY: key,
-      ISSUANCE_EVIDENCE_ISSUER: issuer,
-      ISSUANCE_EVIDENCE_AUDIENCE: audience,
-    } = this.env;
-    if (!key || !issuer || !audience)
-      throw Error("Estate issuance evidence unavailable.");
-    const minter = createEs256EvidenceMinter({
-      privateKeyHex: key,
-      issuer,
-      audience,
+    const prepare = externalIssuance(this.env);
+    if (!prepare) throw Error("Estate issuance evidence unavailable.");
+    const { input, evidenceToken, disclosures } = await prepare({
+      kind: "wallet", subject: orgIssuer, keyId: grant.facet.keyId, credentialType: statementVct,
+      operation: keccak256(toBytes(canonicalize(approval))), expiresAt: approval.expires,
+      holderKey: jwk, pseudonym: keccak256(toBytes(approval.person.toLowerCase() + "/" + approval.salt)),
+      draft: { type, statement, claims, validFrom },
     });
-    const subject = keccak256(
-      toBytes(approval.person.toLowerCase() + "/" + approval.salt),
-    );
-    let input = "",
-      evidenceToken = "";
-    const envelope = await issueSdJwt({
-      issuer: "eip155:34348:" + orgIssuer,
-      keyId: grant.facet.keyId,
-      vct: statementVct,
-      holderPublicKeyJwk: jwk,
-      plainClaims: {
-        "@context": [
-          "https://www.w3.org/ns/credentials/v2",
-          {
-            MyOrgWalletStatement:
-              "https://skills.demo/myorgwallet#MyOrgWalletStatement",
-          },
-        ],
-        type: ["VerifiableCredential", statementVct],
-        issuer: "did:pkh:eip155:34348:" + orgIssuer,
-        credentialSubject: {
-          id: "https://www.faithnet.me/.well-known/genid/" + subject.slice(2),
-        },
-        iat: Math.floor(Date.now() / 1000),
-      },
-      sdClaims: { subject, draft: { type, statement, claims, validFrom } },
-      sign: async (bytes) => {
-        input = new TextDecoder().decode(bytes);
-        evidenceToken = await minter.mint(orgIssuer, {
-          digest: sha256(bytes),
-          issuer_key_id: grant.facet.keyId,
-          credential_type: statementVct,
-        });
-        return "unsigned";
-      },
-    });
-    const suffix = envelope.slice((input + ".unsigned").length);
-    if (
-      !input ||
-      !evidenceToken ||
-      !suffix.startsWith("~") ||
-      !suffix.endsWith("~")
-    )
-      throw Error("Could not prepare the credential.");
-    return { input, evidenceToken, suffix };
+    return { input, evidenceToken, suffix: "~" + disclosures.join("~") + "~" };
   }
 }

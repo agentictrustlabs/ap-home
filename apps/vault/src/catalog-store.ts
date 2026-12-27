@@ -12,6 +12,7 @@
 //           generations (never over anything), swaps the root by compare-and-set (a switch also requires the legacy
 //           record's stored rev, in the same statement), restores the legacy record under the nonce `deactivate`
 //           stamped into the root, and collects page generations no root names.
+import { reservedIssuerResource } from './credential-status-store.js';
 import { projectFields } from '@agenticprimitives/vault';
 import { CATALOG_RECORD } from './catalog-codec.js';
 import { expandCatalog } from './catalog-codec.js';
@@ -38,6 +39,7 @@ const liveData = async (v: Store, owner: string, recordType: string): Promise<un
 
 /** ONE READ of a record's data, as every tool returns it. Throws CatalogIntegrityError on a broken paged index. */
 export async function readVaultRecordData(v: Store, owner: string, resource: string, fields?: string[]): Promise<unknown> {
+  if (reservedIssuerResource(resource)) return null;
   if (resource !== CATALOG) {
     const obj = await v.read({ owner, resource, ...(fields ? { fields } : {}) });
     return obj?.data ?? null;
@@ -53,7 +55,18 @@ export async function readVaultRecordData(v: Store, owner: string, resource: str
 /** AN ORDINARY WRITE (set_vault_record): the paged family is reserved; the legacy record is guarded by the switch. */
 export async function writeVaultRecord(v: Store, owner: string, recordType: string, data: unknown): Promise<CatalogResult> {
   const resource = R(recordType);
+  if (reservedIssuerResource(resource)) return refuse('status_history_reserved');
   if (isPagedCatalogRecord(recordType)) return refuse('catalog_record_reserved', `${recordType} is part of the paged Library index — only the owner's interactions object writes it`);
+  // A digest identifies a single issuance. Once created, an ordinary writer
+  // must not replace or tombstone the record underwriting a status history.
+  if (/^credential\.issued:0x[0-9a-f]{64}$/.test(recordType)) {
+    if (data === null) return refuse('immutable_issuance');
+    try { await v.writeGuarded(owner,resource,data,{expectRev:-1});return {ok:true}; }
+    catch (e) {
+      if (e instanceof VaultRevConflictError) return refuse('immutable_issuance');
+      throw e;
+    }
+  }
   if (recordType !== CATALOG_RECORD) { await v.write({ owner, resource, data }); return { ok: true }; }
   const rootRec = await stored(v, owner, CATALOG_ROOT_RECORD);
   let state;

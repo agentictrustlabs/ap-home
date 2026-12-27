@@ -14,7 +14,7 @@ import {
   buildMethodAuthorityCaveats, buildVaultRecordScopeCaveat, buildCaveat, encodeTimestampTerms, encodeAllowedTargetsTerms, encodeAllowedMethodsTerms,
   hashDelegation, type Delegation, type EnforcerAddressMap,
 } from '@agenticprimitives/delegation';
-import { A2A_ANY_SKILL, checkSessionWireShape, hashA2aMessage, skillSelector, verifySessionWrappedSignature } from '@agenticprimitives/a2a';
+import { A2A_ANY_SKILL, checkSessionWireShape, hashA2aMessage, skillSelector, verifySessionWrappedSignature, wrapSessionSignature } from '@agenticprimitives/a2a';
 import { delegatedInput, readDelegatedTask, toProfileMessage, type MessageV1 } from '@agenticprimitives/a2a/standard';
 import { InteractionsDO } from '../src/interactions-do.js';
 import { SERVICE_SIGNING_WIRE_KEY, SERVICE_SIGNING_WIRE_SKILLS, serviceSigningWireError, serviceWireKey, serviceWireTarget, wireCovering } from '../src/agent-signing-wire.js';
@@ -144,6 +144,17 @@ describe('the service signing wire — the store (signing.wireEnable)', () => {
     const st = await w.call('signing.wireStatus', { target: PUBLISHER });
     expect(st.body).toMatchObject({ ok: true, wirePresent: true, sessionKey: SESSION_KEY, hash: r.body.hash });
     expect(st.body.wire.signature).toBe(wire.signature);
+  });
+
+  it('a plain custodian signature that happens to begin with 0x51 (1 in 256) is stored; a session-wrapped one is refused', async () => {
+    let wire = await wireOf(), salt = 22n;
+    while (!wire.signature.startsWith('0x51')) wire = await wireOf({ salt: salt++ });
+    expect((await workspaceObject().call('signing.wireEnable', { delegation: wire })).status).toBe(200);
+    const w = workspaceObject();
+    const wrapped = { ...wire, signature: wrapSessionSignature(wire as never, `0x${'ab'.repeat(65)}`) };
+    const r = await w.call('signing.wireEnable', { delegation: wrapped });
+    expect([r.status, r.body.error]).toEqual([400, expect.stringMatching(/never session-wrapped/)]);
+    expect(w.storage.has(serviceWireKey(PUBLISHER))).toBe(false);
   });
 
   it('a NON-CUSTODIAN is refused: a wire whose signature does not verify against the service (ERC-1271) is not stored', async () => {

@@ -33,11 +33,13 @@ import {
 import { verifyCallerPolicyJws, keyServiceValue, readKeyPolicy, type KeyPolicyEnvelope } from './lib/key-service-policy.mts';
 import { censusUnusable, type AdapterCensusReportV1 } from './lib/aims-adapter-census.mts';
 import { runtimeOf } from './lib/estate-hosts.mts';
-import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
+import { deploymentRecord, deriveHomeVars, AIMS_ABSENT_INPUTS, AIMS_DEFAULT_ABSENCES, aimsDeclarationFindings, demoSettingFindings, runtimeSettingFindings, type EstateDeclaration } from './estate-shape.mts';
 
 export const STANDARDS_LOCK_FILE = 'node_modules/@agenticprimitives/registry-kit/dist/standards-lock.json';
 export const REQUIREMENTS_FILE = 'scripts/aims-requirements.json';
 export const DEFAULT_RETENTION_DAYS = 30;
+// Estate branches may still carry the pre-ADR-0064 default. Only that exact explanation is superseded.
+const LEGACY_CONTRACT_ABSENCE = 'no audit-ledger producer exists in this repository; the deployed contract generation has no external audit (audit 2026-12-02 CR-6, accepted on development estates)';
 /** `getMinDelay()` on an OpenZeppelin TimelockController. */
 export const GET_MIN_DELAY = '0xf27a0c92';
 
@@ -121,7 +123,10 @@ export async function gatherAimsInputs(o: GatherOptions): Promise<{ inputs: Aims
   const absence = (k: (typeof AIMS_ABSENT_INPUTS)[number]) => {
     const why = absent[k];
     if (!why) throw new Error(`${d.id}: ${k} has no producer in this repository and the declaration does not declare it absent (aims.absent.${k})`);
-    return notAvailableFact({ reason: why, subject, source: decl('estate-declaration aims.absent') });
+    // Keep the original declaration digest and the missing-evidence blocker, including for older estates.
+    const legacy = k === 'contracts' && why === LEGACY_CONTRACT_ABSENCE;
+    const reason = legacy ? AIMS_DEFAULT_ABSENCES.contracts : why;
+    return notAvailableFact({ reason, subject, source: decl(legacy ? 'estate-declaration aims.absent (ADR-0064 explanation)' : 'estate-declaration aims.absent') });
   };
 
   // ── the key service: its own signed caller policy, or a declared absence — never both, never neither ─────────────

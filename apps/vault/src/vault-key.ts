@@ -32,7 +32,7 @@ import {
 } from '@agenticprimitives/delegation';
 import { selectVaultKeyProvider, akcsVaultKeyRef, AKCS_KEY_REF_PREFIX } from '@agenticprimitives/key-custody';
 import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
-import { cachingDekWrapper } from './dek-cache';
+import { cachingDekWrapper, FreshKeys } from './dek-cache';
 import { canonicalize, sha256Hex, type Sha256 } from '@agenticprimitives/key-authorization';
 import { createDemoVault, type DemoVault } from './vault.js';
 import { getVaultKeyBindingRow, getAnyVaultKeyBindingRow, putVaultKeyBindingRow, isVaultKeyAuthorizationRevoked, hasSigVerdict, putSigVerdict, noteLegacyVaultKeyUse, type VaultKeyBindingRow } from './db.js';
@@ -177,15 +177,8 @@ function delegationFromWire(json: string): Delegation {
   return { ...(w as object), salt: BigInt(w.salt as string) } as Delegation;
 }
 
-/**
- * Resolve the per-person vault for an owner: the binding + its per-person-KEK-backed
- * `Vault` + the presented authorization. Returns `null` when no binding exists — the
- * caller MUST fail closed (VKB-D1; there is no global-key fallback). Throws if a binding
- * exists but GCP creds are missing (a misconfiguration, not a person-authorization gap).
- */
-export async function resolvePersonVault(env: VaultKeyEnv, owner: string): Promise<PersonVault | null> {
-  const row = await getVaultKeyBindingRow(env.DB, owner, vaultServerId(env));
-  if (!row) return null;
+/** The key service this binding names. Fails closed when its settings are missing; it never names another. */
+function keyProviderOf(env: VaultKeyEnv, row: NonNullable<Awaited<ReturnType<typeof getVaultKeyBindingRow>>>) {
   let provider;
   if (isLocalKekRef(row.kms_key_ref)) {
     if (!localKekEnabled(env)) {
@@ -219,14 +212,32 @@ export async function resolvePersonVault(env: VaultKeyEnv, owner: string): Promi
       serviceAccountJson: env.GCP_SERVICE_ACCOUNT_JSON,
     });
   }
+  return provider;
+}
+
+/**
+ * Resolve the per-person vault for an owner: the binding + its per-person-KEK-backed
+ * `Vault` + the presented authorization. Returns `null` when no binding exists — the
+ * caller MUST fail closed (VKB-D1; there is no global-key fallback). Throws if a binding
+ * exists but GCP creds are missing (a misconfiguration, not a person-authorization gap).
+ */
+export async function resolvePersonVault(
+  env: VaultKeyEnv, owner: string, opts: { freshKeyFor?: { resource: string; classification: string }; keys?: FreshKeys } = {},
+): Promise<PersonVault | null> {
+  const row = await getVaultKeyBindingRow(env.DB, owner, vaultServerId(env));
+  if (!row) return null;
   // VL-W3 — memoize the KMS DEK-unwrap in-isolate (cachingDekWrapper). Sits downstream of this
   // function's callers' per-op vault-key auth gate, so it never bypasses authorization; it only spares
   // repeat reads the cross-cloud KMS `:decrypt` (the dominant read latency).
-  const wrapper = cachingDekWrapper(provider);
+  const caching = cachingDekWrapper(keyProviderOf(env, row), opts.keys?.unwraps);
+  // A write's fresh data key can be asked for before the write is allowed (dek-cache.ts `FreshKeys`). A key made under
+  // another binding is not used: the binding is read again for the write.
+  const keys = opts.keys ?? (opts.freshKeyFor ? new FreshKeys() : undefined);
+  if (opts.freshKeyFor) keys!.prepare(caching, row.kms_key_ref, { owner, ...opts.freshKeyFor });
   return {
     binding: bindingFromRow(row),
     authorization: delegationFromWire(row.authorization_json), // salt → bigint for hashDelegation
-    vault: createDemoVault(env.DB, wrapper),
+    vault: createDemoVault(env.DB, keys ? keys.over(caching, row.kms_key_ref) : caching),
   };
 }
 

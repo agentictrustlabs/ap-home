@@ -54,7 +54,9 @@ const redeploy = process.argv.includes('--redeploy');
 const repo = arg('repo') ?? 'agentictrustlabs/ap-home';
 const RPC = need('RPC_URL');
 const funder = need('FUNDER_PRIVATE_KEY') as Hex;
-const token = need('VERCEL_TOKEN');
+const cloudHome = declaration.homeProvider === 'cloudflare';
+if (cloudHome && (project !== estate+'-home' || redeploy)) throw Error('Use the reserved Cloudflare Home and the estate deployment workflow');
+const token = cloudHome ? '' : need('VERCEL_TOKEN');
 const team = process.env.VERCEL_TEAM_ID ?? '';
 
 const vercel = async (path: string, init?: RequestInit) => {
@@ -63,9 +65,10 @@ const vercel = async (path: string, init?: RequestInit) => {
 };
 
 // What the Home already has (names only; Vercel never returns a sensitive value).
-const listed = await vercel(`/v9/projects/${project}/env`);
-if (!listed.ok) { console.error(`Vercel would not list ${project}'s settings (${listed.status})`); process.exit(1); }
-const have = new Set(((await listed.json()) as { envs?: { key: string }[] }).envs?.map((e) => e.key) ?? []);
+const { homeSecrets, installSettings } = await import('./cloudflare-home.mts');
+const listed = cloudHome ? null : await vercel(`/v9/projects/${project}/env`);
+if (listed && !listed.ok) { console.error(`Vercel would not list ${project}'s settings (${listed.status})`); process.exit(1); }
+const have = listed === null ? homeSecrets(project) : new Set(((await listed.json()) as { envs?: { key: string }[] }).envs?.map((e) => e.key) ?? []);
 
 const vars: { key: string; value: string; type: 'sensitive' | 'plain'; target: string[] }[] = [];
 const target = ['production', 'preview'];
@@ -111,7 +114,8 @@ for (const [key, value] of Object.entries(homeVars)) vars.push({ key, value, typ
 for (const [key, value] of Object.entries(deriveHomeEstateVars(declaration))) vars.push({ key, value, type: 'plain', target });
 if (!have.has('GOOGLE_CLIENT_ID')) vars.push({ key: 'NEXT_PUBLIC_CREDENTIAL_METHODS', value: 'email', type: 'plain', target });
 
-const put = await vercel(`/v10/projects/${project}/env?upsert=true`, { method: 'POST', body: JSON.stringify(vars) });
+if (cloudHome) installSettings(project,Object.fromEntries(vars.map(v=>[v.key,v.value])));
+const put = cloudHome ? {status:200} : await vercel(`/v10/projects/${project}/env?upsert=true`, { method: 'POST', body: JSON.stringify(vars) });
 if (put.status >= 300) { console.error(`Vercel refused the demo-people settings (${put.status})`); process.exit(1); }
 console.log(`set on ${project}: ${vars.map((v) => v.key).join(', ')}`);
 

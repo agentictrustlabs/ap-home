@@ -30,6 +30,15 @@ const input = {
   hosts: { runtime: 'https://runtime.example', vault: 'https://vault.example', edge: 'https://edge.example', homeMcp: 'https://home-mcp.example' },
   homeOrigin: 'https://home.example', derived: {}, siblingExtras: [],
 };
+test('new estates reject inline evidence credentials and never copy a sibling release key or caller', () => {
+  for (const name of ['ISSUANCE_EVIDENCE_ES256_KEY', 'PRESENTATION_EVIDENCE_ES256_KEY', 'CREDENTIAL_EVIDENCE', 'AKCS_CREDENTIAL_ISSUE_TOKEN']) {
+    assert.throws(() => stampEnvBlock(toml, { ...input, extras: { [name]: 'synthetic' } }), /scoped secret/);
+    const source = toml.replace('EMAIL_FROM =', name + ' = "synthetic"\nEMAIL_FROM =');
+    const { block, dropped } = stampEnvBlock(source, input);
+    assert.ok(!block.includes(name) && !JSON.stringify({ block, dropped }).includes('synthetic'));
+  }
+});
+
 test('hosted outbound mail is explicitly configured without inheriting inbound zones', () => {
   const { block } = stampEnvBlock(toml, { ...input, outboundEmail: { from: 'invites@faithnet.ai', name: 'Test Estate' } });
   assert.match(block, /\[\[env.test-estate.send_email\]\]/);
@@ -152,4 +161,93 @@ test('the step\'s check: the Home publishes naming gate, payment gate, treasury 
   assert.match(publishedFindings({ enabled: false }, want).join(), /does not publish/);
   assert.match(publishedFindings({ enabled: true, ...want, namingGate: null }, want).join(), /namingGate is null/);
   assert.match(publishedFindings({ enabled: true, ...want, treasury: fa(9) }, want).join(), /treasury is/);
+});
+
+test('Cloudflare Home rebuilds retain only explicit email address send limits', async () => {
+  const {emailSendLimits} = await import('./cloudflare-home.mts');
+  const hour = 'SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_HOUR';
+  const day = 'SIGNIN_LIMIT_EMAIL_SEND_PER_ADDRESS_DAY';
+  const plain = (name:string, text:string) => ({name,type:'plain_text',text});
+  assert.deepEqual(emailSendLimits([]), {});
+  assert.deepEqual(emailSendLimits([
+    plain(hour,'7'), plain(day,'19'), plain('SIGNIN_LIMIT_SEND_PER_ADDRESS_HOUR','3'),
+    plain('SIGNIN_LIMIT_EMAIL_VERIFY_PER_ADDRESS_DAY','8'), plain('UNRELATED','1'),
+    {name:'PRIVATE',type:'secret_text',text:'private'},
+  ]), {[hour]:'7',[day]:'19'});
+  assert.deepEqual(emailSendLimits([plain(hour,'8'),{name:day,type:'secret_text',text:'99'}]), {[hour]:'8'});
+  assert.deepEqual(emailSendLimits([{name:hour,type:'json',text:'5'},plain(day,'21')]), {[day]:'21'});
+  for (const text of ['', '0', '-2', '1.5', '1e3', '9007199254740992', 'private']) {
+    assert.throws(() => emailSendLimits([plain(hour,text)]), {message:hour+' must be a positive whole number'});
+  }
+  assert.throws(() => emailSendLimits([{name:day,type:'plain_text'}]), /positive whole number/);
+  assert.throws(() => emailSendLimits([plain(day,'1'),plain(day,'2')]), /positive whole number/);
+});
+
+test('the Cloudflare operator must reserve the exact estate, town, domain and isolated auth store', async () => {
+  const {reservation} = await import('./cloudflare-home.mts');
+  const bindings = [
+    ...Object.entries({AP_HOME_TOWN:'example-town', AP_HOME_ESTATE:'ap1-estate',
+      AP_HOME_DOMAIN:'ap1.example.org',AP_HOME_STORAGE:'d1'}).map(([name,text])=>({name,type:'plain_text',text})),
+    {name:'HOME_AUTH',type:'d1',id:'example-id'},
+  ];
+  assert.deepEqual(reservation('ap1-estate','example-town',bindings), {host:'ap1.example.org',db:'example-id'});
+  assert.throws(()=>reservation('ap2-estate','example-town',bindings));
+  assert.throws(()=>reservation('ap1-estate','other',bindings));
+  assert.throws(()=>reservation('ap1-estate','example-town',bindings.slice(0,-1)));
+});
+
+test('the generated Cloudflare Home must keep signed email redirect rejection for the intended Worker', async () => {
+  const {checkHomeConfig} = await import('./cloudflare-home.mts');
+  const name = 'ap1-estate-home';
+  const template = JSON.parse(readFileSync(new URL('../../apps/home/wrangler.jsonc',import.meta.url),'utf8'));
+  checkHomeConfig({...template,name},name);
+  assert.throws(()=>checkHomeConfig(template,name),/different Worker/);
+  for (const compatibility_flags of [undefined,'fetch_redirect_error',['nodejs_compat'],['fetch_redirect_error','no_fetch_redirect_error']]) {
+    assert.throws(()=>checkHomeConfig({name,compatibility_flags},name),/fetch_redirect_error/);
+  }
+});
+
+test('verify the deployed Home version and its live flags without printing Worker metadata', async () => {
+  const {checkHomeDeployment} = await import('./cloudflare-home.mts');
+  const name = 'ap1-estate-home', id = 'a0000000-1111-2222-3333-444444444444';
+  const output = 'Uploaded Worker\nCurrent Version ID: '+id+'\n';
+  const active = {version_id:id,percentage:100};
+  const version = {id,resources:{script_runtime:{compatibility_flags:['fetch_redirect_error']}}};
+  const verify = (versions:unknown, detail:unknown, log:string|null=output) => checkHomeDeployment(name,log,args=>{
+    assert.deepEqual(args.slice(-3),['--name',name,'--json']);
+    if (args[0]==='deployments') {
+      assert.equal(args[1],'status');
+      return JSON.stringify({versions});
+    }
+    assert.deepEqual(args,['versions','view',id,'--name',name,'--json']);
+    return JSON.stringify(detail);
+  });
+  assert.equal(verify([active],version),id);
+  assert.equal(verify([active],version,null),id);
+  assert.throws(()=>verify([active],version,output.replace('a0000000','b0000000')),/serving all traffic/);
+  assert.throws(()=>verify([active],{id},null),/fetch_redirect_error/);
+  for (const traffic of [[],[{...active,version_id:'stale'}],[{...active,percentage:90},active]]) {
+    assert.throws(()=>verify(traffic,version),/serving all traffic/);
+  }
+  assert.throws(()=>verify([active],{...version,id:'other'}),/Unexpected Home version/);
+  for (const compatibility_flags of [undefined,[],['fetch_redirect_error','no_fetch_redirect_error']]) {
+    assert.throws(()=>verify([active],{id,resources:{script_runtime:{compatibility_flags}}}),/fetch_redirect_error/);
+  }
+  assert.throws(()=>checkHomeDeployment(name,'no version',()=>assert.fail()),/Missing Home version/);
+  for (const inspect of [()=>'{sensitive',()=>{throw Error('sensitive');}]) {
+    assert.throws(()=>checkHomeDeployment(name,output,inspect),{message:'Could not read deployed Home metadata'});
+  }
+});
+
+test('private credential services and grants never move between estates on a shared account', () => {
+  const names = ['FEDERATED_HOLDER','FEDERATED_TRUST','FEDERATED_SPONSOR','FEDERATED_RECEIPTS','FEDERATED_ISSUERS','ISSUER_PUBLICATION','ISSUER_STATUS_VAULT','ISSUER_STATUS_REVISION','ESTATE_MEMBERSHIP_ISSUER','ESTATE_MEMBERSHIP_TRUST'];
+  const keys = ['ISSUER_PUBLICATION_PINS','ESTATE_MEMBERSHIP_ISSUER_TOKEN','ESTATE_MEMBERSHIP_TRUST_PINS','FEDERATED_HOME_ORIGIN','FEDERATED_PROTECTED_NAMING','FEDERATED_CREDENTIALS_PROFILE','FEDERATED_CREDENTIALS_PROFILE_1'];
+  const config = toml.replace('EMAIL_FROM =',keys.map(k=>k+' = "private-setting"\n').join('')+'EMAIL_FROM =') +
+    names.map(k=>"[[env.faithnet.services]]\nbinding = '"+k+"'\nservice = \"private-worker\"\n").join('');
+  const { block, dropped } = stampEnvBlock(config, { ...input, commonRuntimeKeys:keys });
+  assert.doesNotMatch(block, /FEDERATED_|ESTATE_MEMBERSHIP_|private-worker|private-setting/);
+  for (const key of [...keys,...names]) {
+    assert.ok(dropped.some(line=>line.startsWith(key+' ')));
+    assert.throws(()=>stampEnvBlock(toml,{...input,extras:{[key]:'unapproved'}}), /approved release/);
+  }
 });

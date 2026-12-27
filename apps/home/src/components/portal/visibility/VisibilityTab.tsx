@@ -15,6 +15,7 @@ import { VisibilityPolicyCard } from './VisibilityPolicyCard';
 import { InvitationsPanel } from './InvitationsPanel';
 import { DiscoveryAuthorityPanel } from './DiscoveryAuthorityPanel';
 import { InvitationInspector } from './InvitationInspector';
+import { WebIdentityCard } from './WebIdentityCard';
 
 type Pane = 'agent' | 'inspect';
 
@@ -47,6 +48,7 @@ export function VisibilityTab() {
 
       {pane === 'agent' ? (
         <Stack gap={1}>
+          <WebIdentityCard />
           <VisibilityPolicyCard value={preset} onChange={setPreset} />
           {/* The Settings nav links straight here (`/visibility#invitations`). Without the anchor the
               link lands on the page and does nothing visible, which reads as a broken menu item. */}

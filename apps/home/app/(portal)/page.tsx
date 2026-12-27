@@ -3,6 +3,8 @@
 // finished · what next), in a fixed order, then who you are and what you steward (the map this page used to be).
 // The gate guarantees an authed session here.
 import { useSession } from '../../src/context/session';
+import { PersonalEmailCredentials } from '../../src/components/portal/PersonalEmailCredentials';
+import { CredentialRequests } from '../../src/components/portal/CredentialRequests';
 import { TodayView } from '../../src/components/portal/TodayView';
 import { ExplorerLink } from '../../src/components/shared/ExplorerLink';
 import { whitelabel } from '../../src/whitelabel/config';
@@ -42,6 +44,8 @@ export default function HomeDashboard() {
         </div>
       )}
 
+      {(session?.via === 'email' || profile?.credential === 'email') && <PersonalEmailCredentials onConnect />}
+      <CredentialRequests />
       <TodayView scope={{ kind: 'person' }} />
 
       <Section title="You" aside={<a href="/profile">Edit your profile →</a>}>

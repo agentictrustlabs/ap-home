@@ -33,11 +33,11 @@ const lc = (s: string) => s.toLowerCase();
 const RETURN_KEY = ACTING_AS_RETURN_KEY;
 
 export function AgentSwitcher() {
-  const { session, profile, agentAddress, agentName, personName, openSession } = useSession();
+  const { session, profile, agentAddress, agentName, personName, openSession, settingUp } = useSession();
   const router = useRouter();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const { agents } = useManagedAgents(session?.token ?? null);
+  const { agents } = useManagedAgents(settingUp ? null : session?.token ?? null); // a new person's vault is not readable yet
   const [acting, setActing] = useState(false);
   // A refused switch is SAID, never swallowed (audit 2026-12-02 CR-5 review): demo-signin decides `as` by on-chain
   // custody, and a name it refuses must not look like a switch that silently did nothing.

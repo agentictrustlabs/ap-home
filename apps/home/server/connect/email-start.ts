@@ -8,7 +8,8 @@ import { sendEmail, otpEmail, emailSendingEnabled } from '../_lib/email-sender';
 import { emailHash } from '../../src/lib/kv-indexer';
 import { whitelabel } from '../../src/whitelabel/config';
 import { clearOtpTries } from '../_lib/otp-attempts';
-import { TOO_MANY, callerIp, checkThenCount } from '../_lib/signin-limits';
+import { callerIp, checkThenCount, emailLimitResponse, emailSendLimits } from '../_lib/signin-limits';
+import { mailboxPins, pendingChallengeKey } from '../_lib/mailbox-challenge';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' };
 const json = (b: unknown, s = 200): Response =>
@@ -33,12 +34,31 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const key = `emailotp:${hash}`;
   // Every code email counts (signin-limits.ts): the caller's IP, the address, and the whole Home. Nothing is counted
   // unless all pass, and past any of them nothing is stored or sent. The address is counted by its hash.
-  const over = await checkThenCount(env.AUTH_CODES, env as unknown as Record<string, unknown>, [
+  const over = await checkThenCount(env.AUTH_CODES, emailSendLimits(env as unknown as Record<string, unknown>), [
     ['sendPerIpHour', callerIp(request)], ['sendPerAddressHour', hash], ['sendPerAddressDay', hash], ['sendTotalDay', 'all'],
   ]);
   if (over) {
     console.warn(`[signin] code email refused: ${over.name} (${over.count}/${over.max})`);
-    return json({ error: TOO_MANY, reason: 'rate_limited' }, 429);
+    return emailLimitResponse(over, cors);
+  }
+  // Spec 465 §6.3 rule 2: with the challenge service bound, the code is made, mailed and kept THERE. This server
+  // relays the address and remembers only which audience asked. A switch, not a fallback: a failure refuses.
+  if (env.MAILBOX_CHALLENGE) {
+    const pins = mailboxPins(env);
+    if (!pins) {
+      console.error('[signin] mailbox challenge is bound but its receipt pins are not set');
+      return json({ error: 'sign-in by email is not available right now' }, 503);
+    }
+    const pending = pendingChallengeKey(hash);
+    await env.AUTH_CODES.put(pending, JSON.stringify({ aud: body?.aud ?? env.DEMO_SSO_AUD ?? 'demo-sso' }), { expirationTtl: 300 });
+    const started = await env.MAILBOX_CHALLENGE.start({ address: email, audience: pins.audience })
+      .catch(() => ({ ok: false as const, reason: 'unreachable' as const }));
+    if (!started.ok) {
+      await env.AUTH_CODES.delete(pending);
+      console.warn(`[signin] mailbox challenge did not start: ${started.reason}`);
+      return json({ error: 'could not send the code' }, 502);
+    }
+    return json({ ok: true, delivery: 'sent' });
   }
   const code = newOtp();
   // A new code starts a fresh per-code try count (audit H-05). It does NOT buy fresh guesses for the address: wrong

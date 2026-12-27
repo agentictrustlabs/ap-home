@@ -2,7 +2,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { canonical, deploymentEpoch, loadTown, resolveTown, townFromDescriptor } from './town.mts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { canonical, deploymentEpoch, loadTown, resolveTown, townFromDescriptor, townFromDescriptorFile } from './town.mts';
 import { paymasterServiceForDeployment, townVarsFromDeployment } from '../estate-shape.mts';
 
 const a = (n: number) => `0x${n.toString(16).padStart(40, '0')}`;
@@ -102,5 +106,50 @@ test('resolveTown hands every script the town\'s setting — set from the record
     globalThis.fetch = keep.fetch;
     for (const k of Object.keys(process.env)) if (!(k in keep.env)) delete process.env[k];
     Object.assign(process.env, keep.env);
+  }
+});
+
+test('a saved signed descriptor gives the profile resolveTown gives, with no town file, no fetch and no environment change', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'town-descriptor-'));
+  const keep = { fetch: globalThis.fetch, env: { ...process.env } };
+  try {
+    const signed = await sign(descriptor({ federation }));
+    const file = join(dir, 'ap-town.json');
+    writeFileSync(file, JSON.stringify(signed));
+    const url = 'https://agent.example/.well-known/ap-town.json';
+    // No file under towns/ names this town: loadTown cannot answer for it.
+    delete process.env.TOWN_PROFILE_FILE;
+    assert.throws(() => loadTown('front-range-town'), /ENOENT/);
+    globalThis.fetch = (async () => { throw new Error('a saved descriptor is read from disk only'); }) as typeof fetch;
+    const before = JSON.stringify(process.env);
+    const p = await townFromDescriptorFile(file, { expectSigner: signer.address, url });
+    assert.equal(JSON.stringify(process.env), before);
+    assert.deepEqual(p, await townFromDescriptor(signed, { url, template, expectSigner: signer.address }));
+    assert.equal(p.town, 'front-range-town');
+    assert.equal(p.chain.id, 3432062);
+    assert.equal(p.federation?.coin.commonsChainId, 3431798);
+    // The same profile resolveTown produces for the same descriptor.
+    globalThis.fetch = (async () => new Response(JSON.stringify(signed), { status: 200 })) as typeof fetch;
+    process.env.TOWN_DESCRIPTOR_URL = url;
+    process.env.TOWN_DESCRIPTOR_SIGNER = signer.address;
+    assert.deepEqual(p, await resolveTown());
+    // Even while the environment names a build's profile file, the template is the builder's own town.
+    assert.deepEqual(await townFromDescriptorFile(file, { url }), p);
+    // Without a URL the file's own location is recorded; everything else is the same.
+    const local = await townFromDescriptorFile(file);
+    assert.equal(local.descriptor?.url, pathToFileURL(file).href);
+    assert.deepEqual({ ...local, descriptor: { ...local.descriptor, url } }, p);
+    // The checks are townFromDescriptor's: another signer, a changed descriptor, and a file that is not one.
+    await assert.rejects(townFromDescriptorFile(file, { expectSigner: a(9) }), /not the town's/);
+    writeFileSync(file, JSON.stringify({ ...(signed as object), descriptor: { ...(signed as { descriptor: object }).descriptor, name: 'Changed' } }));
+    await assert.rejects(townFromDescriptorFile(file), /not signed by/);
+    writeFileSync(file, '{"type":"something else"}');
+    await assert.rejects(townFromDescriptorFile(file), /not a town descriptor/);
+    await assert.rejects(townFromDescriptorFile(join(dir, 'absent.json')), /no signed town descriptor could be read/);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    for (const k of Object.keys(process.env)) if (!(k in keep.env)) delete process.env[k];
+    Object.assign(process.env, keep.env);
+    rmSync(dir, { recursive: true, force: true });
   }
 });

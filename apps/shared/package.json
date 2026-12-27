@@ -2,12 +2,20 @@
   "name": "@ap-home/shared",
   "version": "0.0.1-alpha.2",
   "private": true,
-  "description": "What the Home and its agent runtime must agree on by construction \u2014 the product's own record namespaces appended to the interactions grant (spec 334 \u00a76 / 399 \u00a74). One module, two consumers; a scope added on one side without the other was the drift that made an enabled-looking organization 409 on its first write.",
+  "description": "What the Home and its agent runtime must agree on by construction — the product's own record namespaces appended to the interactions grant (spec 334 §6 / 399 §4). One module, two consumers; a scope added on one side without the other was the drift that made an enabled-looking organization 409 on its first write.",
   "type": "module",
   "exports": {
+    "./federated-home": {
+      "types": "./src/federated-home.ts",
+      "import": "./src/federated-home.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./presentation-approval": {
+      "types": "./src/presentation-approval.ts",
+      "import": "./src/presentation-approval.ts"
     },
     "./network-mandate": {
       "types": "./src/network-mandate.ts",
@@ -20,6 +28,18 @@
     "./classified-signature": {
       "types": "./src/classified-signature.ts",
       "import": "./src/classified-signature.ts"
+    },
+    "./near-authority": {
+      "types": "./src/near-authority.ts",
+      "import": "./src/near-authority.ts"
+    },
+    "./service-mac-window": {
+      "types": "./src/service-mac-window.ts",
+      "import": "./src/service-mac-window.ts"
+    },
+    "./call-times": {
+      "types": "./src/call-times.ts",
+      "import": "./src/call-times.ts"
     },
     "./authority-observations": {
       "types": "./src/authority-observations.ts",
@@ -60,26 +80,59 @@
     "./pairwise-status": {
       "types": "./src/pairwise-status.ts",
       "import": "./src/pairwise-status.ts"
+    },
+    "./estate-issuer": {
+      "types": "./src/estate-issuer.ts",
+      "import": "./src/estate-issuer.ts"
+    },
+    "./estate-issuer-names": {
+      "types": "./src/estate-issuer-names.ts",
+      "import": "./src/estate-issuer-names.ts"
+    },
+    "./estate-credential-types": {
+      "types": "./src/estate-credential-types.ts",
+      "import": "./src/estate-credential-types.ts"
+    },
+    "./estate-membership": {
+      "types": "./src/estate-membership.ts",
+      "import": "./src/estate-membership.ts"
+    },
+    "./mailbox-receipt": {
+      "types": "./src/mailbox-receipt.ts",
+      "import": "./src/mailbox-receipt.ts"
+    },
+    "./verified-chain": {
+      "types": "./src/verified-chain.ts",
+      "import": "./src/verified-chain.ts"
+    },
+    "./issuer-key-reading": {
+      "types": "./src/issuer-key-reading.ts",
+      "import": "./src/issuer-key-reading.ts"
+    },
+    "./near-objects": {
+      "types": "./src/near-objects.ts",
+      "import": "./src/near-objects.ts"
     }
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@agenticprimitives/a2a": "0.0.0-alpha.52",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.56",
+    "@agenticprimitives/attestations": "0.0.0-alpha.48",
     "@agenticprimitives/chain-state": "0.0.0-alpha.6",
     "@agenticprimitives/chain-state-viem": "0.0.0-alpha.8",
-    "@agenticprimitives/context": "0.0.0-alpha.33",
-    "@agenticprimitives/delegation": "1.0.0-alpha.50",
-    "@agenticprimitives/fabric": "0.0.0-alpha.44",
+    "@agenticprimitives/context": "0.0.0-alpha.40",
+    "@agenticprimitives/delegation": "1.0.0-alpha.54",
+    "@agenticprimitives/fabric": "0.0.0-alpha.51",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
-    "@agenticprimitives/types": "1.0.0-alpha.50",
-    "viem": "2.52.2",
-    "@agenticprimitives/attestations": "0.0.0-alpha.46",
-    "@agenticprimitives/agent-account": "1.0.0-alpha.50",
-    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.24",
-    "@agenticprimitives/a2a": "0.0.0-alpha.52"
+    "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
+    "@agenticprimitives/types": "1.0.0-alpha.56",
+    "viem": "2.52.2"
   },
   "devDependencies": {
-    "typescript": "5.7.3"
+    "@types/node": "22.19.19",
+    "typescript": "~5.7.3"
   }
 }

@@ -1,3 +1,4 @@
+import { appMayInvoke } from './app-ask-policy.js';
 import {FAITH_CONTRIBUTIONS_TOOL,faithContributionEvidence,faithCollaborationGuidance,faithCollaborationTools, type FaithCollaborationRole} from './faith-collaboration.js';
 import {FAITH_TOOLS as FAITH_CONTEXT_TOOLS,faithContextInvoker,offersFaithContext} from './faith-context.js';
 // THE HARNESS ON THIS AGENT — spec 350 W2: a treasury payment (scenario 3) and a team's creation
@@ -100,7 +101,7 @@ registerDefaultSubsetHandlers();
 import { encodeAbiParameters, encodeFunctionData, keccak256, toBytes, toFunctionSelector, type Address, type Hex } from 'viem';
 import { type Plan, type Planner,
   runIntent, CONTINUE_STEP_ID, deriveArgs, type ArgDerivationV1, InputRequired, dataFor, signatureFor,
-  type RunResult, type ToolSpec, type MandateVerifier, type StepAuthorityRequest, type ToolInvoker, type ApprovalPort, type ApprovalRequest, type ApprovalRecordV1, type ApprovalVerifier, type ReceiptSink, type StepReceipt, type MandatePresentation, type SuppliedInputV1, type InputFieldV1, type AnswerComposer, planAdmission, foundIsNotAsked, capabilitiesAvailable, instructionNeedsAct, noPlaceholders, subjectNamedInAsk, dependenciesProvided, branchesDecidable, questionAnsweredByRead, numbersFromTheWords, partiesDistinct, actingPartyFromTheWords, kindNamedIsChartered, completePlan, transitionsHold, type FactsV1, outcomeClassOf, type ExecutionBindingV1, type OutcomeClass, type ResolvedStep } from '@agenticprimitives/orchestration';
+  type RunResult, type RunSoFarV1, type ToolSpec, type MandateVerifier, type StepAuthorityRequest, type ToolInvoker, type ApprovalPort, type ApprovalRequest, type ApprovalRecordV1, type ApprovalVerifier, type ReceiptSink, type StepReceipt, type MandatePresentation, type SuppliedInputV1, type InputFieldV1, type AnswerComposer, planAdmission, foundIsNotAsked, capabilitiesAvailable, instructionNeedsAct, noPlaceholders, subjectNamedInAsk, dependenciesProvided, branchesDecidable, questionAnsweredByRead, numbersFromTheWords, partiesDistinct, actingPartyFromTheWords, kindNamedIsChartered, completePlan, transitionsHold, type FactsV1, outcomeClassOf, type ExecutionBindingV1, type OutcomeClass, type ResolvedStep } from '@agenticprimitives/orchestration';
 import { delegationMandateVerifier, riskLadderPolicy, mandateRequirementForStep, composeOfferedTools, applyAdapterPolicy, mergeContractTool as composeMergeContractTool, declaredEffectSink, setBillStep, declaredCapabilities, forgetMemo, type AskScopeV1 } from '@agenticprimitives/harness';
 // Spec 353 — the scope schema is Ring 0 now (spec 399 §4); this app keeps exporting it for its callers.
 export type { AskScopeV1 } from '@agenticprimitives/harness';
@@ -1234,7 +1235,7 @@ export interface HarnessDeps {
   setMemberRoleAt?: (org: string, input: { member: string; orgRole: RoleOfferV1 | null; by: string }) => Promise<{ status: number; body: Record<string, unknown> }>;
   /** Spec 444 W3 — the organization issues a member's credential: the key service's issuing key, the runtime's issuance
    *  evidence and the digests. Absent on an estate whose key service holds no issuing key ⇒ the act is not configured. */
-  credentialIssuer?: Pick<CredentialIssueDeps, 'issuingSign' | 'issuerPublicJwk' | 'mintIssuanceEvidence' | 'credentialDigestOf' | 'thumbprintOf' | 'sha256Hex'>;
+  credentialIssuer?: Pick<CredentialIssueDeps, 'issuingSign' | 'issuerPublicJwk' | 'prepareIssuance' | 'credentialDigestOf' | 'thumbprintOf'>;
   /** Build, sign (with the service SA's custodian) and submit a sponsored userOp from `sender`. */
   executeAsServiceSa: (sender: Address, callData: Hex) => Promise<{ txHash: Hex }>;
   audit: AuditSink;
@@ -3479,6 +3480,8 @@ const IS_NONCE_USED_ABI = [{
 }] as const;
 
 export interface HarnessRunInput {
+  /** Set exclusively by verified client admission, including a forwarded ask. */
+  appReadOnly?: boolean;
   /** aims-w2 H12 (spec 448 §0, N-1 review R2-2) — the run-reference ledger: a NEW run begins its reference once, durably;
    *  a turn that continues a parked run this runtime checkpointed (and claimed) passes a ledger that answers for it.
    *  Absent ⇒ an approval bound only to the run reference (a self-acting step's) cannot be judged and is refused. */
@@ -3499,7 +3502,10 @@ export interface HarnessRunInput {
   study?: StudyAccess;
   /** Spec 370 P1 — the checkpoint's record of what ran: the admitted plan and the completed steps. The
    *  loop replays the completed steps and plans nothing anew; the remaining steps are verified afresh. */
-  resume?: { plan: Plan; completed: ReadonlyArray<{ stepRef: string; result?: unknown; receipt?: StepReceipt }> };
+  resume?: { plan: Plan; completed: ReadonlyArray<{ stepRef: string; result?: unknown; receipt?: StepReceipt }>; interrupted?: boolean };
+  /** Store this run before its first act (`run-turn.ts` `RunTurn.keepRun`); a throw stops the run there. Every caller whose run
+   *  can act passes it. A replay passes none: it performs nothing. */
+  keepRun?: (at: RunSoFarV1) => Promise<void>;
   /** Spec 370 P2 — one sentence per loop event, as the run goes, for a surface to show or say. Composed
    *  here because the tools' words are known here; what the caller does with it is its business. */
   onProgress?: (line: Omit<ProgressLineV1, 'seq' | 'at'>) => void;
@@ -6131,6 +6137,11 @@ export async function runUnderMandate(envIn: HarnessEnv, deps: HarnessDeps, inpu
       principals.set(principalKey(req), await authorityPartyFor(req.step.capability, input.addressee ?? input.person, deps.resolveName).catch(() => null));
       return chainVerifier.verify(req);
     },
+    // THE SLOT (spec 448 rule 4). A verifier with no `begin` tells the loop that nobody counts its steps: a lost response is
+    // then a plain failure, re-planned and sent again. The ledger's hooks are the chain verifier's own, unchanged.
+    begin: (req) => chainVerifier.begin!(req),
+    complete: (req) => chainVerifier.complete!(req),
+    release: (req) => chainVerifier.release!(req),
   } satisfies MandateVerifier);
   const policy = riskLadderPolicy({ discharge: STEP_APPROVAL_DISCHARGE });
   const approvals = harnessApprovals(deps, env, input.approvals ?? [], input.supplied, input.person, presentedList,
@@ -6942,7 +6953,20 @@ step is then handed to that agent under authority the person grants; leave it ou
   // offer must not carry acts that declare no adapter once the policy is 'refuse'. Under the dated 'report' policy
   // (decision D2) nothing is withheld and every such act is named on the trace.
   const adapterOffer = applyAdapterPolicy(composedOffer, MISSING_ADAPTER_POLICY);
-  const tools = adapterOffer.offered;
+  // An app message is not evidence of personal intent. Restrict the planner
+  // and check the final invocation again after re-planning and handoffs.
+  const appReadOnly = input.appReadOnly || !!input.appCredential;
+  const reads = new Set([
+    DISCOVERY_FIND_TOOL, DISCOVERY_INSPECT_TOOL, KB_QUESTION_TOOL, KB_RETRIEVE_TOOL,
+    PLAYBOOK_ANSWER_TOOL, UNSUPPORTED_TOOL, ASK_CLARIFY_TOOL, PROFILE_READ_TOOL,
+    HOUSEHOLD_READ_TOOL, MEMORY_LIST_TOOL, MEMBERSHIP_LIST_TOOL, PERSON_ROLES_TOOL,
+    BALANCE_READ_TOOL, HOLDINGS_READ_TOOL, INBOX_LIST_TOOL, FRIEND_LIST_TOOL,
+    INVITATIONS_RECEIVED_TOOL, WAITING_LIST_TOOL, ...ASK_DISCOVERY_TOOLS,
+  ].map(t => t.id));
+  const tools = appReadOnly
+    ? adapterOffer.offered.filter(t => reads.has(t.id) && !t.capability)
+    : adapterOffer.offered;
+  const appOffer = new Set(tools.map(t => t.id));
   if (adapterOffer.missing.length) trace.offerMissingAdapters = adapterOffer.missing;
   if (adapterOffer.withheld.length) trace.offerWithheld = adapterOffer.withheld;
   // ONE TOOL, ONE ENTRY. A family listed as both an act and a read reaches the planner twice, and a provider refuses the
@@ -7135,6 +7159,7 @@ step is then handed to that agent under authority the person grants; leave it ou
     ...((input.addressee ?? input.person) ? { principal: String(input.addressee ?? input.person).toLowerCase() } : {}),
     ...(continuationOn && !input.plan ? { continuation: { max: 2 } } : {}),
     ...(input.resume ? { resume: input.resume } : {}),
+    ...(input.keepRun ? { keepRun: input.keepRun } : {}),
     ...(retrieval ? { retrieval } : {}),
 
     // Spec 366 R1 — a step ABOUT ANOTHER AGENT is answered by that agent. The tool declares which argument
@@ -7147,6 +7172,9 @@ step is then handed to that agent under authority the person grants; leave it ou
     // aims-w2 H10 — every act is recorded before its effect; not recorded ⇒ NotPerformed, nothing invoked. A replay
     // invokes nothing (the record answers), so it is not gated.
     invoke: auditedInvoke(async (toolId, args, ctx) => {
+      if (appReadOnly && !appMayInvoke(toolId, appOffer, ctx.step.executor)) {
+        throw new NotPerformed('Review this step in your Home. A connected client may only ask questions.');
+      }
       if (input.faithCollaborationRole && (!faithCollaborationTools(input.faithCollaborationRole).has(toolId) || ctx.step.executor && String(ctx.step.executor).toLowerCase() !== input.addressee?.toLowerCase())) throw new NotPerformed('This read collaboration does not authorize this invocation or handoff.');
       // Spec 370 P6 — on a replay nothing runs: the record answers, or refuses a step it never held.
       if (input.replayOf) return replayingInvoker(input.replayOf)(toolId, args, ctx);
@@ -7622,7 +7650,7 @@ step is then handed to that agent under authority the person grants; leave it ou
     // args; the surface mints exactly that and resumes.
     onMissingMandate: 'report' as const,
     // Spec 418 §12 — a comparison run (a variant) never commits a self-acting write: the estate stays the stated one.
-    ...(input.comparison || input.variant ? { dryRunSelfActs: true } : {}),
+    ...(input.comparison || input.variant || appReadOnly ? { dryRunSelfActs: true } : {}),
     // Spec 354 §4.5 — the playbook that admitted this run (canonical id + version + definition digest),
     // stamped onto every receipt by the loop. Absent ⇒ the bare harness; receipts carry no skillRef.
     ...(playbook ? { skillRef: { skillId: playbook.archetypeId, version: playbook.archetypeVersion, commitment: playbook.digest } } : {}),

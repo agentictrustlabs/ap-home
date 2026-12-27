@@ -133,6 +133,24 @@ describe('a grant the Home builds is stored (audit P3-6, real builders)', () => 
     expect(res.status, await res.clone().text()).toBe(200);
     expect((await o.status()).recordScopes).toContain('vault:org.profile');
   });
+  it('a grant with session leaves is stored only when every leaf is signed by the agent and the grant stands (spec 466 L36)', async () => {
+    const grant = await H.issueInteractionsDelegation(ORG, SVC, MCP_SERVER_ID, async (h) => KEY.sign({ hash: h }));
+    const leaf = async (from: Address, good = true) => wireOf({ ...await H.issueInteractionsDelegation(from, SVC, MCP_SERVER_ID, async (h) => KEY.sign({ hash: good ? h : `0x${'9'.repeat(64)}` })) });
+    const token = await session(PERSON);
+    const cases = [
+      { leaves: [await leaf(ORG), await leaf(ORG)], status: 200 },
+      { leaves: [await leaf(ORG), await leaf(ORG, false)], status: 403 },
+      { leaves: [await leaf(ORG), await leaf(PERSON)], status: 400 },
+      { leaves: [await leaf(ORG)], revoked: true, status: 403 },
+    ];
+    for (const c of cases) {
+      const o = object(ORG);
+      if (c.revoked) (o.dobj as unknown as { deps: InteractionsDeps }).deps.isRevoked = async () => true;
+      const res = await o.post('grant', { delegation: wireOf(grant), sessionLeaves: c.leaves, session: token });
+      expect(res.status, await res.clone().text()).toBe(c.status);
+      expect((o.store.get('state') as { sessionLeaves?: unknown[] } | undefined)?.sessionLeaves?.length ?? 0).toBe(c.status === 200 ? 2 : 0);
+    }
+  });
   it("the sign-up's approved-hash planes (`buildApprovedInteractionsDelegation`, `buildApprovedInboxDeliveryDelegation`) are stored", async () => {
     const approved = new Set<string>();
     const o = object(PERSON, approved);

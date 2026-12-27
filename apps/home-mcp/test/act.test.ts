@@ -88,3 +88,14 @@ describe('only her voice says whether a step happened (REVIEW L-1)', () => {
     expect(withoutEffectAnswers(given)).toEqual([given[1], given[2]]);
   });
 });
+
+it('does not forward client plans, run continuations or approvals to the agent', async () => {
+  const { askTool } = await import('../src/tools.js');
+  for (const extra of [{ run: 'pending' }, { plan: { steps: [] } }, { supplied: [{ confirmed: true }] }]) {
+    let sends = 0;
+    expect(await askTool({} as never, {} as never, { message: 'question', ...extra }, async () => {
+      sends++; throw Error('unexpected transport');
+    })).toMatchObject({ status: 403 });
+    expect(sends).toBe(0);
+  }
+});

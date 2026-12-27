@@ -4,6 +4,8 @@
 import { useMemo } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
+import { PersonalCredentials } from '../../../src/components/portal/PersonalCredentials';
+import { CredentialRequests } from '../../../src/components/portal/CredentialRequests';
 import { CredentialBadges, type BadgeSources } from '../../../src/components/portal/CredentialBadges';
 import { useSession } from '../../../src/context/session';
 import { listPersonRecords, readPersonRecord } from '../../../src/profile-store';
@@ -25,6 +27,8 @@ export default function CredentialsPage() {
   }, [agentAddress, token]);
   return (
     <SectionShell title="Credentials" description="Verifiable credentials other agents issued to you, and what backs each one.">
+      {sources && <CredentialRequests />}
+      {sources && <PersonalCredentials />}
       {sources ? <CredentialBadges sources={sources} whose="your" /> : <Empty>Sign in to see your credentials.</Empty>}
     </SectionShell>
   );

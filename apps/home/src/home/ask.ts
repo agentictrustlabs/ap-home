@@ -135,7 +135,9 @@ export type AskReplyVariant =
        *  household as spouse" after a household note). A proposal only — confirming it runs a new turn
        *  that asks for its own authority. */
       next?: { capability: string; args: Record<string, unknown>; words: string; why?: string } }
-  | { kind: 'refused'; runRef: string; outcome: string; error: string; receipts: unknown[]; /** e.g. 'session_leaf_required' (a lapsed Home session leaf) */ reason?: string };
+  | { kind: 'refused'; runRef: string; outcome: string; error: string; receipts: unknown[]; /** e.g. 'session_leaf_required' (a lapsed Home session leaf) */ reason?: string;
+      /** Nothing was done: these earlier asks may already have acted. Each is to be continued or canceled first. */
+      unsettled?: UnsettledRun[] };
 
 /** Spec 367 wave 1 — what the planner actually received on this turn (mirror of the a2a `PlannerTraceV1`). Display only. */
 export interface PlannerTrace {
@@ -367,9 +369,12 @@ export interface AskTurnState {
 
 /** An unfinished run on the agent being asked, that this person may pick up (spec 350 W3). A handle and
  *  what it waits for — never the mandates, which only a resume hands back. */
-export interface UnfinishedRun { runRef: string; message: string; awaiting: { kind: string; prompt: string; stepRef: string } | null; updatedAt: number }
+export interface UnfinishedRun { runRef: string; message: string; awaiting: { kind: string; prompt: string; stepRef: string } | null; updatedAt: number; /** It may already have acted; it is kept until someone settles it. */ effectUncertain?: boolean }
 
-async function post(body: unknown): Promise<{ ok: boolean; reply?: AskReply; resumable?: boolean; error?: string; detail?: string; waiting?: string; unfinishedRuns?: UnfinishedRun[]; unfinishedTotal?: number }> {
+/** An earlier ask that may already have acted and that nobody has settled: what a new act is refused over (409). */
+export interface UnsettledRun { runRef: string; message: string; updatedAt: number; inFlight?: true; awaiting?: { kind: string; stepRef: string } }
+
+async function post(body: unknown): Promise<{ ok: boolean; reply?: AskReply; resumable?: boolean; error?: string; detail?: string; waiting?: string; unfinishedRuns?: UnfinishedRun[]; unfinishedTotal?: number; unsettled?: UnsettledRun[] }> {
   // Spec 402 W3 — the person's zone rides on every turn: a routine's clock ("every Monday at 8") is read in her day.
   const tz = ((): string | undefined => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return undefined; } })();
   return postA2a('/a2a/harness/ask', tz && body && typeof body === 'object' ? { tz, ...(body as Record<string, unknown>) } : body) as never;
@@ -473,7 +478,7 @@ export async function postA2a(path: string, body: unknown): Promise<Record<strin
 
 /** Spec 350 W3 — the runs parked on an agent that this person may pick up, with what each waits for and where it
  *  came from (a committed step names its endeavor and step). Never the mandates. */
-export interface ParkedRun { runRef: string; message: string; awaiting?: { kind: string; prompt: string; stepRef: string } | null; updatedAt: number; /** the state the runtime projected (398 §5.1) */ state?: string; origin?: { endeavorId?: string; stepId?: string; principal?: string; commitmentRef?: string } }
+export interface ParkedRun { runRef: string; message: string; awaiting?: { kind: string; prompt: string; stepRef: string } | null; updatedAt: number; /** the state the runtime projected (398 §5.1) */ state?: string; /** It may already have acted: to be continued or canceled. */ effectUncertain?: boolean; origin?: { endeavorId?: string; stepId?: string; principal?: string; commitmentRef?: string } }
 /** Spec 381 W3 — one span of a run's provenance, as the Worker exports it after the firewall (ids and named
  *  attributes only; no bodies, no keys). A link names a span of ANOTHER run in the same trace (a hand-off). */
 export interface SpanRow {
@@ -673,9 +678,9 @@ export async function draftRecipeOf(session: { token: string }, addressee: Addre
 /** Spec 398 §5.3 — CANCEL an unfinished run: it stops; what already happened stands (steps 1–N and their receipts).
  *  One of four distinct controls — not a pause (a trigger's), not a revoke (a delegation's, under Security), not an
  *  undo (a new intent with its own mandate). Only whoever could resume the run may stop it. */
-export async function cancelRun(session: { token: string }, addressee: Address, runRef: string, note?: string): Promise<{ ok: true; stoppedAfter: number; happened: string[] } | { ok: false; error: string }> {
-  const out = (await postA2a('/a2a/harness/cancel', { session: session.token, addressee, runRef, ...(note ? { note } : {}) })) as { ok?: boolean; error?: string; stoppedAfter?: number; happened?: string[] };
-  return out.ok ? { ok: true, stoppedAfter: out.stoppedAfter ?? 0, happened: out.happened ?? [] } : { ok: false, error: out.error ?? 'the run could not be stopped' };
+export async function cancelRun(session: { token: string }, addressee: Address, runRef: string, note?: string): Promise<{ ok: true; stoppedAfter: number; happened: string[]; /** The step it was on may also have happened. */ effectUncertain?: true } | { ok: false; error: string }> {
+  const out = (await postA2a('/a2a/harness/cancel', { session: session.token, addressee, runRef, ...(note ? { note } : {}) })) as { ok?: boolean; error?: string; stoppedAfter?: number; happened?: string[]; effectUncertain?: boolean };
+  return out.ok ? { ok: true, stoppedAfter: out.stoppedAfter ?? 0, happened: out.happened ?? [], ...(out.effectUncertain ? { effectUncertain: true as const } : {}) } : { ok: false, error: out.error ?? 'the run could not be stopped' };
 }
 
 export async function fetchParkedRuns(session: { token: string }, addressee: Address): Promise<ParkedRun[]> {
@@ -793,7 +798,7 @@ export async function ask(session: { token: string }, state: AskTurnState): Prom
   });
   if (!res.ok || !res.reply) {
     return {
-      reply: { kind: 'refused', runRef: state.runRef, outcome: 'failed', error: res.detail ?? res.error ?? 'the agent could not be reached', receipts: [] },
+      reply: { kind: 'refused', runRef: state.runRef, outcome: 'failed', error: res.detail ?? res.error ?? 'the agent could not be reached', receipts: [], ...(res.unsettled?.length ? { unsettled: res.unsettled } : {}) },
       resumable: false,
     };
   }

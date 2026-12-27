@@ -2,6 +2,7 @@ import {
   computeAttestationUid,
   associationAttestationDigest,
 } from "@agenticprimitives/attestations";
+import * as privacy from "@agenticprimitives/privacy-credentials";
 import {
   canonicalize,
   createIssuerKeyResolver,
@@ -181,11 +182,54 @@ export async function liveBinding(
   });
   return resolve;
 }
-export async function verifyWorkspaceCredential(
+type VerificationInput = Parameters<typeof verifySdJwtPresentation>[0];
+type ReceiptReader = (input: VerificationInput) => Promise<{
+  deliveryVerified: boolean;
+  claims?: Record<string, unknown>;
+}>;
+
+// Older pinned clients expose only the original full verifier. Never retry a
+// failed receipt verification through a different verifier.
+async function readDelivery(input: VerificationInput) {
+  const read: ReceiptReader | undefined = Reflect.get(privacy, "verifyStoredSdJwtDelivery");
+  if (read === undefined) return verifySdJwtPresentation(input);
+  const receipt = await read(input);
+  return { valid: receipt.deliveryVerified === true, claims: receipt.claims };
+}
+
+/** Existing vault record. Publication still needs its own live smart-account approval. */
+export function verifyWorkspaceCredential(bundle: WorkspaceCredential, person: Address, hash: Hex, client: PublicClient) {
+  return checkWorkspace(bundle, person, hash, client, readDelivery);
+}
+
+// Remove once all consumers require the freshness-aware package. The currently
+// pinned holder signs an ISO timestamp. Only inspect it after the full verifier
+// has authenticated the exact presentation, and only to narrow acceptance.
+async function readFreshDelivery(input: VerificationInput) {
+  const result = await verifySdJwtPresentation(input);
+  if (!result.valid || Reflect.has(privacy, "verifyStoredSdJwtDelivery")) return result;
+  const payload = input.presentation.split("~").at(-1)?.split(".")[1];
+  if (!payload) throw Error("Missing holder proof.");
+  const { iat } = JSON.parse(new TextDecoder().decode(privacy.b64uDecode(payload)));
+  const time = typeof iat === "number" && Number.isSafeInteger(iat) ? iat * 1000
+    : typeof iat === "string" ? Date.parse(iat) : NaN;
+  const age = Date.now() - time;
+  if (!Number.isFinite(time) || (typeof iat === "string" && new Date(time).toISOString() !== iat) ||
+      age > 300000 || age < -30000) throw Error("A recent holder proof is required.");
+  return result;
+}
+
+/** New issuance or network delivery must pass the live presentation verifier. */
+export function verifyFreshWorkspaceCredential(bundle: WorkspaceCredential, person: Address, hash: Hex, client: PublicClient) {
+  return checkWorkspace(bundle, person, hash, client, readFreshDelivery);
+}
+
+async function checkWorkspace(
   bundle: WorkspaceCredential,
   person: Address,
   hash: Hex,
   client: PublicClient,
+  verify: typeof readDelivery,
 ) {
   if (
     !bundle ||
@@ -199,7 +243,7 @@ export async function verifyWorkspaceCredential(
       "The stored workspace credential differs from the requested hash.",
     );
   // This saved presentation proves delivery to the issuing request's key. Each new public act requires the person's live smart-account approval.
-  const verified = await verifySdJwtPresentation({
+  const verified = await verify({
     presentation: bundle.delivery,
     audience: deliveryAudience,
     nonce: hash,

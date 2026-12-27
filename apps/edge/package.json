@@ -18,7 +18,7 @@
     "@agenticprimitives/edge-runtime": "0.0.0-alpha.25",
     "@agenticprimitives/rate-control": "0.0.0-alpha.6",
     "@agenticprimitives/rate-control-cloudflare": "0.0.0-alpha.6",
-    "@agenticprimitives/agent-profile": "1.0.0-alpha.50",
+    "@agenticprimitives/agent-profile": "1.0.0-alpha.56",
     "@agenticprimitives/admission": "0.0.0-alpha.25",
     "@ap-home/shared": "workspace:*"
   },

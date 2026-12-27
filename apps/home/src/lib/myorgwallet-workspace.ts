@@ -22,7 +22,7 @@ import {
   issuingWorkspace,
   orgIssuer,
   validationPurpose,
-  verifyWorkspaceCredential,
+  verifyFreshWorkspaceCredential,
   workspaceHash,
   type WorkspaceCredential,
   type WorkspaceDraft,
@@ -221,7 +221,7 @@ async function requestFromWorkspace(
   const bundle = { ...issued, salt, delivery };
   if (
     canonicalize(
-      await verifyWorkspaceCredential(bundle, person, hash, rpc()),
+      await verifyFreshWorkspaceCredential(bundle, person, hash, rpc()),
     ) !== canonicalize(draft)
   )
     throw Error("The issued statement differs from your approved request.");

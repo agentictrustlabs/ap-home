@@ -10,6 +10,8 @@
 //      this person as owner; the payment's `dataHash` is `keccak256` of that very request and its `bind` the name;
 //   4. the chain says the estate is configured with THIS gate, the service is listed, and the rule may still pay
 //      `amount` for this person (`EstateCredits.left`) — the contract counts; there is no balance anywhere;
+//      and the estate's treasury can pay it now: its APrim balance and its allowance to `EstateCredits`, read from the
+//      coin itself. Either below the price is `estate_funds_spent`, said plainly, before anything is signed or built;
 //   5. then it signs ONE `Payment` (EIP-712, "EstateCredits"/"1") with the estate's payment gate key.
 // A preview runs 1–4 and signs nothing: the purchase card's "covers this" line.
 //
@@ -18,13 +20,14 @@
 // it is never logged, returned or echoed.
 import { claimTicketDomain, CLAIM_TICKET_TYPES, namehash, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { importJwks } from '@agenticprimitives/connect';
-import { createPublicClient, http, keccak256, recoverTypedDataAddress, toBytes, zeroHash, type Address, type Hex } from 'viem';
+import { consumedBadge, type BadgeBinding } from '../_lib/open-badge-gate';
+import { createPublicClient, hashTypedData, http, keccak256, recoverTypedDataAddress, toBytes, zeroHash, type Address, type Hex } from 'viem';
 import { gateAddressOf, gateSigner, type GateEnv } from '../_lib/estate-gate';
 import { CHAIN, CHAIN_ID, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { readEmailFacet } from '../../src/lib/kv-indexer';
 import { badgeCredential } from '../../src/lib/estate-badges';
 import {
-  PAYMENT_TYPES, SERVICE_KINDS, METERED_REQUEST, encodeDeskRequest, estateCreditsAbi, kindHash, nameBind,
+  PAYMENT_TYPES, SERVICE_KINDS, METERED_REQUEST, encodeDeskRequest, ESTATE_FUNDS_SPENT, erc20Abi, estateCreditsAbi, estateDisplayName, estateSpentLine, kindHash, nameBind,
   parseEstateServicesConfig, paymentDomain, paymentToWire, ruleFor, toAprimUnits, toPublic,
   type BadgeId, type EstateOnChain, type EstatePayment, type EstateServicesConfig, type ServiceKind,
 } from '../../src/lib/estate-services';
@@ -33,6 +36,8 @@ import { verifySession } from '../_lib/home-session';
 import { getServer, ownIssuer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { sessionCustodies } from '../_lib/session-custody';
 import { demoPersonaFor, demoPersonasEnabled } from '../_lib/demo-custody';
+import { claimRefusal, commonsClaim } from '../_lib/commons-claim';
+import { commonsPayment } from '../_lib/commons-payment';
 import { commonsPriceOf } from '../_lib/commons-price';
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization' };
@@ -48,6 +53,8 @@ export interface EstatePayEnv {
   RPC_URL?: string;
   DEMO_SSO_AUD?: string;
   ESTATE_SERVICES_JSON?: string;
+  FEDERATED_PROTECTED_NAMING?: string;
+  ESTATE_BADGE_GATE?: BadgeBinding;
   ESTATE_STAGE?: string;
   DEMO_PERSONAS_ENABLED?: string;
   ESTATE_PAYMENT_GATE_PRIVATE_KEY?: string;
@@ -59,6 +66,8 @@ export interface EstateChain {
   estate(credits: Address, estate: Hex): Promise<EstateOnChain>;
   left(credits: Address, estate: Hex, rule: Hex, person: Address, limit: bigint): Promise<bigint>;
   listed(credits: Address, chainId: number, service: Address, kind: Hex): Promise<boolean>;
+  /** What the treasury can pay through `EstateCredits` now: its allowance to the contract and its own balance. */
+  funds(coin: Address, treasury: Address, credits: Address): Promise<{ allowance: bigint; balance: bigint }>;
 }
 
 export interface EstatePayDeps {
@@ -67,6 +76,7 @@ export interface EstatePayDeps {
   /** The agent a verified email's sign-in facet names, or null. */
   emailAgent(env: EstatePayEnv, email: string): Promise<string | null>;
   /** What a name costs on AP Commons — the Commons registrar's own answer (commons-price.ts). */
+  commonsClaim: typeof commonsClaim;
   commonsPrice(o: Parameters<typeof commonsPriceOf>[0]): Promise<bigint>;
   /** Is this agent one of the Home's demo people, with demo people turned on? */
   demoPerson(env: EstatePayEnv, person: Address): boolean;
@@ -84,6 +94,13 @@ export function viemEstateChain(env: { RPC_URL?: string }): EstateChain {
     },
     left: (credits, estate, rule, person, limit) => client.readContract({ address: credits, abi: estateCreditsAbi, functionName: 'left', args: [estate, rule, person, limit] }),
     listed: (credits, chainId, service, kind) => client.readContract({ address: credits, abi: estateCreditsAbi, functionName: 'listed', args: [BigInt(chainId), service, kind] }),
+    async funds(coin, treasury, credits) {
+      const [allowance, balance] = await Promise.all([
+        client.readContract({ address: coin, abi: erc20Abi, functionName: 'allowance', args: [treasury, credits] }),
+        client.readContract({ address: coin, abi: erc20Abi, functionName: 'balanceOf', args: [treasury] }),
+      ]);
+      return { allowance, balance };
+    },
   };
 }
 
@@ -103,6 +120,7 @@ export const defaultDeps: EstatePayDeps = {
     const facet = await readEmailFacet(env.AUTH_CODES, email);
     return facet ? String(facet).split(':').pop()!.toLowerCase() : null;
   },
+  commonsClaim,
   commonsPrice: (o) => commonsPriceOf(o),
   demoPerson: (env, person) => demoPersonasEnabled(env as never) && demoPersonaFor(env as never, person)?.sa?.toLowerCase() === person.toLowerCase(),
   chain: (env) => viemEstateChain(env),
@@ -116,8 +134,11 @@ function loadConfig(env: EstatePayEnv): { cfg: EstateServicesConfig | null; erro
   catch (e) { return { cfg: null, error: (e as Error).message }; }
 }
 
+/** How long one question about a payment stands by for its arrival (the page asks again after). */
+export const PAYMENT_STANDS_BY_MS = 6_000;
+
 // ── GET /connect/estate-services — what a browser needs to show (and hide) the feature ─────────────────────────
-export function makeEstateServicesGet() {
+export function makeEstateServicesGet(deps: Pick<EstatePayDeps, 'commonsClaim' | 'session'> = defaultDeps, payment = commonsPayment) {
   return async ({ request, env }: { request: Request; env: unknown }): Promise<Response> => {
     const e = env as EstatePayEnv;
     const { cfg, error } = loadConfig(e);
@@ -129,7 +150,35 @@ export function makeEstateServicesGet() {
       return json({ enabled: false, gate, namingGate: await gateAddressOf(e as GateEnv, 'naming'), ...(error ? { error: 'config_invalid', detail: error } : {}) });
     }
     // ?name=<label>.<tld>: what that name costs on AP Commons, read from the Commons registrar (the page shows it).
-    const asked = new URL(request.url).searchParams.get('name');
+    const params = new URL(request.url).searchParams;
+    // The public lookup returns only registry data. Limit receipt scans to
+    // the signed-in custodian and to configured Commons destinations.
+    if (params.has('owner') || params.has('tx') || params.has('tld')) {
+      const owner = (params.get('owner') ?? '').toLowerCase() as Address;
+      const tld = params.get('tld') ?? '';
+      const subregistry = cfg.coin.commonsSubregistries[tld];
+      if (!/^0x[0-9a-f]{40}$/.test(owner) || owner === ZERO || !Object.hasOwn(cfg.coin.commonsSubregistries, tld)
+        || !subregistry) return json({ error: 'bad_request' }, 400);
+      const claimOf = () => deps.commonsClaim({ subregistry, tld, owner, chainId: CHAIN_ID,
+        commonsChainId: cfg.coin.commonsChainId, localRpc: e.RPC_URL }).catch(() => null);
+      const tx = params.get('tx') as Hex | null;
+      if (tx !== null) {
+        const label = params.get('label') ?? '';
+        if (!/^0x[0-9a-fA-F]{64}$/.test(tx) || !LABEL_RE.test(label) ||
+          cfg.coin.commonsChainId === CHAIN_ID) return json({ error: 'bad_request' }, 400);
+        const session = await deps.session(request, e).catch(() => null);
+        if (!session) return json({ error: 'unauthorized' }, 401);
+        if (!session.custodies || session.person.toLowerCase() !== owner) return json({ error: 'not_yours' }, 403);
+        const result = await payment({ coin: cfg.coin, treasury: cfg.credits?.treasury ?? null,
+          owner, tld, label, tx, localRpc: e.RPC_URL }, PAYMENT_STANDS_BY_MS).catch(() => ({ state: 'unavailable' }));
+        // A payment says what happened then. Who owns the name now is the registrar's answer, read after it.
+        const claim = result.state === 'claimed' ? await claimOf() : null;
+        return json({ payment: result, ...(claim ? { claim } : {}) });
+      }
+      const claim = await claimOf();
+      return claim ? json({ claim }) : json({ error: 'claim_unavailable' }, 503);
+    }
+    const asked = params.get('name');
     if (asked) {
       const [label, tld] = [asked.slice(0, asked.lastIndexOf('.')), asked.slice(asked.lastIndexOf('.') + 1)];
       const sub = cfg.coin.commonsSubregistries[tld];
@@ -140,6 +189,8 @@ export function makeEstateServicesGet() {
     // Public by design: the federation's operator reads the naming gate, the payment gate, the treasury and the
     // estate's name here to approve the estate (spec 460). Addresses only — never a key.
     const pub = toPublic(cfg, await gateAddressOf(e as GateEnv, 'payment'), await gateAddressOf(e as GateEnv, 'naming'));
+    if (e.FEDERATED_PROTECTED_NAMING && e.FEDERATED_PROTECTED_NAMING !== 'false')
+      return json({ ...pub, protectedNaming: true });
     const memberNames = e.ESTATE_STAGE === 'development' && e.DEMO_PERSONAS_ENABLED === 'true'
       && cfg.credits?.rules.some(r => r.badge === 'demo-person' && r.kinds.length === 1 && r.kinds[0] === 'naming' && r.limit <= 10_000000n);
     return json(memberNames ? { ...pub, memberNames: { tld: 'me', eligibility: 'development-member' } } : pub);
@@ -150,6 +201,8 @@ export const onRequestGet = makeEstateServicesGet();
 // ── POST /connect/estate-pay ─────────────────────────────────────────────────────────────────────────────────
 interface Body {
   kind?: string; rule?: string; email?: string; preview?: boolean;
+  prepare?: true;
+  approval?: { nonce: Hex; expiry: number; presentationRef: string };
   /** metered services: whole APrim */
   amount?: string;
   /** a name, previewed: */
@@ -187,6 +240,10 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     const body = (await request.json().catch(() => ({}))) as Body;
     const kind = String(body.kind ?? '') as ServiceKind;
     if (!(SERVICE_KINDS as readonly string[]).includes(kind)) return json({ error: 'bad_request', detail: `kind must be one of ${SERVICE_KINDS.join(', ')}` }, 400);
+    // An opted-in estate sponsors names only through the holder's scoped
+    // credential presentation. Client rule selection cannot reach a legacy gate.
+    if (kind === 'naming' && e.FEDERATED_PROTECTED_NAMING && e.FEDERATED_PROTECTED_NAMING !== 'false')
+      return json({ error: 'protected_naming', detail: 'Review sponsorship under Credentials.' }, 403);
     const rule = ruleFor(credits, kind, body.rule);
     if (!rule) return json({ error: 'not_covered', detail: `This estate does not pay for ${kind}.` }, 404);
 
@@ -198,6 +255,12 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
         : body.preview === true && body.tld === 'me');
     // THE BADGE, NOW. The person presents an address; the Home's own index says whose it is.
     const badge: BadgeId = rule.badge;
+    if (badge === 'accredited') {
+      if (!rule.accredited || !e.ESTATE_BADGE_GATE) return json({ error: 'badge_reader_unavailable' }, 503);
+      if (body.email || (body.approval && (body.prepare || body.preview ||
+          Object.keys(body.approval).sort().join(',') !== 'expiry,nonce,presentationRef')))
+        return json({ error: 'invalid_presentation' }, 400);
+    } else if (body.approval || body.prepare) return json({ error: 'unexpected_presentation' }, 400);
     if (badge === 'email-verified') {
       const email = (body.email ?? '').trim();
       if (!email) return json({ error: 'badge_required', badge, need: 'email', detail: 'Name the verified email on this Home this payment is for.' }, 402);
@@ -216,12 +279,18 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     let chainId: number;
     let ticketForName: ClaimTicketV1 | null = null;
     let ticketSig: Hex | null = null;
+    // The paid path asks Commons whether this person's claim is unused while the estate's own chain is read below
+    // (Ring 0 spec 466 L27). It is judged first, and nothing is signed before both pass.
+    let unused: ReturnType<typeof claimRefusal> | null = null;
     if (kind === 'naming') {
       service = coin.desk; chainId = coin.commonsChainId;
       if (body.preview && !body.ticket) {
         const label = (body.label ?? '').trim().toLowerCase();
         const tld = (body.tld ?? '').trim().toLowerCase();
-        if (!LABEL_RE.test(label) || !coin.commonsSubregistries[tld]) return json({ error: 'bad_request', detail: 'Name a label and an ending this estate’s Commons desk sells.' }, 400);
+        if (!LABEL_RE.test(label) || !Object.hasOwn(coin.commonsSubregistries, tld) || !coin.commonsSubregistries[tld]) return json({ error: 'bad_request', detail: 'Name a label and an ending this estate’s Commons desk sells.' }, 400);
+        const refused = await claimRefusal({ owner: person, tld, subregistry: coin.commonsSubregistries[tld] as Address,
+          commonsChainId: coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL }, deps.commonsClaim);
+        if (refused) return json({ error: refused.error, detail: refused.detail }, refused.status);
         try { amount = await deps.commonsPrice({ subregistry: coin.commonsSubregistries[tld] as Address, label, commonsChainId: coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL }); } catch (err) { return json({ error: 'bad_request', detail: String((err as Error).message).slice(0, 200) }, 400); }
       } else {
         const t = body.ticket ? ticketFromWire(body.ticket) : null;
@@ -232,12 +301,16 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
         const tld = Object.keys(coin.commonsSubregistries).find((x) => namehash(x) === t.parentNode);
         const sub = tld ? coin.commonsSubregistries[tld] : undefined;
         const namingGate = await gateAddressOf(e as GateEnv, 'naming');
-        if (!sub || !namingGate) return json({ error: 'bad_ticket', detail: 'That ticket is not for a name this estate’s Commons desk sells.' }, 400);
+        if (!tld || !sub || !namingGate) return json({ error: 'bad_ticket', detail: 'That ticket is not for a name this estate’s Commons desk sells.' }, 400);
         const signer = await recoverTypedDataAddress({ domain: claimTicketDomain(coin.commonsChainId, sub), types: CLAIM_TICKET_TYPES, primaryType: 'ClaimTicket', message: t, signature: sig }).catch(() => null);
         if (!signer || signer.toLowerCase() !== namingGate.toLowerCase()) return json({ error: 'bad_ticket', detail: 'That ticket was not signed by this Home’s naming gate.' }, 400);
         if (t.owner !== person) return json({ error: 'bad_ticket', detail: 'The estate pays for a person’s own name only.' }, 403);
         if (t.payer !== coin.desk.toLowerCase()) return json({ error: 'bad_ticket', detail: 'The ticket must name the Commons desk as its payer.' }, 400);
         if (t.expiry * 1000n <= BigInt(deps.now().getTime())) return json({ error: 'bad_ticket', detail: 'That ticket has expired; ask for a new one.' }, 400);
+        // Recheck after validating the signed ticket. Eligibility may have
+        // changed since the preview or since the ticket was issued.
+        unused = claimRefusal({ owner: person, tld, subregistry: sub,
+          commonsChainId: coin.commonsChainId, chainId: CHAIN_ID, localRpc: e.RPC_URL }, deps.commonsClaim);
         amount = t.price;
         bind = nameBind(t.parentNode, t.label);
         ticketForName = t; ticketSig = sig;
@@ -251,12 +324,19 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     // THE CHAIN: configured with this gate, the service listed, and what the rule may still pay for this person.
     const ch = deps.chain(e);
     let onChain: EstateOnChain; let left: bigint; let listed: boolean;
+    // The treasury is the one this Home declares when it declares one; a different one on chain is refused below.
+    const declaredFunds = credits.treasury ? ch.funds(coin.coin, credits.treasury as Address, coin.credits) : null;
+    declaredFunds?.catch(() => undefined);
+    const facts = Promise.all([
+      ch.estate(coin.credits, credits.estateId),
+      ch.left(coin.credits, credits.estateId, rule.ruleHash, person, rule.limit),
+      ch.listed(coin.credits, chainId, service, kindHash(kind)),
+    ]);
+    facts.catch(() => undefined);
+    const refusedClaim = await unused;
+    if (refusedClaim) return json({ error: refusedClaim.error, detail: refusedClaim.detail }, refusedClaim.status);
     try {
-      [onChain, left, listed] = await Promise.all([
-        ch.estate(coin.credits, credits.estateId),
-        ch.left(coin.credits, credits.estateId, rule.ruleHash, person, rule.limit),
-        ch.listed(coin.credits, chainId, service, kindHash(kind)),
-      ]);
+      [onChain, left, listed] = await facts;
     } catch { return json({ error: 'chain_unreadable', detail: 'The estate’s payments could not be read from the chain just now; try again in a moment.' }, 503); }
     if (onChain.treasury.toLowerCase() === ZERO || onChain.gate.toLowerCase() !== gate.address.toLowerCase()) {
       return json({ error: 'estate_not_configured', detail: 'The estate has not turned on paying for services with this Home’s gate yet.' }, 409);
@@ -268,8 +348,23 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
     if (!listed) return json({ error: 'not_listed', detail: 'That service is not one the federation lists for estate payments.' }, 409);
     if (amount > left) return json({ error: 'over_limit', left: left.toString(), amount: amount.toString(), detail: 'The estate has paid what this rule allows for you.' }, 402);
 
-    const check = { rule: rule.id, ...(memberName ? { eligibility: 'development-member' } : { badge }), left: left.toString(), amount: amount.toString() };
-    if (body.preview) return json({ ok: true, preview: true, ...check });
+    // THE TREASURY CAN PAY IT NOW. `EstateCredits.pay` takes the coin from the treasury under its allowance; with
+    // either short the person's operation reverts at estimation. So it is refused here, in one sentence, and the
+    // preview never says "covers". A read that fails refuses too: cover is never assumed.
+    let funds: { allowance: bigint; balance: bigint };
+    try { funds = await (declaredFunds ?? ch.funds(coin.coin, onChain.treasury, coin.credits)); }
+    catch { return json({ error: 'chain_unreadable', detail: 'The estate’s payments could not be read from the chain just now; try again in a moment.' }, 503); }
+    const payable = funds.allowance < funds.balance ? funds.allowance : funds.balance;
+    if (amount > payable) {
+      console.warn('estate_funds_short', funds.allowance.toString(), funds.balance.toString());
+      return json({ error: ESTATE_FUNDS_SPENT, detail: estateSpentLine(estateDisplayName(credits, whitelabel.brand.name), kind) }, 409);
+    }
+    // What is left for this person is the smaller of the rule's remainder and what the treasury can still pay.
+    const shown = left < payable ? left : payable;
+
+    const check = { rule: rule.id, ...(memberName ? { eligibility: 'development-member' } : { badge }), left: shown.toString(), amount: amount.toString() };
+    if (body.preview) return json({ ok: true, preview: true, ...check,
+      ...(badge === 'accredited' ? { presentationRequired: true } : {}) });
 
     // Where a refund from the desk goes: the estate's treasury, never the person (CommonsNameDesk `refundTo`).
     if (ticketForName && ticketSig) data = encodeDeskRequest(ticketForName, ticketSig, onChain.treasury);
@@ -278,8 +373,32 @@ export function makeEstatePay(deps: EstatePayDeps = defaultDeps) {
       estate: credits.estateId, rule: rule.ruleHash, person, limit: rule.limit, chainId: BigInt(chainId), service, kind: kindHash(kind),
       amount, dataHash: keccak256(data), bind, expiry: BigInt(Math.floor(now.getTime() / 1000) + PAYMENT_TTL_S), nonce: deps.nonce(),
     };
+    if (badge === 'accredited') {
+      const at = Math.floor(now.getTime() / 1000);
+      // A short unsigned challenge commits to the exact payment the wallet reviews.
+      // Rebuild all terms from the chain and the signed ticket on the second call.
+      const expiry = body.approval?.expiry ?? Math.min(at + 30, Number(ticketForName?.expiry ?? at + 30));
+      const nonce = body.approval?.nonce ?? payment.nonce;
+      if (typeof nonce !== 'string' || !/^0x[0-9a-f]{64}$/.test(nonce) || nonce === zeroHash ||
+          !Number.isSafeInteger(expiry) || expiry <= at || expiry > at + 30 ||
+          (ticketForName && BigInt(expiry) > ticketForName.expiry)) return json({ error: 'invalid_approval' }, 400);
+      payment.expiry = BigInt(expiry);
+      payment.nonce = nonce;
+      const question = {
+        policy: rule.accredited!, subject: 'eip155:' + CHAIN_ID + ':' + person.toLowerCase(),
+        audience: 'eip155:' + CHAIN_ID + ':' + gate.address.toLowerCase(),
+        requestDigest: hashTypedData({ domain: paymentDomain(CHAIN_ID, coin.credits), types: PAYMENT_TYPES, primaryType: 'Payment', message: payment }),
+      };
+      if (body.prepare === true) return json({ ok: true, ...check, challenge: {
+        ...question, payment: paymentToWire(payment), credits: coin.credits, nonce, expiry,
+      } });
+      if (!body.approval || !await consumedBadge(e.ESTATE_BADGE_GATE!, {
+        ...question, presentationRef: body.approval.presentationRef, now: at,
+      }, () => Math.floor(deps.now().getTime() / 1000), expiry))
+        return json({ error: 'presentation_required', detail: 'An accredited, current badge and your approval are required.' }, 403);
+    }
     const signature = await gate.signTypedData({ domain: paymentDomain(CHAIN_ID, coin.credits), types: PAYMENT_TYPES, primaryType: 'Payment', message: payment });
-    if (memberName) return json({ ok: true, ...check, credits: coin.credits, payment: paymentToWire(payment), signature, data, gate: gate.address });
+    if (memberName || badge === 'accredited') return json({ ok: true, ...check, credits: coin.credits, payment: paymentToWire(payment), signature, data, gate: gate.address });
     const credential = badgeCredential({ badge, issuerOrigin: resolveOrigin(request, env as never), issuerName: whitelabel.brand.name, chainId: CHAIN_ID, person, now, ttlSeconds: PAYMENT_TTL_S, checkId: crypto.randomUUID() });
     return json({ ok: true, ...check, credits: coin.credits, payment: paymentToWire(payment), signature, data, gate: gate.address, badgeCredential: credential });
   };

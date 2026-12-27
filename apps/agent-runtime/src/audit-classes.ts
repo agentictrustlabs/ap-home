@@ -27,6 +27,7 @@ const r = (why: string) => why;
 /** Interactions ops that are AUTHORITY acts — required, recorded before they run. */
 export const REQUIRED_INTERACTIONS_OPS: Readonly<Record<string, string>> = Object.freeze({
   'grant': r('stores the principal\'s interactions grant (a delegation)'),
+  'internal.holder.grant': r('the holder approved a mailbox-only delegation'),
   'internal.network.authorization': r('activates or removes a scoped personal network signing mandate'),
   'grant.delivery.put': r('stores the delivery grant (a delegation)'),
   'invite.token': r('mints an invitation token — a credential for the invitee'),
@@ -103,6 +104,10 @@ export const TELEMETRY_INTERACTIONS_OPS: Readonly<Record<string, string>> = Obje
   'internal.profile.merge': r('profile merge — vault-recorded'),
   'internal.household.record': r('household record — vault-recorded'),
   'internal.email.admit': r('an inbound email admitted to the inbox'),
+  'internal.holder.name': r('consent for a proof about an owned name, under live custody, memory only'),
+  'internal.web-identity.write': r('the person publishes or withdraws her web address — her agent signed what is published, and her vault records both'),
+  'internal.holder.requests': r('a verifier\'s waiting question, kept ten minutes — nothing is shown until the person signs, and that signature is judged and spent by the presenter'),
+  'internal.holder.mailbox': r('private mailbox access under the current grant, writes are recorded by the vault'),
   'internal.network.state': r('private owner record under an existing network mandate — vault-recorded'),
   'internal.friend.request': r('a friend request note beside its signed grant (the grant is minted under a mandate)'),
   'channels.assistantSkill.put': r('a topic playbook — a playbook is never authority (spec 354)'),
@@ -142,7 +147,7 @@ export const READ_INTERACTIONS_OPS: ReadonlySet<string> = new Set([
   'internal.grants.audit', 'internal.inbox.read', 'internal.library.packages', 'internal.library.paged', 'internal.library.skillMd',
   'internal.member.current', 'internal.member.networkWitness', 'internal.member.recorded', 'internal.member.role', 'internal.op.lookup', 'internal.readgrant.list',
   'internal.readgrant.wire', 'internal.resolution.status', 'internal.search.query', 'internal.session.leaf', 'internal.signing.wire',
-  'internal.studygrant.wire', 'internal.wire.current', 'invite.claim', 'invite.get', 'membership.get', 'messaging.wireStatus',
+  'internal.studygrant.wire', 'internal.web-identity.read', 'internal.wire.current', 'invite.claim', 'invite.get', 'membership.get', 'messaging.wireStatus',
   'org.membership.mine', 'org.membership.role', 'readgrant.list', 'record.get', 'record.list', 'relationships.get', 'runtime.host.get', 'runtime.pairing.list',
   'runtime.standing.list', 'runtime.wake.get', 'search.query', 'signing.wireStatus', 'status', 'steward.entitled.get', 'steward.entitlement.list',
   'steward.record.get', 'steward.record.getMany', 'steward.record.list', 'studygrant.list',

@@ -23,8 +23,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../../context/session';
 import { WorkingBar } from '../onboarding/WorkingBar';
-import { secureHomeNoName, activateVault, signHashFor } from '../../home/onboarding';
+import { personPlanesComing, secureHomeNoName, signHashFor } from '../../home/onboarding';
 import { addPasskeyCredential, claimName, fetchProfile } from '../../connect-client';
+import { chainReady } from '../../lib/chain-ready';
 import { CENTRAL_AUTH_DOMAIN, nameLabel } from '../../lib/domain';
 import { seedImpactProfileFields } from '../../profile-store';
 import type { Address } from '@agenticprimitives/types';
@@ -81,6 +82,7 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
 
   const start = async () => {
     setBusy(true); setErr(null); setNote(null);
+    chainReady();
     try {
       const r = await fetch('/connect/email/start', {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -106,12 +108,14 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
 
   /** Open the session + seed the verified email (the shared tail of every issued path). */
   const finishSignIn = async (token: string) => {
-    const p = await openSession(token, 'email', false);
-    onLinked?.(email.trim().toLowerCase());
+    const address = email.trim().toLowerCase();
+    const p = await openSession(token, 'email', false, address);
+    onLinked?.(address);
     // Metadata-tiers doctrine: the VERIFIED email is tier-1 PII — seed the private vault profile
     // (fill-only-empty, best-effort; the member edits/removes it on /profile anytime).
     const addr = p?.agent?.split(':').pop();
-    if (addr) void seedImpactProfileFields(addr as `0x${string}`, { email: email.trim().toLowerCase() });
+    // It is a vault write: a new person's waits for the vault that is still being set up beside this session.
+    if (addr) void (personPlanesComing(token) ?? Promise.resolve(true)).then(() => seedImpactProfileFields(addr as `0x${string}`, { email: address }));
   };
 
   /** Shared tail of every ANONYMOUS issued path: on the member's own subdomain, pause on the
@@ -183,9 +187,8 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
           // derives + holds the per-subject key — no device gesture), then open the session so the portal
           // loads a deployed, resolvable home.
           setNote('Securing your home…');
-          const res = await secureHomeNoName({ token: d.token }, { claimPendingNameVia: 'email' });
+          const res = await secureHomeNoName({ token: d.token }, { claimPendingNameVia: 'email', playbookLater: true, planesLater: true });
           if (!res.ok) throw new Error(res.error);
-          void activateVault(res.home.address, 'email', { token: d.token }); // spec 278 — best-effort vault
           await routeAfterIssued(d.token, { name: res.home.name || null, addr: res.home.address });
           return;
         }

@@ -7,8 +7,8 @@
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyMessage } from 'viem';
 import { parseFederationBlock, type FederationBlock } from './federation.mts';
 import { paymasterServiceForDeployment } from '../estate-shape.mts';
@@ -156,6 +156,22 @@ export async function townFromDescriptor(signed: SignedDescriptor, o: { url: str
     descriptor: { url: o.url, signer: signed.signer, epoch: d.chain.deploymentEpoch, sha256: createHash('sha256').update(canonical(d)).digest('hex') },
     ...(federation ? { federation } : {}),
   };
+}
+
+/**
+ * The profile of a descriptor town from a SAVED signed descriptor (the JSON its `/.well-known/ap-town.json` served),
+ * for a script that runs outside the one-click build. A descriptor town has no file under `towns/`, so `loadTown()`
+ * fails for it; this runs the same checks as `resolveTown()` (`townFromDescriptor`, with the same template) and
+ * returns the same profile. It reads one file and nothing else: no network, no environment change, no file written.
+ * `url` is where the descriptor was fetched from, when the caller knows it; otherwise the file's own URL is recorded.
+ */
+export async function townFromDescriptorFile(path: string, o: { expectSigner?: string; url?: string } = {}): Promise<TownProfile> {
+  let signed: SignedDescriptor;
+  try { signed = JSON.parse(readFileSync(path, 'utf8')) as SignedDescriptor; }
+  catch (e) { throw new Error(`no signed town descriptor could be read from ${path}: ${e instanceof Error ? e.message : String(e)}`); }
+  // The template is the builder's own town file, read directly: TOWN_PROFILE_FILE may name this very town's profile.
+  const template = JSON.parse(readFileSync(join(HERE, 'towns', 'faithchain.json'), 'utf8')) as TownProfile;
+  return townFromDescriptor(signed, { url: o.url ?? pathToFileURL(resolve(path)).href, template, ...(o.expectSigner ? { expectSigner: o.expectSigner } : {}) });
 }
 
 /**

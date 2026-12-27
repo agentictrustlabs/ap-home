@@ -1,0 +1,42 @@
+# The evidence authority's policy for the estate's credential types (Ring 0 spec 465 §6.2.3):
+# `src/evidence/estate-authority-worker.ts`. A private Worker: no route, no workers.dev host. Only the estate
+# runtime binds it (`ESTATE_CREDENTIAL_EVIDENCE`). No signature is made here: the issuing signature is asked of the
+# estate station's process on the operator's host over the private network binding.
+# A template. An estate's release replaces every `replace-` name and sets the variables and secrets named in the
+# entrypoint's `EstateAuthorityEnv`. Nothing here is a secret.
+name = "replace-estate-authority"
+main = "src/evidence/estate-authority-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+
+[vars]
+# The estate station's own process (src/evidence/estate-server.ts).
+BROKER_STATION = "estate"
+
+[[services]]
+binding = "ESTATE_APPROVER"
+service = "replace-estate-approver"
+
+[[services]]
+binding = "TOWN_FINALITY"
+service = "replace-town-finality"
+
+# The estate station's process on the operator's host, over the installation's private network service.
+[[vpc_services]]
+binding = "BROKER_VPC"
+service_id = "00000000-0000-0000-0000-000000000000"
+
+# Mandate uses, spent orders and operations, spent mailbox receipts. Serving plane only.
+[[durable_objects.bindings]]
+name = "AUTHORITY_LEDGER"
+class_name = "EstateAuthorityLedger"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["EstateAuthorityLedger"]
+
+# Variables (data): AUTHORITY_CONFIG, UNIVERSAL_SIGNATURE_VALIDATOR, TOWN_EPOCH, MAILBOX_RECEIPT_JWK,
+#   MAILBOX_RECEIPT_ESTATE, MAILBOX_RECEIPT_ORIGIN, MAILBOX_RECEIPT_AUDIENCE.
+# Secrets: RPC_URL, APPROVER_TOKEN, BROKER_CALLER.

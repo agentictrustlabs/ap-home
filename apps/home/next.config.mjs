@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalWindowHeaders } from './src/lib/approval-window-headers.mjs';
+import { agentWebRewrites } from './src/lib/agent-web-rewrites.mjs';
 
 /** @type {import('next').NextConfig} */
 const DEMO_A2A_URL = process.env.DEMO_A2A_URL || 'https://demo-a2a-production.richardpedersen3.workers.dev';
@@ -81,9 +82,15 @@ const nextConfig = {
   // bundles their (ESM) source/dist consistently across server + client.
   // EXT-004: the list grows with every consumed package; a future cleanup wave
   // collapses thin wrappers (EXT-003) which will shrink this list naturally.
+  // `@ap-federation/credential-request` ships TypeScript source that names its modules `./x.js`, as Node's own rules ask.
+  webpack: (config) => {
+    config.resolve.extensionAlias = { ...config.resolve.extensionAlias, '.js': ['.ts', '.tsx', '.js'] };
+    return config;
+  },
   transpilePackages: [
     // the product-shared module ships TypeScript source (spec 399 §4); Next transpiles it like the workspace packages
     '@ap-home/shared',
+    '@ap-federation/credential-request',
     '@agenticprimitives/types',
     '@agenticprimitives/connect',
     '@agenticprimitives/connect-auth',
@@ -103,6 +110,7 @@ const nextConfig = {
   // retained only for solo-dev convenience and is not part of the deployment surface.
   async rewrites() {
     return [
+      ...agentWebRewrites(process.env.NEXT_PUBLIC_AGENT_WEB_ZONE),
       // spec 288 §6 — MCP DATA through the edge when required (matched BEFORE the general /a2a rule). The edge
       // matches `/mcp/*` → demo-a2a; the assertion binds the same path demo-a2a verifies.
       ...(DEMO_EDGE_URL

@@ -312,7 +312,7 @@ export function MyWorkView() {
                         Open in Ask{run.awaiting ? ` · ${runStateLabel(stateOf({ kind: 'suspended', awaiting: run.awaiting.kind as AwaitingKind, expired: false }))}` : ''}
                       </LinkButton>
                     ) : <span className="ui-micro">no parked run on your agent yet</span>}
-                    {run && agentAddress && <RunControls token={session.token} addressee={agentAddress as Address} runRef={run.runRef} compact onCanceled={() => setParked((p) => p.filter((r) => r.runRef !== run.runRef))} />}
+                    {run && agentAddress && <RunControls token={session.token} addressee={agentAddress as Address} runRef={run.runRef} compact {...(run.effectUncertain && run.state !== 'running' ? { unsettled: true } : {})} onCanceled={() => setParked((p) => p.filter((r) => r.runRef !== run.runRef))} />}
                     {e.commitmentId && (
                       <BusyButton busy={busyId === `withdraw:${e.commitmentId}`} busyLabel="Withdrawing…" className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => void withdraw(b, e)} disabled={!!busyId}>Withdraw</BusyButton>
                     )}

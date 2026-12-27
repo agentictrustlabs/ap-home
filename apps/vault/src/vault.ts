@@ -23,6 +23,7 @@ import {
   buildSeedProfile,
   getVaultObjectRow,
   putVaultObjectRow,
+  removeVaultObjectRow,
   tombstoneVaultObjectRow,
   listVaultObjectRows,
   queryVaultObjectRows,
@@ -30,6 +31,7 @@ import {
   putVaultObjectRowGuarded,
   liveVaultResources,
   liveVaultResourcesWithPrefix,
+  vaultObjectPage,
   revToken,
   type VaultObjectRow,
 } from './db.js';
@@ -70,6 +72,10 @@ function b64decode(s: string): Uint8Array {
 
 /** A record as stored, for the paged Library index: decrypted, never assembled; `rev` is `revToken` (-2 deleted). */
 export interface StoredVaultRecord { data: unknown; rev: number; deleted: boolean }
+/** A record fetched and not opened: `open` decrypts it with the same checks `readStored` makes. */
+export interface SealedVaultRecord { resource: string; open(): Promise<StoredVaultRecord> }
+/** One page of a prefix read: each live record, with its companion when one was asked for. */
+export interface VaultPage { rows: Array<SealedVaultRecord & { companion: SealedVaultRecord | null }>; next: string | null }
 /** What the paged Library index needs of the store beyond the `Vault` interface: versions, and writes guarded by them. */
 export interface CatalogVaultExt {
   readStored(owner: string, resource: string): Promise<StoredVaultRecord | null>;
@@ -77,10 +83,14 @@ export interface CatalogVaultExt {
   writeGuarded(owner: string, resource: string, data: unknown, cond: { expectRev?: number; guard?: { resource: string; rev: number }; requireLive?: readonly string[] }): Promise<void>;
   live(owner: string, resources: readonly string[]): Promise<Set<string>>;
   tombstone(owner: string, resource: string): Promise<void>;
+  /** Remove the row for good (db.ts `removeVaultObjectRow`): derived, bounded records only. */
+  remove(owner: string, resource: string): Promise<void>;
   /** The record's version (`revToken`) without opening it. */
   revOf(owner: string, resource: string): Promise<number>;
   /** Live resources starting with `prefix`, with when each was last written. */
   livePrefix(owner: string, prefix: string): Promise<Array<{ resource: string; updated_at: string }>>;
+  /** The live records starting with `prefix`, still sealed, in one statement per page (db.ts `vaultObjectPage`). */
+  page(owner: string, prefix: string, opts?: { companion?: string; after?: string }): Promise<VaultPage>;
 }
 export type DemoVault = Vault & CatalogVaultExt;
 
@@ -109,17 +119,27 @@ export function createDemoVault(db: D1Database, wrapper: DekWrapper): DemoVault 
     });
   }
 
+  const stored = async (row: VaultObjectRow): Promise<StoredVaultRecord> =>
+    row.deleted_at ? { data: null, rev: revToken(row), deleted: true } : { data: await open(row), rev: revToken(row), deleted: false };
+  const sealed = (row: VaultObjectRow): SealedVaultRecord => ({ resource: row.resource, open: () => stored(row) });
+
   return {
     async readStored(owner: string, resource: string): Promise<StoredVaultRecord | null> {
       const row = await getVaultObjectRowAny(db, owner, resource);
-      if (!row) return null;
-      return row.deleted_at ? { data: null, rev: revToken(row), deleted: true } : { data: await open(row), rev: revToken(row), deleted: false };
+      return row ? stored(row) : null;
+    },
+    async page(owner: string, prefix: string, opts: { companion?: string; after?: string } = {}): Promise<VaultPage> {
+      const { rows, next } = await vaultObjectPage(db, owner, prefix, opts);
+      return { rows: rows.map(({ row, companion }) => ({ ...sealed(row), companion: companion && sealed(companion) })), next };
     },
     async writeGuarded(owner: string, resource: string, data: unknown, cond: { expectRev?: number; guard?: { resource: string; rev: number }; requireLive?: readonly string[] }): Promise<void> {
       await putVaultObjectRowGuarded(db, await sealRow(owner, resource, classificationFor(resource), data), cond);
     },
     async live(owner: string, resources: readonly string[]): Promise<Set<string>> {
       return liveVaultResources(db, owner, resources);
+    },
+    async remove(owner: string, resource: string): Promise<void> {
+      await removeVaultObjectRow(db, owner, resource);
     },
     async tombstone(owner: string, resource: string): Promise<void> {
       await tombstoneVaultObjectRow(db, owner, resource);

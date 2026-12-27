@@ -88,11 +88,13 @@ export function PortalShell({ children, appsBadge }: { children: ReactNode; apps
   // A selection belongs to the screen it was made on: leaving the screen clears it (spec 361 I6).
   useEffect(() => { setAskSelection(null); }, [pathname]);
   const active = parseWorkspacePath(pathname ?? '/');
-  const { session, agentAddress, agentName, personName } = useSession();
+  const { session, agentAddress, agentName, personName, settingUp } = useSession();
+  // While a new person's vault is being set up the shell asks for nothing kept in it: a refusal now would be taken as final.
+  const reads = settingUp ? null : session;
   // 'any' (spec 342): the shell must name and route the workspace the URL points at, whatever the
   // org's lifecycle status — a deactivated org is hidden from lists, not made unreachable.
-  const { agents } = useManagedAgents(session?.token ?? null, 'any');
-  const { view } = useInboxView(active.kind === 'person' ? session : null);
+  const { agents } = useManagedAgents(reads?.token ?? null, 'any');
+  const { view } = useInboxView(active.kind === 'person' ? reads : null);
   const inboxUnread = active.kind === 'person' ? (view?.summary.unreadTotal ?? 0) : 0;
   const activeAgent = active.kind === 'org'
     ? agents.find((a) => a.agent.toLowerCase() === active.org.toLowerCase())
@@ -135,7 +137,7 @@ export function PortalShell({ children, appsBadge }: { children: ReactNode; apps
   // The Ask needs the harness, and the harness needs the enforcer that binds a mandate to ONE request.
   // Where that is not deployed (Base Sepolia today), there is no Ask — not a button that fails when
   // pressed. One signal, read from the deployment this build targets.
-  const canAsk = !!session && !!askAddressee && askIsAvailable();
+  const canAsk = !!reads && !!askAddressee && askIsAvailable();
   // Spec 378 — the dock lives here, above everything, so a call survives navigation; a huddle is STARTED
   // where a team already talks (its discussion topics, `OrgDiscussionsView`), each topic its own room.
   const nameOfAgent = (a: string): string | undefined => {
