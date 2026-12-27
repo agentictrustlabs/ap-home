@@ -18,6 +18,8 @@
 // the kept answer immediately, so the next action reads live. No answer is
 // used after the window, exactly as before.
 import type { MailboxPorts, MailboxRequest } from './federated-mailbox.js';
+import type { NameAccessRequest } from './federated-name-access.js';
+import type { ActorCredential } from './stands-for.js';
 
 export const HOLDER_READ_REUSE_MS = 8_000;
 export const HOLDER_READ_AHEAD_MS = 3_000;
@@ -53,6 +55,11 @@ export class HolderReadReuse {
     const forget = () => { if (this.kept.get(key) === entry) this.kept.delete(key); };
     entry.value.then(value => { if (!keep(value as T)) forget(); }, forget);
     return entry.value as Promise<T>;
+  }
+
+  /** The name proof's one read (spec 466 L32): the same answer under the same rule. A new consent reads live. */
+  custody(action: NameAccessRequest['action'], actor: ActorCredential, load: () => Promise<boolean>): Promise<boolean> {
+    return this.read('custody ' + JSON.stringify(actor), action === 'consent' || action === 'session', ok => ok === true, load);
   }
 
   /** `key` names the stored delegation, so a replaced grant never meets an older answer. */

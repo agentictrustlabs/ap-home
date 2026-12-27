@@ -134,6 +134,9 @@ function loadConfig(env: EstatePayEnv): { cfg: EstateServicesConfig | null; erro
   catch (e) { return { cfg: null, error: (e as Error).message }; }
 }
 
+/** How long one question about a payment stands by for its arrival (the page asks again after). */
+export const PAYMENT_STANDS_BY_MS = 6_000;
+
 // ── GET /connect/estate-services — what a browser needs to show (and hide) the feature ─────────────────────────
 export function makeEstateServicesGet(deps: Pick<EstatePayDeps, 'commonsClaim' | 'session'> = defaultDeps, payment = commonsPayment) {
   return async ({ request, env }: { request: Request; env: unknown }): Promise<Response> => {
@@ -156,6 +159,8 @@ export function makeEstateServicesGet(deps: Pick<EstatePayDeps, 'commonsClaim' |
       const subregistry = cfg.coin.commonsSubregistries[tld];
       if (!/^0x[0-9a-f]{40}$/.test(owner) || owner === ZERO || !Object.hasOwn(cfg.coin.commonsSubregistries, tld)
         || !subregistry) return json({ error: 'bad_request' }, 400);
+      const claimOf = () => deps.commonsClaim({ subregistry, tld, owner, chainId: CHAIN_ID,
+        commonsChainId: cfg.coin.commonsChainId, localRpc: e.RPC_URL }).catch(() => null);
       const tx = params.get('tx') as Hex | null;
       if (tx !== null) {
         const label = params.get('label') ?? '';
@@ -165,11 +170,12 @@ export function makeEstateServicesGet(deps: Pick<EstatePayDeps, 'commonsClaim' |
         if (!session) return json({ error: 'unauthorized' }, 401);
         if (!session.custodies || session.person.toLowerCase() !== owner) return json({ error: 'not_yours' }, 403);
         const result = await payment({ coin: cfg.coin, treasury: cfg.credits?.treasury ?? null,
-          owner, tld, label, tx, localRpc: e.RPC_URL }).catch(() => ({ state: 'unavailable' }));
-        return json({ payment: result });
+          owner, tld, label, tx, localRpc: e.RPC_URL }, PAYMENT_STANDS_BY_MS).catch(() => ({ state: 'unavailable' }));
+        // A payment says what happened then. Who owns the name now is the registrar's answer, read after it.
+        const claim = result.state === 'claimed' ? await claimOf() : null;
+        return json({ payment: result, ...(claim ? { claim } : {}) });
       }
-      const claim = await deps.commonsClaim({ subregistry, tld, owner, chainId: CHAIN_ID,
-        commonsChainId: cfg.coin.commonsChainId, localRpc: e.RPC_URL }).catch(() => null);
+      const claim = await claimOf();
       return claim ? json({ claim }) : json({ error: 'claim_unavailable' }, 503);
     }
     const asked = params.get('name');

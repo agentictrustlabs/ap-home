@@ -33,7 +33,8 @@ export type NameAccessRequest =
   | { action: 'membership'; owner: HolderPrincipal; operationId: string }
   | { action: 'sign' | 'inspect'; proof: HolderProofRequest };
 export interface NameAccessPorts {
-  /** The account's own custody check. It runs on every access. */
+  /** The account's own custody check. It runs on every access. The owner's object may answer an access after the
+   * consent from a positive answer a few seconds old (holder-read-reuse.ts); a consent is always read live. */
   custody(actor: ActorCredential): Promise<boolean>;
   /** A commitment to the custody evidence just checked. Never the evidence. */
   custodyDigest(actor: ActorCredential): string;

@@ -3056,15 +3056,17 @@ export class InteractionsDO {
     const holderRecord = (key: unknown) => [FEDERATED_HOME, HOLDER_MAILBOX].includes(String(key ?? '').trim()) || estateCredentialRecord(key);
     // Consent for a proof about a name the person already owns (ap-federation
     // spec 464). No record is read or written: the authority is the actor's
-    // live custody of this account, checked on every access.
+    // live custody of this account, checked on every access
+    // (against an answer at most a few seconds old: holder-read-reuse.ts).
     if (op === 'internal.holder.name') {
       if (!isInternalCall(request, this.env) || request.method !== 'POST')
         return json({ok:false,error:'Private holder service'},403);
       return this.serialize(async () => {
         const subject = 'eip155:' + this.env.CHAIN_ID + ':' + principal;
         const scope = holderScope(this.env, subject);
-        const out = await this.holderName.run(nameIssuer(this.env), scope, body as NameAccessRequest, {
-          custody: actor => credentialCustodies(mayActForDeps(this.env), principal as Address,actor),
+        const input = body as NameAccessRequest;
+        const out = await this.holderName.run(nameIssuer(this.env), scope, input, {
+          custody: actor => this.holderReads.custody(input.action, actor, () => credentialCustodies(mayActForDeps(this.env), principal as Address,actor)),
           custodyDigest: actor => credentialDigestOf({type:'ap.name.custody.v1',subject,actor}),
         }, Date.now, memberIssuer(this.env));
         return json({ok:true,...out});
