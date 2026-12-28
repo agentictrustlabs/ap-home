@@ -18,7 +18,7 @@
 // worker, so the interactions service SA is used for both. If that pin is ever switched on, this
 // script must be given the real delivery SA rather than quietly failing the 403.
 //
-//   npx tsx scripts/provision-org-planes.mts --org "Missio Nexus" --custodian alice [--dry-run]
+//   npx tsx scripts/provision-org-planes.mts --org "Missio Nexus" --custodian alice [--days 90] [--church] [--dry-run]
 import { readFileSync } from 'node:fs';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
@@ -51,6 +51,12 @@ const FORCE = args.includes('--force');
 const arg = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
 const ORG_NAME = arg('--org') ?? 'Missio Nexus';
 const CUSTODIAN = arg('--custodian') ?? 'alice';
+/** How long the grants and the session leaf live. One number for all of them, so none outlasts what the custodian agreed to. */
+const DAYS = Number(arg('--days') ?? '365');
+if (!Number.isInteger(DAYS) || DAYS < 1 || DAYS > 365) throw new Error('--days must be 1 to 365');
+const VALIDITY = DAYS * 86_400;
+/** A church keeps `church.*` records through its own agent; only its grant names them. */
+const CHURCH = process.argv.includes('--church');
 
 type Persona = { name: string; sa: string; eoaPrivateKey: string; custodies?: { sa: string; name: string }[] };
 const people = JSON.parse(readFileSync(PERSONAS, 'utf8')) as Record<string, Persona>;
@@ -98,7 +104,7 @@ async function main(): Promise<void> {
   }
 
   if (FORCE || before.granted !== true) {
-    const d = await issueInteractionsDelegation(orgSA, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, signHash);
+    const d = await issueInteractionsDelegation(orgSA, INTERACTIONS_SERVICE_SA, MCP_SERVER_ID, signHash, VALIDITY, undefined, CHURCH ? CHURCH_GRANT_SCOPES : []);
 
     // THE DEL-001 SESSION LEAF, and it is not optional in practice.
     //
@@ -113,12 +119,12 @@ async function main(): Promise<void> {
     if (!sk?.ok || !/^0x[0-9a-fA-F]{40}$/.test(sk.address ?? '')) {
       throw new Error('no interactions-session key advertised — the grant would store and every vault op would 409');
     }
-    const leaf = await issueSessionDelegation(orgSA, sk.address as Address, signHash, [INTERACTIONS_SERVICE_SA, DELIVERY_SERVICE_SA]); // spec 408 §2.1
+    const leaf = await issueSessionDelegation(orgSA, sk.address as Address, signHash, [INTERACTIONS_SERVICE_SA, DELIVERY_SERVICE_SA], VALIDITY); // spec 408 §2.1
     await post('grant', { delegation: toWire(d), sessionLeaf: toWire(leaf) });
     console.log(`  ✓ interactions plane (+ session leaf → ${sk.address!.slice(0, 10)}…)`);
   }
   if (FORCE || before.deliveryGranted !== true) {
-    const d = await issueInboxDeliveryDelegation(orgSA, DELIVERY_SERVICE_SA, MCP_SERVER_ID, signHash);
+    const d = await issueInboxDeliveryDelegation(orgSA, DELIVERY_SERVICE_SA, MCP_SERVER_ID, signHash, VALIDITY);
     await post('grant.delivery.put', { delegation: toWire(d) });
     console.log('  ✓ delivery plane');
   }

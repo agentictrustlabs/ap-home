@@ -22,3 +22,17 @@ describe('the public read serves only the body the public entry names (audit P3c
     expect(JSON.stringify(out)).toContain('hello');
   });
 });
+
+describe('a reader may take a long public text in one request', () => {
+  const long = 'x'.repeat(500_000);
+  const read = async (args: Record<string, unknown>) => publicLibraryRead(depsWith({ id: 'f1', bytesB64: btoa(long), version: 1, commitment: '0xc1' }), OWNER, LIBRARY_PUBLIC_READ, { id: 'f1', ...args }) as Promise<{ text: string; chars: number; truncated: boolean }>;
+  it('12,000 characters unless asked, as before', async () => {
+    const out = await read({});
+    expect([out.text.length, out.chars, out.truncated]).toEqual([12_000, 500_000, true]);
+  });
+  it('as long as asked, never past the limit', async () => {
+    expect((await read({ length: 100_000 })).text.length).toBe(100_000);
+    expect((await read({ length: 9_000_000 })).text.length).toBe(400_000);
+    expect((await read({ length: 400_000, offset: 400_000 })).truncated).toBe(false);
+  });
+});

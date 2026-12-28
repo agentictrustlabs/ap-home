@@ -125,12 +125,21 @@ export const APP_STEWARD_RECORD_SCOPES = [
   'vault:org.profile', 'vault:org.lifecycle', 'vault:impact-alliance-members', 'vault:impact-relationships',
   'vault:workspace:*', 'vault:workspace.governor', 'vault:cardroom.mission.*', 'vault:agent-cards:*',
 ] as const;
+/** The records a CHURCH's steward keeps through the church's own agent: its content and its operating records. Written only
+ *  this way — the app a visitor uses holds no grant of its own. Not here: a check-in, a room ledger or a name someone chose
+ *  to share, which are other people's records and are never a steward's to write.
+ *  ONLY A CHURCH'S OWN GRANT NAMES THESE (`provision-org-planes.mts --church`). They are not in INTERACTIONS_APP_SCOPES: no
+ *  person and no other organization is asked for them, and without them in the grant the vault refuses the write. */
+export const APP_CHURCH_RECORD_SCOPES = [
+  'church', 'campus', 'service', 'event', 'sermon', 'sermon-insight', 'podcast', 'community', 'group', 'serve', 'strategy', 'resource', 'room', 'processing',
+].map((name) => `vault:church.${name}:*`);
+export const CHURCH_GRANT_SCOPES: ReadonlyArray<RecordScopeSpec> = [{ resources: APP_CHURCH_RECORD_SCOPES, ops: ['read', 'write', 'delete'] }];
 export const ENTITLEMENT_ADMIN_SCOPE = 'vault:entitlements.admin' as const;
 
 /** May a steward WRITE `recordType` (bare, no `vault:`) through the organization's agent? Exactly the families above —
  *  a steward never writes the interaction plane's own records (board, inbox, directory) around its object. */
 export function stewardWritableRecord(recordType: string): boolean {
-  return APP_STEWARD_RECORD_SCOPES.some((scope) => {
+  return [...APP_STEWARD_RECORD_SCOPES, ...APP_CHURCH_RECORD_SCOPES].some((scope) => {
     const bare = scope.slice('vault:'.length);
     return bare.endsWith('*') ? recordType.startsWith(bare.slice(0, -1)) && recordType.length > bare.length - 1 : recordType === bare;
   });
