@@ -12,6 +12,7 @@ import {
   type AccountAgreementPins, type AccountExchangePorts,
 } from '@agenticprimitives/verifiable-credentials/account';
 import { harnessInvoker, type HarnessDeps, type HarnessEnv } from '../src/harness-run.js';
+import { credentialRequestInvoker } from '../src/credential-request.js';
 import { credentialIssueInvoker } from '../src/credential-issue.js';
 import { membershipRecord, membershipRecordKey } from '../src/org-membership-record.js';
 import type { OrganizationMemberIssuer } from '../src/organization-member-issue.js';
@@ -132,6 +133,113 @@ async function world(suite = published, accountProfile = 'ap-account-v1') {
   return { state, deps, run, receipts, vault, provider, verification, proof };
 }
 
+// New membership requests select one account agreement before either party acts.
+// A provider supplies a real signed test proof behind a private reference.
+function memberRequests(proof: object) {
+  const writes = new Map<string, Record<string, unknown>>();
+  const requestDigest = accountDigest(proof);
+  const deps = {
+    memberRoleAt: vi.fn(async () => ({ membership: { admittedAt: '2026-10-16' }, ended: false })),
+    organizationMemberRequester: {
+      prepareOrResume: vi.fn(async (scope: object) => ({ scopeDigest: accountDigest(scope), requestDigest })),
+    },
+    survey: vi.fn(async () => { throw Error('Device paths must not run'); }),
+    writeSubjectRecord: vi.fn(async (address: string, key: string, record: Record<string, unknown>, operation: string) => {
+      if (address !== org || operation !== requestDigest) return { ok: false };
+      writes.set(key, record);
+      return { ok: true };
+    }),
+  };
+  const ask = (extra: Record<string, unknown> = {}) =>
+    harnessInvoker(deps as unknown as HarnessDeps, env, null, vi.fn(), member, undefined, undefined, member)(
+      'credential.request', { org, credentialType: 'OrganizationMember', ...extra }, ctx);
+  return { ask, deps, writes, requestDigest };
+}
+
+describe('one PKH organization membership by default', () => {
+  it('binds the request, issues once and resumes the same pending credential on explicit PKH retry', async () => {
+    const w = await world();
+    const r = memberRequests(w.proof);
+    const reply = await r.ask();
+    expect(reply).toMatchObject({ requested: true, accountProfile: 'ap-account-v1' });
+    expect(JSON.stringify(reply)).not.toContain('0x');
+    expect(await r.ask({ accountProfile: 'ap-account-v1' })).toMatchObject({ requested: true });
+    const approvals = r.deps.organizationMemberRequester.prepareOrResume.mock.calls;
+    expect(approvals[0]).toEqual([{ profile: 'ap-account-v1', issuer, subject, organization, credentialType: 'OrganizationMember' }]);
+    expect(approvals[1]).toEqual(approvals[0]);
+    expect(r.deps.survey).not.toHaveBeenCalled();
+    expect(r.writes.size).toBe(1);
+    const record = r.writes.get(`credential.request:organization:ap-account-v1:${member}`)!;
+    expect(record).toEqual({ type: 'ap.organization-member-request.v1', org, member, accountProfile: 'ap-account-v1', requestDigest: r.requestDigest });
+    expect(w.state.signatures).toBe(0);
+    const resume = vi.spyOn(w.provider, 'issueOrResume');
+    const issue = harnessInvoker(w.deps as unknown as HarnessDeps, env, { wire, ref }, vi.fn(), steward, undefined, undefined, org);
+    const args = { org, member, requestDigest: record.requestDigest };
+    w.state.pending = true;
+    expect(await issue('credential.issue', args, ctx)).toMatchObject({ pending: true });
+    w.state.pending = false;
+    const completed = await Promise.all([
+      issue('credential.issue', args, ctx),
+      issue('credential.issue', { ...args, accountProfile: 'ap-account-v1' }, ctx),
+    ]);
+    for (const reply of completed) expect(reply).toMatchObject({ issued: true, delivered: true });
+    expect(new Set(resume.mock.calls.map(([order]) => order.reservation)).size).toBe(1);
+    expect(new Set(resume.mock.calls.map(([order]) => order.bindingDigest)).size).toBe(1);
+    expect(w.state.signatures).toBe(1);
+    expect(w.vault.size).toBe(1);
+    expect(w.receipts.size).toBe(1);
+    const [key, value] = [...w.vault.entries()][0]!;
+    const vc = JSON.parse(JSON.parse(value).credential);
+    expect(key).toBe(`credential.received:organization:ap-account-v1:${accountDigest(vc)}`);
+    expect(vc).toMatchObject({ issuer, credentialSubject: { id: subject, organization, member: true },
+      proof: { type: 'ApAccountProofV1' } });
+  });
+  it('keeps an incompatible request out of both issuance paths', async () => {
+    const w = await world(published, 'ap-account-v1');
+    const issue = harnessInvoker(w.deps as unknown as HarnessDeps, env, { wire, ref }, vi.fn(), steward);
+    expect(await issue('credential.issue', { org, member, requestDigest: newAccountAnchorSalt() }, ctx))
+      .toMatchObject({ code: 'account_approval_refused' });
+    expect(w.state.signatures).toBe(0);
+    expect(w.vault.size).toBe(0);
+  });
+  it('withholds the private request when standing or the consent binding fails', async () => {
+    const w = await world();
+    const r = memberRequests(w.proof);
+    r.deps.memberRoleAt.mockResolvedValueOnce({ membership: { admittedAt: '2026-10-16' }, ended: true });
+    expect(await r.ask()).toMatchObject({ code: 'not_a_member' });
+    expect(r.deps.organizationMemberRequester.prepareOrResume).not.toHaveBeenCalled();
+    r.deps.organizationMemberRequester.prepareOrResume.mockResolvedValueOnce({ scopeDigest: newAccountAnchorSalt(), requestDigest: r.requestDigest });
+    expect(await r.ask()).toMatchObject({ code: 'account_request_refused' });
+    r.deps.organizationMemberRequester.prepareOrResume.mockRejectedValueOnce(new Error('private control details'));
+    expect(JSON.stringify(await r.ask())).not.toContain('private control details');
+    expect(r.writes.size).toBe(0);
+    expect(r.deps.survey).not.toHaveBeenCalled();
+  });
+  it('does not use OpenAC when account providers are missing', async () => {
+    const survey = vi.fn(), readSubjectRecord = vi.fn(), writeSubjectRecord = vi.fn();
+    const deps = { credentialIssuer: {}, memberRoleAt: vi.fn(), survey, readSubjectRecord, writeSubjectRecord } as unknown as HarnessDeps;
+    const args = { org, credentialType: 'OrganizationMember' };
+    const ask = harnessInvoker(deps, env, null, vi.fn(), member);
+    const issue = harnessInvoker(deps, env, { wire, ref }, vi.fn(), steward);
+    expect(await ask('credential.request', args, ctx)).toMatchObject({ code: 'account_request_unconfigured' });
+    expect(await issue('credential.issue', { org, member, requestDigest: newAccountAnchorSalt() }, ctx)).toMatchObject({ code: 'account_issue_unconfigured' });
+    expect(await credentialRequestInvoker({ survey } as never, member)('credential.request', args, ctx)).toHaveProperty('refused');
+    for (const port of [survey, readSubjectRecord, writeSubjectRecord]) expect(port).not.toHaveBeenCalled();
+  });
+  it('rejects invalid explicit profiles and mixed arguments before any request', async () => {
+    const w = await world();
+    const r = memberRequests(w.proof);
+    for (const args of [{ accountProfile: undefined }, { accountProfile: null }, { accountProfile: 'did:web' },
+      { accountProfile: '' }, { credentialType: 'membership', accountProfile: 'ap-sa-v1' },
+      { org: member }, { deviceKey: {} }, { requestDigest: newAccountAnchorSalt() }]) {
+      expect(await r.ask(args)).toMatchObject({ code: 'account_request_invalid' });
+    }
+    expect(r.deps.memberRoleAt).not.toHaveBeenCalled();
+    expect(r.deps.survey).not.toHaveBeenCalled();
+    expect(r.writes.size).toBe(0);
+  });
+});
+
 describe('organization agent issues a direct account membership', () => {
   if (core) it('uses the built Smart Agent suite to issue and independently verify an SA credential', async () => {
     const path = pathToFileURL(resolve(core, 'packages/verifiable-credentials/dist/account.js'));
@@ -139,6 +247,15 @@ describe('organization agent issues a direct account membership', () => {
     const sa = selectAccountExchange('sa');
     expect(sa.profile).toBe('ap-sa-v1');
     const w = await world(sa, sa.profile);
+    const r = memberRequests(w.proof);
+    expect(await r.ask({ accountProfile: sa.profile })).toMatchObject({ requested: true, accountProfile: sa.profile });
+    expect(r.deps.organizationMemberRequester.prepareOrResume.mock.calls[0]![0]).toMatchObject({
+      issuer: 'did:sa:' + organization, subject: `did:sa:eip155:${chainId}:${member}`,
+    });
+    const issue = harnessInvoker(w.deps as unknown as HarnessDeps, env, { wire, ref }, vi.fn(), steward);
+    expect(await issue('credential.issue', { org, member, requestDigest: r.requestDigest }, ctx))
+      .toMatchObject({ code: 'account_approval_refused' });
+    expect(w.state.signatures).toBe(0);
     expect(await w.run()).toMatchObject({ delivered: true });
     const [key, data] = [...w.vault.entries()][0]!;
     expect(key).toContain(':ap-sa-v1:');

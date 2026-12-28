@@ -1,4 +1,4 @@
-// Spec 470. A private, explicit account variant of the organization's credential.issue act.
+// Spec 470. The private account variant of the organization's credential.issue act.
 // A message selects a request. The signed mandate, private approval service and roster establish authority and facts.
 import { subjectOfRead } from '@agenticprimitives/context';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
@@ -7,14 +7,15 @@ import { z } from 'zod';
 import { ISSUED_PREFIX, CREDENTIAL_ISSUE_CAPABILITY } from './credential-issue.js';
 import { membershipRecordKey } from './org-membership-record.js';
 import type { HarnessDeps, HarnessEnv } from './harness-run.js';
+import {
+  membershipAddress as address, membershipDigest as digest, membershipProfile, membershipScope, withMembershipProfile,
+} from './organization-member-profile.js';
 
-const digest = z.string().regex(/^0x(?!0{64}$)[0-9a-f]{64}$/);
-const address = z.string().toLowerCase().regex(/^0x(?!0{40}$)[0-9a-f]{40}$/);
 const seconds = z.int().nonnegative();
 const credentialTime = seconds.max(253402300799); // Last UTC second with a four-digit year.
 const utc = (at: number) => new Date(at * 1000).toISOString().replace('.000Z', 'Z');
 const input = z.strictObject({
-  org: address, member: address, accountProfile: z.enum(['ap-account-v1', 'ap-sa-v1']), requestDigest: digest,
+  org: address, member: address, accountProfile: membershipProfile, requestDigest: digest,
 });
 const roster = z.object({
   type: z.literal('ap.org.membership.v1'), memberAgent: address, organizationAgent: address,
@@ -26,12 +27,7 @@ const authorization = z.strictObject({
   observedAt: seconds, freshUntil: seconds, membershipUntil: seconds,
   credentialValidFrom: credentialTime, credentialValidUntil: credentialTime,
 });
-interface Scope {
-  profile: 'ap-account-v1' | 'ap-sa-v1';
-  credentialType: 'OrganizationMember';
-  organization: string;
-  issuer: string;
-  subject: string;
+interface Scope extends ReturnType<typeof membershipScope> {
   steward: string;
   mandateDigest: string;
   requestDigest: string;
@@ -76,7 +72,7 @@ export async function issueOrganizationMember(
 ) {
   const p = deps.organizationMemberIssuer;
   if (!p || !deps.readSubjectRecord || !deps.writeSubjectRecord) return refused('account_issue_unconfigured');
-  const parsed = input.safeParse(args);
+  const parsed = input.safeParse(withMembershipProfile(args));
   const steward = address.safeParse(person);
   const chainId = Number(env.CHAIN_ID);
   if (!parsed.success || !steward.success || !Number.isSafeInteger(chainId) || chainId <= 0 ||
@@ -90,11 +86,10 @@ export async function issueOrganizationMember(
   try {
     const r = roster.safeParse(await deps.readSubjectRecord(org, membershipRecordKey(member)));
     if (!r.success || r.data.organizationAgent !== org || r.data.memberAgent !== member) return refused('membership_unconfirmed');
-    const organization = `eip155:${chainId}:${org}`;
-    const method = profile === 'ap-account-v1' ? 'did:pkh:' : 'did:sa:';
+    const identity = membershipScope(chainId, org, member, profile);
+    const { organization } = identity;
     const scope: Readonly<Scope> = Object.freeze({
-      profile, credentialType: 'OrganizationMember', organization, issuer: method + organization,
-      subject: method + `eip155:${chainId}:${member}`, steward: steward.data,
+      ...identity, steward: steward.data,
       mandateDigest: hashDelegation(wire, chainId, env.DELEGATION_MANAGER as `0x${string}`),
       requestDigest, admittedAt: r.data.admittedAt,
     });

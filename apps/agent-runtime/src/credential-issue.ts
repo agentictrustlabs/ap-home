@@ -17,6 +17,7 @@ import { InputRequired, type ToolSpec, type ToolInvoker } from '@agenticprimitiv
 import type { OpenAcOrder, PrepareIssuance } from './evidence/client.js';
 import { OpenAcIssueRefusal } from '@agenticprimitives/privacy-credentials-openac/issuer';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
+import { membershipAccountProfiles } from './organization-member-profile.js';
 import { REQUEST_PREFIX, type CredentialRequestV1 } from './credential-request.js';
 import { subjectOfRead } from '@agenticprimitives/context';
 
@@ -50,7 +51,7 @@ export const CREDENTIAL_ISSUE_TOOL: ToolSpec = {
   verbs: ['issue', 'vouch', 'certify'],
   establishes: 'authoritative',
   description:
-    'For a private account membership request use accountProfile with requestDigest and omit deviceKey and claims. '
+    'For OrganizationMember use the approved requestDigest alone with org and member. The account profile defaults to ap-account-v1. Specify ap-sa-v1 only for an approved Smart Agent request. Omit deviceKey and claims. '
     + 'For the ordinary device-bound request this action issues a MEMBER of the organization an anonymous credential the organization vouches for (membership; over-18 when '
     + 'the steward vouches for it), bound to the member\'s device key, so the member can later prove it at a door without '
     + 'saying who she is. Requires a mandate from the organization. Only to a member the organization\'s own records name — '
@@ -63,8 +64,8 @@ export const CREDENTIAL_ISSUE_TOOL: ToolSpec = {
     properties: {
       org: { type: 'string', description: 'The issuing organization (a name or an address)' },
       member: { type: 'string', description: 'The member it is issued to (a name or an address)' },
-      accountProfile: { type: 'string', enum: ['ap-account-v1', 'ap-sa-v1'], description: 'Only for a direct OrganizationMember account request. Requires requestDigest.' },
-      requestDigest: { type: 'string', description: 'Private reference from that exact approved account request. Requires accountProfile.' },
+      accountProfile: { type: 'string', enum: [...membershipAccountProfiles], description: 'For OrganizationMember with requestDigest. Defaults to ap-account-v1.' },
+      requestDigest: { type: 'string', description: 'Private reference for the approved OrganizationMember account request.' },
       deviceKey: { type: 'object', description: 'The member\'s device key, a P-256 JWK { kty, crv, x, y }' },
       claims: { type: 'object', description: 'Claim name → 7-digit value the steward vouches for (besides membership)' },
     },

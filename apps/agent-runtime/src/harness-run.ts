@@ -53,6 +53,7 @@ import { WAITING_LIST_TOOL } from './waiting-on-me.js';
 import { INVITATIONS_RECEIVED_TOOL, MEMBERSHIP_ACCEPT_TOOL, MEMBERSHIP_ACCEPT_CAPABILITY, membershipAcceptInvoker } from './invitations-received.js';
 import { PERSON_ROLES_TOOL, type OrgMembershipAnswer } from './member-roles.js';
 import { MEMBER_ROLE_SET_TOOL, MEMBER_ROLE_SET_CAPABILITY, memberRoleSetInvoker } from './member-role-set.js';
+import { requestOrganizationMember, type OrganizationMemberRequester } from './organization-member-request.js';
 import { issueOrganizationMember, type OrganizationMemberIssuer } from './organization-member-issue.js';
 import { CREDENTIAL_ISSUE_TOOL, CREDENTIAL_ISSUE_CAPABILITY, credentialIssueInvoker, type CredentialIssueDeps } from './credential-issue.js';
 import { CREDENTIAL_REQUEST_TOOL, CREDENTIAL_REQUEST_CAPABILITY, credentialRequestInvoker } from './credential-request.js';
@@ -1236,6 +1237,7 @@ export interface HarnessDeps {
   setMemberRoleAt?: (org: string, input: { member: string; orgRole: RoleOfferV1 | null; by: string }) => Promise<{ status: number; body: Record<string, unknown> }>;
   /** Spec 470. Optional account issuer for organization memberships. Independent of the device-bound OpenAC signer. */
   organizationMemberIssuer?: OrganizationMemberIssuer;
+  organizationMemberRequester?: OrganizationMemberRequester;
   /** Spec 444 W3 — the organization issues a member's credential: the key service's issuing key, the runtime's issuance
    *  evidence and the digests. Absent on an estate whose key service holds no issuing key ⇒ the act is not configured. */
   credentialIssuer?: Pick<CredentialIssueDeps, 'issuingSign' | 'issuerPublicJwk' | 'prepareIssuance' | 'credentialDigestOf' | 'thumbprintOf'>;
@@ -3279,6 +3281,10 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     }
     // Spec 444 W4 — the member asks her organization for a credential (her own act; the steward issues).
     if (toolId === CREDENTIAL_REQUEST_CAPABILITY) {
+      if (args.credentialType === 'OrganizationMember' || Object.hasOwn(args, 'accountProfile')) {
+        if (unattended) throw new NotPerformed('requesting an account credential requires the member on this turn');
+        return requestOrganizationMember(deps, Number(env.CHAIN_ID), person, args);
+      }
       if (!deps.memberRoleAt || !deps.survey || !deps.readSubjectRecord || !deps.writeSubjectRecord) throw new NotPerformed('asking for a credential is not configured on this estate');
       return credentialRequestInvoker({ memberRoleAt: deps.memberRoleAt, survey: deps.survey, readRecord: deps.readSubjectRecord, writeRecord: deps.writeSubjectRecord, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, person)(toolId, args, ctx);
     }

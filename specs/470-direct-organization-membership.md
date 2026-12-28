@@ -6,7 +6,17 @@ Maya asks Grace Church for proof of her membership. A steward approves issuing i
 
 ## Agreement and authority
 
-Use the existing tool's explicit `accountProfile` and `requestDigest` together, with the resolved organization and member addresses. Only `ap-account-v1` (PKH) and `ap-sa-v1` (SA) may be configured. The digest refers to a privately stored, authenticated member request. No credential, challenge, opening or key belongs in the prompt. Absence of both fields preserves the OpenAC action. Supplying either selects the account route exclusively. Leave Home's Estate Member credential unchanged.
+### One membership credential by default
+
+For a new membership use `credential.request` with `org` and `credentialType: "OrganizationMember"`. With no `accountProfile` this selects exactly one `ap-account-v1` credential. Derive both DIDs using `did:pkh` before asking for holder consent. Keep the organization, member, profile and chain fixed across approval, signing, retry and delivery. An A2A service or web identity has no effect on the choice.
+
+The member’s agent checks standing, obtains a private holder-authorized request reference through `organizationMemberRequester` and deposits only the scoped request in the organization’s vault under `credential.request:organization:<profile>:<member>`. The configured provider must authenticate the issuer, obtain approval for the exact agreement, bind the holder control proof and store it privately. Reuse an existing pending request on retries. Keep the reference and control proof out of tool replies. Requesting membership evidence grants no authority to issue it.
+
+A steward invokes `credential.issue` with the resolved organization and member addresses and the authenticated `requestDigest` from that request. An omitted profile and explicit `ap-account-v1` resolve identically before the mandate and reservation checks. An explicitly approved `ap-sa-v1` request requires that profile at both steps. A mismatch or absent provider stops the operation. Neither the request nor the delivery may create a parallel credential.
+
+The pre-existing device-bound OpenAC contract uses a bare `org` or the legacy membership type for requests and no account fields for issuance. Account selectors cannot enter it. Separately approved mixed web credentials continue to use Federation. Keep Estate Member, Email Verified and Name Registered unchanged.
+
+### Issue under steward authority
 
 1. Require a signed-in steward, the harness's verified organization mandate, a matching organization and a separate person. Bind the selected wire hash, steward and request into authorization. Reject unattended calls. The ordinary high-risk approvals still apply.
 2. Read the organization's own `org.membership:member:<address>` record through its grant. The record alone lacks the epoch, two decisions and current standing. Require the independent approval service to authenticate the current situation, admission and acceptance, the organization's issuing authority and current holder proof of control for this exact request. It must consume the 60-second challenge atomically with the reservation or reconcile the existing reservation. A request grants no signing authority. An expired or suspended membership cannot issue.
@@ -21,7 +31,7 @@ The observation window from `observedAt` through the instant before `freshUntil`
 
 ## Configuration and tests
 
-The runtime accepts an optional `HarnessDeps.organizationMemberIssuer`. Production workers leave it absent. Provision protected approval, idempotent signing and private standing, independent holder verification and holder grant storage before wiring it. A provider must reject any method whose proof or status reader it lacks. Home's package pins support PKH. SA, undeployed-holder verification and private batch readers require the corresponding approved provider. No HTTP route, new credential grant, registry announcement or estate endorsement is implied by the adapter.
+Home injects `HarnessDeps.organizationMemberRequester` for private requests and `HarnessDeps.organizationMemberIssuer` for issuance. Production workers leave both absent. Provision protected approval, idempotent signing and private standing, independent holder verification and holder grant storage before wiring it. A provider must reject any method whose proof or status reader it lacks. Home's package pins support PKH. SA, undeployed-holder verification and private batch readers require the corresponding approved provider. No HTTP route, new credential grant, registry announcement or estate endorsement is implied by the adapter.
 
 The runtime suite exercises the harness using synthetic accounts. Check repeated delivery, pending publication, source changes, expired approval, issuer substitution, revoked or unread evidence, a grant refusal and both profile selections. Test OpenAC separately with its existing request and issuance suites.
 
