@@ -177,6 +177,18 @@ it.runIf(core)('checks a real disposable key, passkey, revocation and transition
       signature: await passkey.signDigest(digest) });
     expect(await reader.verify({ ...q, plan: enrolled!, wrapper: assertion })).toBe(true);
     expect((await client.getBlock({ blockTag: 'latest' })).hash).toBe(start.hash);
+    // A valid head one block behind can race the node. Re-read from
+    // scratch exactly once and require a new verified checkpoint.
+    const prev = await client.getBlock({ blockNumber: start.number - 1n });
+    const stale = { height: Number(prev.number), epoch: ap1.epoch, hash: prev.hash,
+      stateRoot: prev.stateRoot, timestamp: Number(prev.timestamp) };
+    const verifiedHead = vi.fn(finality.verifiedHead).mockResolvedValueOnce(stale);
+    const advancing = create({ ...env, TOWN_FINALITY: { verifiedHead } }, config);
+    expect(await advancing.verify(q)).toBe(true);
+    expect(verifiedHead).toHaveBeenCalledTimes(3);
+    verifiedHead.mockClear().mockResolvedValue(stale);
+    expect(await advancing.verify(q)).toBe(false);
+    expect(verifiedHead).toHaveBeenCalledTimes(2);
     expect(reads).toBeGreaterThan(0);
     expect(forbidden).toBe(0);
 

@@ -123,9 +123,7 @@ function codeHash(value: unknown) {
   requireValid(typeof value === 'string' && /^0x(?:[a-f0-9]{2})+$/.test(value) && !value.startsWith('0xef0100'));
   return keccak256(value as Hex);
 }
-async function checkPins(batch: Batch, at: At, roots: CodePin[]) {
-  const all: CodePin[] = roots.flatMap(pin => pin.implementation ? [pin, pin.implementation] : [pin]);
-  const answers = await batch(all.flatMap(pin => [code(at, pin.address), implementation(at, pin.address)]));
+function checkPins(all: CodePin[], answers: unknown[]) {
   for (const [i, pin] of all.entries()) {
     requireValid(codeHash(answers[2 * i]) === pin.codeHash &&
       answers[2 * i + 1] === (pin.implementation ? expected(pin.implementation.address) : zeroHash));
@@ -157,46 +155,68 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
   async function observe(agent: Hex, init?: ReturnType<typeof initialization>, grant?: Hex, simulation?: Hex) {
     const point = await finality.verifiedHead();
     fresh(point);
-    const at = { blockHash: point.hash, requireCanonical: true } as const;
-    const block = (tag: string): Question => ({ method: 'eth_getBlockByNumber', params: [tag, false] });
-    const [network, genesis, numbered, latest, runtime, word] = await batch([
-      { method: 'eth_chainId', params: [] }, block('0x0'), block(toHex(point.height)), block('latest'),
-      code(at, agent), implementation(at, agent),
-    ]);
-    requireValid(network === toHex(ap1.chainId) && (genesis as { number: string }).number === '0x0' &&
-      (genesis as { hash: string }).hash === ap1.genesisHash);
-    atHead(numbered, point);
-    atHead(latest, point);
-    const deployed = runtime !== '0x';
-    if (deployed) requireValid(!init && codeHash(runtime) === ap1.proxyCodeHash && word === expected(target.address));
-    else requireValid(word === zeroHash);
-    const roots = rootsAt === point.hash ? [] : [factory, bootstrap, custody, target];
-    if (grant && grantsAt !== point.hash) roots.push(manager, ap1.timestamp, ap1.allowedTargets, ap1.allowedMethods);
-    if (roots.length) await checkPins(batch, at, roots);
-    rootsAt = point.hash;
-    if (grant) grantsAt = point.hash;
-    const dependencies = ['accountBootstrap', 'custodyPolicy', 'accountImplementation'] as const;
-    const reads = dependencies.map(functionName => read(at, factory.address, encodeFunctionData({ abi, functionName })));
-    if (deployed) reads.push(read(at, agent, encodeFunctionData({ abi, functionName: 'custodyEpoch' })));
-    if (init) reads.push(read(at, factory.address, encodeFunctionData({ abi, functionName: 'getAddressForAgentAccount', args: init })));
-    if (grant) reads.push(read(at, manager.address, encodeFunctionData({ abi, functionName: 'isRevoked', args: [grant] })));
-    const [boot, policy, account, binding, revoked] = await batch(reads);
-    requireValid(boot === expected(bootstrap.address) && policy === expected(custody.address) && account === expected(target.address));
-    if (deployed) requireValid(typeof binding === 'string' && /^0x0{48}[0-9a-f]{16}$/.test(binding));
-    if (init) requireValid(binding === expected(agent));
-    if (grant) requireValid(revoked === zeroHash);
-    if (simulation) {
-      fresh(point);
-      const [result] = await batch([{ method: 'eth_call', params: [{ ...controls, data: simulation }, at] }]);
-      requireValid(result === encodeAbiParameters(observation, [agent, ap1.proxyCodeHash, target.address,
-        target.codeHash, 0n, '0x1626ba7e']));
+    return inspect(point, true);
+
+    // A block can advance between the first and last read. Repeat only
+    // on a genuinely newer verified head, with all dependencies pinned
+    // again. Never retry a failed signature or a same-height mismatch.
+    async function inspect(point: Checkpoint, retry: boolean): Promise<'deployed' | 'undeployed'> {
+      const advance = async (next: Checkpoint | null) => {
+        fresh(next);
+        requireValid(retry && next.height > point.height && next.timestamp >= point.timestamp && next.hash !== point.hash);
+        return inspect(next, false);
+      };
+      const ahead = (v: unknown) => {
+        const n = (v as { number?: string })?.number;
+        return typeof n === 'string' && /^0x[1-9a-f][0-9a-f]{0,15}$/.test(n) && BigInt(n) > BigInt(point.height);
+      };
+    fresh(point);
+      const at = { blockHash: point.hash, requireCanonical: true } as const;
+      const block = (tag: string): Question => ({ method: 'eth_getBlockByNumber', params: [tag, false] });
+      const roots = rootsAt === point.hash ? [] : [factory, bootstrap, custody, target];
+      if (grant && grantsAt !== point.hash) roots.push(manager, ap1.timestamp, ap1.allowedTargets, ap1.allowedMethods);
+      const pins: CodePin[] = roots.flatMap(pin => pin.implementation ? [pin, pin.implementation] : [pin]);
+      const [network, genesis, numbered, latest, runtime, word, ...answers] = await batch([
+        { method: 'eth_chainId', params: [] }, block('0x0'), block(toHex(point.height)), block('latest'),
+        code(at, agent), implementation(at, agent),
+        ...pins.flatMap(pin => [code(at, pin.address), implementation(at, pin.address)]),
+      ]);
+      requireValid(network === toHex(ap1.chainId) && (genesis as { number: string }).number === '0x0' &&
+        (genesis as { hash: string }).hash === ap1.genesisHash);
+      atHead(numbered, point);
+      if (retry && ahead(latest)) return advance(await finality.verifiedHead());
+      atHead(latest, point);
+      const deployed = runtime !== '0x';
+      if (deployed) requireValid(!init && codeHash(runtime) === ap1.proxyCodeHash && word === expected(target.address));
+      else requireValid(word === zeroHash);
+      checkPins(pins, answers);
+      rootsAt = point.hash;
+      if (grant) grantsAt = point.hash;
+      const dependencies = ['accountBootstrap', 'custodyPolicy', 'accountImplementation'] as const;
+      const reads = dependencies.map(functionName => read(at, factory.address, encodeFunctionData({ abi, functionName })));
+      if (deployed) reads.push(read(at, agent, encodeFunctionData({ abi, functionName: 'custodyEpoch' })));
+      if (init) reads.push(read(at, factory.address, encodeFunctionData({ abi, functionName: 'getAddressForAgentAccount', args: init })));
+      if (grant) reads.push(read(at, manager.address, encodeFunctionData({ abi, functionName: 'isRevoked', args: [grant] })));
+      const [boot, policy, account, binding, revoked] = await batch(reads);
+      requireValid(boot === expected(bootstrap.address) && policy === expected(custody.address) && account === expected(target.address));
+      if (deployed) requireValid(typeof binding === 'string' && /^0x0{48}[0-9a-f]{16}$/.test(binding));
+      if (init) requireValid(binding === expected(agent));
+      if (grant) requireValid(revoked === zeroHash);
+      if (simulation) {
+        fresh(point);
+        const [result] = await batch([{ method: 'eth_call', params: [{ ...controls, data: simulation }, at] }]);
+        requireValid(result === encodeAbiParameters(observation, [agent, ap1.proxyCodeHash, target.address,
+          target.codeHash, 0n, '0x1626ba7e']));
+      }
+      const [exit, [current]] = await Promise.all([finality.verifiedHead(), batch([block('latest')])]);
+      fresh(exit);
+      if (retry && exit.height > point.height) return advance(exit);
+      requireValid(exit.hash === point.hash && exit.height === point.height && exit.timestamp === point.timestamp &&
+        exit.stateRoot === point.stateRoot);
+      if (retry && ahead(current)) return advance(await finality.verifiedHead());
+      atHead(current, point);
+      return deployed ? 'deployed' as const : 'undeployed' as const;
     }
-    const [exit, [current]] = await Promise.all([finality.verifiedHead(), batch([block('latest')])]);
-    fresh(exit);
-    requireValid(exit.hash === point.hash && exit.height === point.height && exit.timestamp === point.timestamp &&
-      exit.stateRoot === point.stateRoot);
-    atHead(current, point);
-    return deployed ? 'deployed' as const : 'undeployed' as const;
   }
   async function bounded<T>(work: () => Promise<T>, denied: T): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
