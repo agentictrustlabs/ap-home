@@ -25,6 +25,7 @@ const deliverySchema = z.strictObject({
   credential: z.string().min(1).max(131072), opening: z.string().min(1).max(131072),
 });
 const consentSchema = z.strictObject({
+  delivery: z.literal('after-publication').optional(),
   ...pins, org: membershipAddress, member: membershipAddress, chainId: z.int().positive(),
   termsContext: z.string().min(1), maxHeadAgeSeconds: seconds, maxAnchorDelaySeconds: seconds,
   validFrom: seconds, validUntil: seconds, revision: seconds, status: z.literal('active'),

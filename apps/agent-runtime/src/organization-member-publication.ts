@@ -2,6 +2,7 @@
 // SQLite holds an operational index only. Signed batches, pages and witnesses stay in the issuer vault.
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { z } from 'zod';
+import { membershipDeliveryOutbox } from './organization-member-outbox.js';
 import { membershipDigest } from './organization-member-profile.js';
 import type { MembershipSql } from './organization-member-sql.js';
 
@@ -25,6 +26,8 @@ export type MembershipDraft = Slot & { jobs: Batch; operation: string };
 export interface MembershipPublisherPorts {
   sql: MembershipSql;
   schedule: Schedule;
+  /** Only orders explicitly selected at intake and confirmed while enabled can be handed off. */
+  automaticDelivery?: boolean;
   now(): number;
   setAlarm(atMilliseconds: number): Promise<void>;
   /** Make-or-read the exact private draft under operation. Check live release and current status pages,
@@ -66,6 +69,11 @@ export function createMembershipPublisher(ports: MembershipPublisherPorts) {
     sql.exec('CREATE INDEX IF NOT EXISTS membership_by_slot ON membership_queue(slot)');
   });
 
+  const outbox = membershipDeliveryOutbox({
+    sql, agreementDigest, now: clock, enabled: () => ports.automaticDelivery === true,
+    published: ref => receipt(ref)?.state === 'published',
+  });
+
   // Provision once before enrollment. Opening an existing object never reinitializes a lost clock.
   async function arm() {
     const next = tx(() => {
@@ -94,11 +102,12 @@ export function createMembershipPublisher(ports: MembershipPublisherPorts) {
       const count = sql.exec('SELECT COUNT(*) AS n FROM membership_queue WHERE slot=?', slot)[0]?.n;
       if (typeof count !== 'number' || count >= 2 ** p.treeDepth) return false;
       sql.exec('INSERT INTO membership_queue(reservation,binding,commitment,job,slot) VALUES (?,?,?,?,?)', j.reservation, j.bindingDigest, j.commitment, id, slot);
+      outbox.select(j.reservation, j.bindingDigest, j.credentialValidUntil);
       return true;
     });
   }
 
-  /** Private status for the authority. No witness becomes eligible until the whole batch is confirmed. */
+  /** Private status for the issuer. No witness becomes eligible until the whole batch is confirmed. */
   function receipt(input: Pick<MembershipJob, 'reservation' | 'bindingDigest'>) {
     const current = head().slot;
     const [row] = sql.exec(`SELECT q.binding,q.commitment,q.slot,q.withheld,s.operation,s.anchor,s.included FROM membership_queue q
@@ -170,6 +179,7 @@ export function createMembershipPublisher(ports: MembershipPublisherPorts) {
       const rows = sql.exec('UPDATE membership_slots SET included=? WHERE slot=? AND anchor=? AND included IS NULL RETURNING slot',
         includedAt, slot, anchor.anchorDigest);
       if (rows.length !== 1) throw Error('Missing membership anchor');
+      outbox.confirm(slot);
       sql.exec('UPDATE membership_clock SET slot=?,previous=? WHERE id=1', slot + intervalSeconds, anchor.anchorDigest);
       return head().slot;
     });
@@ -181,5 +191,5 @@ export function createMembershipPublisher(ports: MembershipPublisherPorts) {
     await ports.setAlarm((t > slot + intervalSeconds + maxAnchorDelaySeconds ? t + intervalSeconds : t + 1) * 1000);
     await ports.setAlarm((await tick()) * 1000);
   }
-  return { arm, enqueue, receipt, alarm: () => active ??= run().finally(() => { active = undefined; }) };
+  return { arm, enqueue, receipt, drain: outbox.drain, alarm: () => active ??= run().finally(() => { active = undefined; }) };
 }

@@ -9,14 +9,22 @@ import { organizationMemberStore } from '../src/organization-member-store.js';
 import { sqliteVault } from './support/sqlite-vault.js';
 
 const owner = '0x' + 'ab'.repeat(20), organization = 'eip155:31337:' + owner;
-const issuer = 'did:pkh:' + organization, subject = 'did:pkh:eip155:31337:0x' + 'cd'.repeat(20);
+const member = '0x' + 'cd'.repeat(20), issuer = 'did:pkh:' + organization, subject = 'did:pkh:eip155:31337:' + member;
 const firstSlot = 1_800_000_000, intervalSeconds = 30, zero = '0x' + '0'.repeat(64);
 
 async function fixture() {
   const { vault, sqlite } = sqliteVault();
   onTestFinished(() => sqlite.close());
   const agreementDigest = digest(), definitionDigest = digest(), policyDigest = digest();
-  const ref = { reservation: digest(), bindingDigest: digest() }, slots = { revocation: 4, suspension: 13 };
+  const scope = { issuer, organization, subject, profile: 'ap-account-v1' as const, credentialType: 'OrganizationMember' as const,
+    steward: '0x' + 'ee'.repeat(20), requestDigest: digest(), mandateDigest: digest(),
+    admittedAt: new Date((firstSlot - 200) * 1000).toISOString() };
+  const evidence = { definitionDigest, policyDigest, agreementDigest, scopeDigest: accountDigest(scope),
+    approvalDigest: digest(), consentDigest: digest(), admissionDigest: digest(), acceptanceDigest: digest(), controlDigest: digest(),
+    membershipEpoch: 1, membershipUntil: firstSlot + 1000, credentialValidFrom: firstSlot - 10, credentialValidUntil: firstSlot + 900 };
+  const reservation = accountDigest({ organization, member, membershipEpoch: 1, profile: scope.profile, type: scope.credentialType });
+  const ref = { reservation, bindingDigest: accountDigest({ reservation, evidence }) }, slots = { revocation: 4, suspension: 13 };
+  const order = { ...ref, ...scope, ...evidence, observedAt: firstSlot - 15, freshUntil: firstSlot + 45 };
   const released = vi.fn(async () => true), confirmed = vi.fn(async () => true);
   const build = vi.fn<MembershipStationPorts['build']>(async ({ slot, previous, commitments }) => {
     const previousDigest = previous ? accountDigest(previous.signed) : zero;
@@ -42,7 +50,7 @@ async function fixture() {
   for (const entry of body.credentialStatus) entry.handle = handles[entry.statusPurpose];
   const signed = await secureAccountBody('ApCredentialV1', body, agreementDigest,
     { did: issuer, custodyEpoch: 1, signTypedData: async () => `0x${'ab'.repeat(65)}` });
-  const pack = (value: object) => ({ ...ref, credential: encodeAccountObject(value),
+  const pack = (value: object) => ({ ...ref, order, credential: encodeAccountObject(value),
     commitment: accountAnchorCommitment({ issuer, agreementDigest, salt, securedDigest: accountDigest(value) }) });
   const item = pack(signed);
   function draft(slot = firstSlot, previousDigest = zero) {
@@ -63,7 +71,8 @@ it('refuses a different issuer, claim, policy, status handle, commitment or rese
   const { station, pack, signed, item, released } = await fixture();
   const claims = signed.credentialSubject;
   for (const change of [{ issuer: subject }, { definitionDigest: digest() }, { agreementDigest: digest() },
-    { policyDigest: digest() }, { credentialSubject: { ...claims, id: issuer } }, { credentialSubject: { ...claims, role: 'leader' } },
+    { policyDigest: digest() }, { validUntil: new Date((firstSlot + 899) * 1000).toISOString().replace('.000Z', 'Z') },
+    { credentialSubject: { ...claims, id: subject.replace('cd', 'ab') } }, { credentialSubject: { ...claims, id: issuer } }, { credentialSubject: { ...claims, role: 'leader' } },
     { credentialStatus: signed.credentialStatus.map(e => ({ ...e, handle: digest() })) }])
     expect(await station.save(pack({ ...signed, ...change }))).toBe(false);
   for (const change of [{ reservation: digest() }, { bindingDigest: digest() }, { commitment: digest() }])
@@ -116,7 +125,7 @@ it('opens the encrypted original only for its bound, finalized receipt after res
   const receipt = await seal(), station = organizationMemberStation(ports);
   const rows = sqlite.prepare('SELECT * FROM vault_objects').all();
   expect(rows).toHaveLength(3);
-  for (const secret of [salt, item.credential, item.commitment]) expect(JSON.stringify(rows)).not.toContain(secret);
+  for (const secret of [salt, item.credential, item.commitment, item.order.requestDigest, item.order.mandateDigest, subject]) expect(JSON.stringify(rows)).not.toContain(secret);
   const opened = await station.open(ref, receipt);
   expect(opened?.credential).toBe(item.credential);
   expect(decodeAccountObject(opened!.opening)).toEqual({ salt, slots, witness: { leaf: item.commitment } });
@@ -128,4 +137,35 @@ it('opens the encrypted original only for its bound, finalized receipt after res
     confirmed.mockResolvedValue(result);
     expect(await station.open(ref, receipt)).toBeNull();
   }
+});
+
+it('returns only the original private order and preserves the first observation on concurrent retries', async () => {
+  const { station, ports, item, ref, pack, signed, released } = await fixture();
+  const { order } = item;
+  const job = { ...ref, agreementDigest: order.agreementDigest };
+  expect(await station.deliveryOrder(job)).toBeNull();
+  const retry = { ...item, order: { ...order, observedAt: firstSlot, freshUntil: firstSlot + 60 } };
+  expect(await station.save(item)).toBe(true);
+  expect(released).toHaveBeenCalledWith({ ...ref, credential: item.credential, commitment: item.commitment });
+  const reopened = organizationMemberStation(ports);
+  expect(await Promise.all([station.save(item), reopened.save(retry)])).toEqual([true, true]);
+  expect(await reopened.deliveryOrder(job)).toEqual(order);
+  expect(await ports.store.read('signed:' + ref.reservation)).toEqual(item);
+  for (const change of [{ reservation: digest() }, { bindingDigest: digest() }, { agreementDigest: digest() }, { extra: true }])
+    expect(await station.deliveryOrder({ ...job, ...change })).toBeNull();
+  for (const change of [{ mandate: 'raw' }, { approvalDigest: digest() }, { observedAt: firstSlot + 46 }])
+    expect(await station.save({ ...item, order: { ...order, ...change } })).toBe(false);
+  const changed = pack({ ...signed, proof: { ...signed.proof, proofValue: '0x' + 'cd'.repeat(65) } });
+  expect(await station.save(changed)).toBe(false);
+  expect(await station.deliveryOrder(job)).toEqual(order);
+});
+
+it('keeps an older signed record available manually without adding an order for unattended delivery', async () => {
+  const { station, ports, item, ref, seal } = await fixture();
+  const { order, ...prior } = item;
+  await ports.store.create('signed:' + ref.reservation, prior);
+  const receipt = await seal();
+  expect(await station.deliveryOrder({ ...ref, agreementDigest: order.agreementDigest })).toBeNull();
+  expect(await station.open(ref, receipt)).toMatchObject({ credential: item.credential });
+  expect(await ports.store.read('signed:' + ref.reservation)).toEqual(prior);
 });

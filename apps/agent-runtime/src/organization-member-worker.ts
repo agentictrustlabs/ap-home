@@ -1,6 +1,8 @@
-// Spec 470. Dedicated private Worker module. No public handler. Only the three Home entrypoints below
+// Spec 470. Dedicated private Worker module. No public handler. Only the named Home entrypoints below
 // are runtime bindings. The operator binds maintenance separately. No browser or caller chooses a DO.
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { createMembershipDeliveryQueue, type MembershipDeliveryJob, type MembershipDeliveryResult } from './organization-member-outbox.js';
+import type { MembershipDeliverySource } from './organization-member-delivery.js';
 import { membershipSql } from './organization-member-sql.js';
 import { agreement, pilot, type MemberHolder, type OrganizationMemberAuthority as Authority } from './organization-member-providers.js';
 import { createOrganizationMemberAuthority, type MembershipOrder, type OrganizationMemberAuthorityPorts } from './organization-member-authority.js';
@@ -13,6 +15,9 @@ type Ref = Pick<MembershipOrder, 'reservation' | 'bindingDigest'>;
 interface Env {
   ORGANIZATION_MEMBER_PILOT: string;
   ORGANIZATION_MEMBER_SCHEDULE: string;
+  ORGANIZATION_MEMBER_AUTO_DELIVERY?: string;
+  DELIVERIES?: DurableObjectNamespace<MembershipDeliveryDO>;
+  HOME_MEMBERSHIP_DELIVERY?: { deliver(ref: MembershipDeliveryJob): Promise<MembershipDeliveryResult> };
   APPROVALS: DurableObjectNamespace<MembershipApprovalDO>;
   DECISIONS: DurableObjectNamespace<MembershipDecisionDO>;
   SIGNATURES: DurableObjectNamespace<MembershipSigningDO>;
@@ -24,6 +29,7 @@ interface Env {
   SIGNER_READS: MembershipSigningPorts['accounts'] & Pick<MembershipSigningPorts, 'claims'>;
   ISSUER_CUSTODY: MembershipSigningPorts['custody'];
   ISSUER_STATION: Pick<MembershipSigningPorts, 'allocation' | 'save'> & {
+    deliveryOrder(ref: MembershipDeliveryJob): Promise<MembershipOrder | null>;
     open(id: Ref, receipt: Published): Promise<{ credential: string; opening: string } | null>;
   };
   PRIVATE_BATCHES: Pick<MembershipPublisherPorts, 'stage' | 'observe' | 'submitOnce'>;
@@ -36,6 +42,11 @@ function station(env: Env) {
   return 'organization-member:' + p.chainId + ':' + p.org;
 }
 const clockName = (env: Env) => station(env) + ':' + pins(env).agreementDigest;
+function deliveryEnabled(env: Env) {
+  if (env.ORGANIZATION_MEMBER_AUTO_DELIVERY !== 'enabled' || !env.DELIVERIES || !env.HOME_MEMBERSHIP_DELIVERY) return false;
+  const p = pins(env), t = now();
+  return p.validFrom <= t && t < p.validUntil;
+}
 function requireInstance(ctx: DurableObjectState, ns: Pick<DurableObjectNamespace, 'idFromName'>, name: string) {
   if (!ctx.id.equals(ns.idFromName(name))) throw Error('Membership service instance refused');
   return membershipSql(ctx.storage);
@@ -66,6 +77,7 @@ export class MembershipApprovalDO extends DurableObject<Env> {
     readControl: s => this.env.CHURCH_READS.readControl(s),
     readAccountSignature: q => this.env.CHURCH_READS.readAccountSignature(q),
     consent: (id, situation) => this.env.DECISIONS.getByName(station(this.env)).authorized(id, situation),
+    deliveryOrder: ref => this.env.ISSUER_STATION.deliveryOrder(ref),
     publication: async ({ reservation, bindingDigest }) => {
       const ref = { reservation, bindingDigest };
       const r = await this.env.SCHEDULE.getByName(clockName(this.env)).receipt(ref);
@@ -80,6 +92,12 @@ export class MembershipApprovalDO extends DurableObject<Env> {
   control(order: MembershipOrder) { return this.#service.authority.control(order); }
   lookup(order: MembershipOrder) { return this.#service.authority.lookup(order); }
   reserve(order: MembershipOrder, nonce: string) { return this.#service.authority.reserve(order, nonce); }
+  async refreshDelivery(ref: MembershipDeliveryJob) {
+    return deliveryEnabled(this.env) ? this.#service.refreshDelivery(ref) : null;
+  }
+  async currentDelivery(ref: MembershipDeliveryJob) {
+    return deliveryEnabled(this.env) && this.#service.currentDelivery(ref);
+  }
   revalidate(order: MembershipOrder) { return this.#service.revalidate(order); }
   withdraw(scope: string) { this.#service.withdraw(scope); }
 }
@@ -108,9 +126,12 @@ export class MembershipClockDO extends DurableObject<Env> {
     const schedule = JSON.parse(this.env.ORGANIZATION_MEMBER_SCHEDULE);
     if (schedule.agreementDigest !== p.agreementDigest || schedule.maxCredentialDelaySeconds !== p.maxAnchorDelaySeconds)
       throw Error('Unapproved membership schedule');
+    // A clock can be armed before the pilot opens and remain resident after it closes.
+    const env = this.env;
     return createMembershipPublisher({
       sql: requireInstance(this.ctx, this.env.SCHEDULE, clockName(this.env)), schedule, now,
       setAlarm: at => this.ctx.storage.setAlarm(at),
+      get automaticDelivery() { return deliveryEnabled(env); },
       stage: d => this.env.PRIVATE_BATCHES.stage(d),
       submitOnce: a => this.env.PRIVATE_BATCHES.submitOnce(a),
       observe: slot => this.env.PRIVATE_BATCHES.observe(slot),
@@ -119,7 +140,45 @@ export class MembershipClockDO extends DurableObject<Env> {
   arm() { return this.#publisher.arm(); }
   enqueue(job: MembershipJob) { return this.#publisher.enqueue(job); }
   receipt(ref: Ref) { return this.#publisher.receipt(ref); }
-  override alarm() { return this.#publisher.alarm(); }
+  async #drain() {
+    const queue = this.env.DELIVERIES!.getByName(clockName(this.env));
+    // At most 32 pilot participants. Leave failed or unacknowledged transfers for the next clock tick.
+    if (await this.#publisher.drain(job => queue.enqueue(job)) === 16) {
+      await this.#publisher.drain(job => queue.enqueue(job));
+    }
+  }
+  override async alarm() {
+    try { await this.#publisher.alarm(); }
+    finally {
+      if (deliveryEnabled(this.env)) this.ctx.waitUntil(this.#drain());
+    }
+  }
+}
+
+// The clock sends only opaque references. Deposit retries have their own alarm and never invoke the signer.
+export class MembershipDeliveryDO extends DurableObject<Env> {
+  #queue = createMembershipDeliveryQueue({
+    sql: requireInstance(this.ctx, this.env.DELIVERIES!, clockName(this.env)),
+    agreementDigest: pins(this.env).agreementDigest, now,
+    setAlarm: at => this.ctx.storage.setAlarm(at),
+    deliver: async job => deliveryEnabled(this.env) ? this.env.HOME_MEMBERSHIP_DELIVERY!.deliver(job) : 'refused',
+  });
+  async enqueue(job: MembershipDeliveryJob) {
+    return deliveryEnabled(this.env) && this.#queue.enqueue(job);
+  }
+  override alarm() { return this.#queue.alarm(); }
+}
+
+// Bind only to the private Home delivery entrypoint. No reservation, withdrawal or signing methods.
+export class MembershipDeliveryRelease extends WorkerEntrypoint<Env> implements MembershipDeliverySource {
+  async release(ref: MembershipDeliveryJob) {
+    if (!deliveryEnabled(this.env)) return null;
+    return this.env.APPROVALS.getByName(station(this.env)).refreshDelivery(ref);
+  }
+  async current(ref: MembershipDeliveryJob) {
+    if (!deliveryEnabled(this.env)) return false;
+    return this.env.APPROVALS.getByName(station(this.env)).currentDelivery(ref);
+  }
 }
 
 export class MembershipAuthority extends WorkerEntrypoint<Env> implements Authority {

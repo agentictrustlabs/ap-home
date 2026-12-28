@@ -20,7 +20,9 @@ import { organizationMemberVault, MEMBER_VAULT_OP } from '../src/organization-me
 import { membershipRecord, membershipRecordKey } from '../src/org-membership-record.js';
 import { membershipScope } from '../src/organization-member-profile.js';
 import { organizationMemberProviders, type OrganizationMemberEnv } from '../src/organization-member-providers.js';
-import type { OrganizationMemberConsent } from '../src/organization-member-holder.js';
+import { runMembershipDelivery } from '../src/organization-member-delivery.js';
+import { createMembershipDeliveryQueue, type MembershipDeliveryJob } from '../src/organization-member-outbox.js';
+import { organizationMemberHolder, type OrganizationMemberConsent } from '../src/organization-member-holder.js';
 import { testMembershipSql } from './organization-member-sql.js';
 import { createOrganizationMemberAuthority, type MembershipOrder } from '../src/organization-member-authority.js';
 import { organizationMemberConsentService } from '../src/organization-member-consent.js';
@@ -35,7 +37,12 @@ const context = { step: { id: 'membership' }, index: 0, supplied: [], intent: {}
 const samples: Array<Record<string, number>> = [];
 const runs = process.env.AP_MEMBERSHIP_TIMINGS === '20' ? 20 : 1;
 it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
-  'delivers one church VC, then checks a fresh workshop presentation from the private vault (trial %i)', async () => {
+  'delivers one church VC, then checks a fresh workshop presentation from the private vault (trial %i)',
+  () => exercisePilot(false), 180000);
+it.runIf(core)('delivers a published church VC after the original challenge expires without another steward action',
+  () => exercisePilot(true), 180000);
+
+async function exercisePilot(automaticDelivery: boolean) {
   const { startLocalChain } = await fromCore('chain-state-viem/test/integration/local-chain.ts');
   const { guardNetwork } = await fromCore('chain-state-viem/test/integration/network-guard.ts');
   const { buildOrganizationMembership, directMembershipClaims } = await fromCore('organization/dist/index.js');
@@ -46,7 +53,7 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
   try {
     const church = await chain.createAgent(), maya = await chain.createAgent('passkey');
     const workshop = await chain.createAgent(), administrator = await chain.createAgent();
-    const batch = await setupMembershipBatches({ chain, org: church, person: maya, partner: workshop, sql: ledger('clock') });
+    const batch = await setupMembershipBatches({ chain, org: church, person: maya, partner: workshop, sql: ledger('clock'), automaticDelivery });
     const { agreement, definitionDigest, policyDigest, accounts, issuerTrust, portsForOpening } = batch;
     const { chainId, termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds } = agreement;
     const now = batch.now;
@@ -88,13 +95,14 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
     const proof = await secureAccountBody('ApSubjectControlV1', challenge, agreementDigest, holder);
     const controlDigest = accountDigest(proof), requestDigest = newAccountAnchorSalt();
     const scopeDigest = accountDigest({ ...scope, requestDigest, steward, mandateDigest: ref, admittedAt });
-    const approval = { ...situation, ...pins, scopeDigest, controlDigest, credentialValidFrom: t,
+    const choice = automaticDelivery ? { delivery: 'after-publication' as const } : {};
+    const approval = { ...choice, ...situation, ...pins, scopeDigest, controlDigest, credentialValidFrom: t,
       credentialValidUntil: t + 1800, validFrom: t, validUntil: t + 600 };
-    const consent: OrganizationMemberConsent = { ...pins, member, org, chainId, profile, requestDigest,
+    const consent: OrganizationMemberConsent = { ...choice, ...pins, member, org, chainId, profile, requestDigest,
       termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds, status: 'active', validFrom: t, validUntil: t + 1800, revision: 1 };
     let approved = false, consented = false, deliveryAllowed = false;
     let signatures = 0, controls = 0, writeAttempts = 0;
-    let interrupted = true, lostReceipt = true, lostSignature = true;
+    let interrupted = !automaticDelivery, lostReceipt = true, lostSignature = !automaticDelivery;
     let sealedOrder: MembershipOrder | undefined;
     const receipts = new Map<string, MembershipSigningReceipt>();
     const service = organizationMemberConsentService({
@@ -114,7 +122,7 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
           ? { scopeDigest: accountDigest(target), situation, observedAt: now(), freshUntil: now() + 60 } : null;
       },
     });
-    const { authority, revalidate } = createOrganizationMemberAuthority({
+    const reopenChecks = () => createOrganizationMemberAuthority({
       pilot: JSON.stringify(pilot), now, ledger: ledger('authority'), readRecord,
       async readSituation() { return { organization, subject, situation, observedAt: now(), freshUntil: now() + 60 }; },
       async readApproval(target) { return approved && accountDigest(target) === scopeDigest ? approval : null; },
@@ -125,7 +133,9 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
       consent: service.consentForSituation,
       async readControl() { return { challenge, statement: encodeAccountObject(proof) }; },
       readAccountSignature: q => accounts.readAccountSignature(q), publication: batch.publication,
+      deliveryOrder: batch.deliveryOrder,
     });
+    const { authority, revalidate } = reopenChecks();
     batch.checkRelease(async (reservation, bindingDigest) => {
       if (!sealedOrder || sealedOrder.reservation !== reservation || sealedOrder.bindingDigest !== bindingDigest) return false;
       return !!await revalidate(sealedOrder);
@@ -207,17 +217,19 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
       } finally { clock.mockRestore(); }
     };
     const store = organizationMemberVault(local);
+    async function writeSubjectRecord(owner: string, key: string, value: unknown, op: string) {
+      if (owner !== org || !op || !/^credential\.(request:organization:|issued:)/.test(key) ||
+          !value || typeof value !== 'object') return { ok: false };
+      const prior = await readRecord(org, key);
+      if (prior) return { ok: accountDigest(prior) === accountDigest(value) };
+      return { ok: (await churchStore('set_vault_record', { recordType: key, data: value })).body.ok === true };
+    }
     // Rebuild both runtime adapters for every call, including after each interrupted operation.
     function invoke(asSteward: boolean) {
       const providers = organizationMemberProviders(installed, chainId, readRecord, store, now);
       const deps = { ...providers, readSubjectRecord: readRecord,
         async memberRoleAt() { return { membership: note, ended: false }; },
-        async writeSubjectRecord(owner: string, key: string, value: object, op: string) {
-          if (owner !== org || !op || !/^credential\.(request:organization:|issued:)/.test(key)) return { ok: false };
-          const prior = await readRecord(org, key);
-          if (prior) return { ok: accountDigest(prior) === accountDigest(value) };
-          return { ok: (await churchStore('set_vault_record', { recordType: key, data: value })).body.ok === true };
-        },
+        writeSubjectRecord,
       };
       return harnessInvoker(deps as unknown as HarnessDeps, env, asSteward ? { wire, ref } : null, vi.fn(),
         asSteward ? steward : member, undefined, undefined, asSteward ? org : member);
@@ -237,35 +249,112 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
     expect(controls).toBe(0);
     approved = true;
     const signing = performance.now();
-    expect(await issue()).toHaveProperty('refused');
-    expect(signatures).toBe(0);
-    // Move beyond the approval second without changing the exact credential start.
-    await chain.later(1);
-    expect(now()).toBeGreaterThan(t);
-    expect(await issue()).toHaveProperty('refused');
-    expect([lostSignature, signatures]).toEqual([false, 1]);
-    // Two concurrent resumes race the same reserved order with implicit and explicit PKH.
-    for (const answer of await Promise.all([issue(true), issue()])) expect(answer).toHaveProperty('pending', true);
-    expect(await issue()).toHaveProperty('pending', true);
+    if (automaticDelivery) {
+      deliveryAllowed = true;
+      expect(await issue()).toHaveProperty('pending', true);
+      const premature = vi.fn(async () => true);
+      expect(await batch.drain(premature)).toBe(0);
+      expect(premature).not.toHaveBeenCalled();
+    } else {
+      expect(await issue()).toHaveProperty('refused');
+      expect(signatures).toBe(0);
+      // Move beyond the approval second without changing the exact credential start.
+      await chain.later(1);
+      expect(now()).toBeGreaterThan(t);
+      expect(await issue()).toHaveProperty('refused');
+      expect([lostSignature, signatures]).toEqual([false, 1]);
+      // Two concurrent resumes race the same reserved order with implicit and explicit PKH.
+      for (const answer of await Promise.all([issue(true), issue()])) expect(answer).toHaveProperty('pending', true);
+      expect(await issue()).toHaveProperty('pending', true);
+    }
     const signed = performance.now();
     expect(count(member)).toBe(0);
     const { credential, opening } = await batch.publish();
     const published = performance.now();
 
-    expect(await issue()).toHaveProperty('code', 'account_delivery_refused');
-    expect(writeAttempts).toBe(0);
-    deliveryAllowed = true;
-    expect(await issue()).toHaveProperty('code', 'account_delivery_refused');
-    expect(writeAttempts).toBe(1);
-    expect(count(member)).toBe(0);
-    expect(await issue()).toHaveProperty('code', 'account_delivery_refused');
-    expect(writeAttempts).toBe(2);
-    expect(count(member)).toBe(1);
-    const retrieving = performance.now();
-    const result = await issue();
-    const delivered = performance.now();
-    expect(result).toMatchObject({ issued: true, delivered: true });
-    expect(JSON.stringify(result)).not.toContain(opening);
+    let retrieving: number, delivered: number;
+    if (automaticDelivery) {
+      // Drop the signer's in-memory state and outlive its observation and subject challenge.
+      // The queue has only the three digests. Reopen its SQL writer on every alarm.
+      sealedOrder = undefined;
+      await batch.publishEmpty();
+      await chain.later(2);
+      expect(now()).toBeGreaterThan(challenge.expires);
+      let due = 0;
+      const results: string[] = [];
+      const reopenQueue = () => createMembershipDeliveryQueue({
+        sql: ledger('delivery'), agreementDigest, now,
+        async setAlarm(at) { due = at / 1000; },
+        async deliver(job) {
+          const result = await runMembershipDelivery(job, {
+            now, chainId, pilot: JSON.stringify(pilot), readSubjectRecord: readRecord, writeSubjectRecord,
+            source: {
+              release: reopenChecks().refreshDelivery,
+              current: reopenChecks().currentDelivery,
+            },
+            holder: organizationMemberHolder({
+              now, consent: service.consent, readAccountSignature: service.readAccountSignature,
+              issuerTrust: service.issuerTrust, standing: service.standing,
+              issuanceAnchor: service.issuanceAnchor, status: service.status, ...store,
+            }),
+          });
+          results.push(result);
+          return result;
+        },
+      });
+      const transfers: MembershipDeliveryJob[] = [];
+      // Lose the first reply after durable enqueue. A second handoff must find the same job.
+      expect(await batch.drain(async job => {
+        transfers.push(job);
+        await reopenQueue().enqueue(job);
+        throw Error('simulated interrupted handoff');
+      })).toBe(0);
+      expect(transfers).toHaveLength(1);
+      expect(reopenQueue().state(transfers[0]!)).toBe('pending');
+      expect(await batch.drain(async job => {
+        transfers.push(job);
+        return reopenQueue().enqueue(job);
+      })).toBe(1);
+      expect(transfers).toEqual([transfers[0], transfers[0]]);
+      const job = transfers[0]!;
+      expect(Object.keys(job).sort()).toEqual(['agreementDigest', 'bindingDigest', 'reservation']);
+      expect((await batch.deliveryOrder(job))!.freshUntil).toBeLessThanOrEqual(now());
+      expect(due).toBe(now());
+      expect(reopenQueue().state(job)).toBe('pending');
+      await reopenQueue().alarm(); // Temporary failure at the member's vault.
+      expect(results).toEqual(['retry']);
+      expect([writeAttempts, count(member)]).toEqual([1, 0]);
+      await chain.later(due - now());
+      await reopenQueue().alarm(); // Committed, but the reply was lost.
+      expect(results).toEqual(['retry', 'retry']);
+      expect([writeAttempts, count(member)]).toEqual([2, 1]);
+      await chain.later(due - now());
+      retrieving = performance.now();
+      await reopenQueue().alarm();
+      delivered = performance.now();
+      expect(results).toEqual(['retry', 'retry', 'delivered']);
+      expect(reopenQueue().state(job)).toBe('delivered');
+      expect(await reopenQueue().enqueue(job)).toBe(true);
+      await reopenQueue().alarm();
+      expect(results).toHaveLength(3);
+      const index = JSON.stringify(ledger('delivery').exec('SELECT * FROM membership_deliveries'));
+      for (const secret of [credential, opening, member, steward, requestDigest]) expect(index).not.toContain(secret);
+    } else {
+      expect(await issue()).toHaveProperty('code', 'account_delivery_refused');
+      expect(writeAttempts).toBe(0);
+      deliveryAllowed = true;
+      expect(await issue()).toHaveProperty('code', 'account_delivery_refused');
+      expect(writeAttempts).toBe(1);
+      expect(count(member)).toBe(0);
+      expect(await issue()).toHaveProperty('code', 'account_delivery_refused');
+      expect(writeAttempts).toBe(2);
+      expect(count(member)).toBe(1);
+      retrieving = performance.now();
+      const result = await issue();
+      delivered = performance.now();
+      expect(result).toMatchObject({ issued: true, delivered: true });
+      expect(JSON.stringify(result)).not.toContain(opening);
+    }
     expect([controls, signatures, count(member), count(org)]).toEqual([1, 1, 1, 3]);
     const key = 'credential.received:organization:' + profile + ':' + accountDigest(JSON.parse(credential));
     const saved = (await store.read(member, key))?.record;
@@ -299,18 +388,18 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
     expect((await check()).result).toBe('valid');
     await batch.change('suspend');
     expect((await check()).checks.suspension.outcome).toBe('failed');
-    expect(await issue()).toHaveProperty('code', 'account_verification_failed');
+    if (!automaticDelivery) expect(await issue()).toHaveProperty('code', 'account_verification_failed');
     await batch.change('reinstate');
     expect((await check()).result).toBe('valid');
     // Original control has expired. Only the exact durable reservation may resume.
     expect(now()).toBeGreaterThanOrEqual(challenge.expires);
-    expect(await issue(true)).toMatchObject({ issued: true, delivered: true });
+    if (!automaticDelivery) expect(await issue(true)).toMatchObject({ issued: true, delivered: true });
     const warm = await share();
     await batch.change('revoke');
     expect((await check()).checks.revocation.outcome).toBe('failed');
     await batch.change('reinstate');
     expect((await check()).checks.revocation.outcome).toBe('failed');
-    expect(await issue()).toHaveProperty('code', 'account_verification_failed');
+    if (!automaticDelivery) expect(await issue()).toHaveProperty('code', 'account_verification_failed');
     expect([controls, signatures, count(member), count(org)]).toEqual([1, 1, 1, 3]);
     expect((await store.read(member, key))?.record?.credential === credential).toBe(true);
     batch.close();
@@ -320,6 +409,7 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
     for (const secret of [opening, credential, requestDigest]) expect(JSON.stringify(audit.rows()).includes(secret)).toBe(false);
     audit.d.sqlite.close();
     expect(guard.allowed).toBeGreaterThan(0);
+    if (automaticDelivery) return;
     samples.push({
       request: requested - began, approvalToQueue: signed - signing, publicationWork: published - signed,
       confirmedToVerifiedSaveWithRetries: delivered - published, approvalToVerifiedSaveWithRetries: delivered - signing,
@@ -343,4 +433,4 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
     rmSync(temp, { recursive: true, force: true });
     expect(guard.refused).toEqual([]);
   }
-}, 180000);
+}

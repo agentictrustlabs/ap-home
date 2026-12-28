@@ -81,7 +81,8 @@ it('serializes concurrent requests across cold starts and sends only a bound com
   expect(typed.domain).toMatchObject({ chainId, verifyingContract: org });
   expect(body.credentialSubject).toEqual({ id: subject, organization, member: true });
   expect(f.read).toHaveBeenCalledWith({ chainId, address: org, at: 'head', digest: submitted, signature });
-  const { credential, commitment, reservation, bindingDigest } = f.save.mock.calls[0]![0];
+  const { credential, commitment, reservation, bindingDigest, order } = f.save.mock.calls[0]![0];
+  expect(order).toEqual(f.order);
   const signed = decodeAccountObject(credential)!;
   expect(signed).toMatchObject({ ...body, proof: { custodyEpoch: 4, proofValue: signature } });
   expect(commitment).toBe(accountAnchorCommitment({ issuer, salt: f.allocation.salt,

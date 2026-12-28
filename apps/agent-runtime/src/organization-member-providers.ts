@@ -1,4 +1,4 @@
-// Spec 470 §5. Direct PKH pilot. RPC bindings are private, independently authorized services.
+// Spec 470 §5. Direct PKH pilot. RPC bindings are private services, each under its own grant.
 // The runtime never holds an account key or asks the issuer to verify its own delivery.
 import { z } from 'zod';
 import type { ClaimDeposit } from './organization-member-vault.js';
@@ -37,6 +37,7 @@ export const membership = z.strictObject({
 export const observation = z.strictObject({
   scopeDigest: digest, observedAt: seconds, freshUntil: seconds, situation: membership,
   approval: membership.extend({
+    delivery: z.literal('after-publication').optional(),
     ...pins, scopeDigest: digest, controlDigest: digest,
     credentialValidFrom: seconds, credentialValidUntil: seconds, validFrom: seconds, validUntil: seconds,
   }),
@@ -56,7 +57,7 @@ export interface OrganizationMemberAuthority {
   control(order: Order): Promise<{ challenge: AccountSubjectControlBody; statement: string } | null>;
   readAccountSignature: AccountExchangePorts['accounts']['readAccountSignature'];
   lookup(order: Order): Promise<z.input<typeof state> | null>;
-  /** Compare live authority, request, consent and issuer nonce under the same transaction. Persist the
+  /** Compare the current mandate, approval, request, consent and issuer nonce under the same transaction. Persist the
    * binding and only one private status allocation. A losing caller may only reread the winning row. */
   reserve(order: Order, nonce: string): Promise<'reserved' | 'conflict' | 'refused'>;
 }

@@ -8,6 +8,7 @@ import { CREDENTIAL_ISSUE_CAPABILITY } from './credential-issue.js';
 import { membershipRecordKey } from './org-membership-record.js';
 import { organizationMemberConsentSchema } from './organization-member-holder.js';
 import { authorization, roster } from './organization-member-issue.js';
+import { membershipDeliveryJobSchema, type MembershipDeliveryJob } from './organization-member-outbox.js';
 import { membershipAddress, membershipDigest, membershipScope } from './organization-member-profile.js';
 import {
   agreement, membership, observation, pilot, type MemberHolder, type OrganizationMemberAuthority,
@@ -17,6 +18,7 @@ import type { MembershipSql } from './organization-member-sql.js';
 
 type Scope = Parameters<OrganizationMemberAuthority['observe']>[0];
 export type MembershipOrder = Parameters<OrganizationMemberAuthority['reserve']>[0];
+export type MembershipDeliveryRef = MembershipDeliveryJob;
 export interface MembershipReservation {
   reservation: string;
   bindingDigest: string;
@@ -47,7 +49,7 @@ const publication = z.discriminatedUnion('state', [
 
 /** Every reader is independently authenticated by the private service deployment. Read fresh,
  * under the source owner's grant, including validity, revocation and signature checks at source.
- * A null or failed read is never evidence of consent, authority or an absent reservation. */
+ * A null or failed read is never evidence of consent, approval or an absent reservation. */
 export interface OrganizationMemberAuthorityPorts {
   pilot: string;
   ledger: MembershipSql;
@@ -63,6 +65,8 @@ export interface OrganizationMemberAuthorityPorts {
   consent(requestDigest: string, situationDigest: string): ReturnType<MemberHolder['consent']>;
   readControl(scope: Scope): ReturnType<OrganizationMemberAuthority['control']>;
   readAccountSignature: OrganizationMemberAuthority['readAccountSignature'];
+  /** Recover the exact original order from the issuer's protected signed artifact. */
+  deliveryOrder?(ref: MembershipDeliveryRef): Promise<MembershipOrder | null>;
   /** Resolve the protected signed artifact by BOTH reservation and binding. */
   publication(order: MembershipOrder): Promise<z.input<typeof publication> | null>;
 }
@@ -84,7 +88,7 @@ function current(w: { observedAt: number; freshUntil: number }, t: number) {
   return Number.isSafeInteger(t) && w.observedAt <= t && t < w.freshUntil && w.freshUntil - w.observedAt <= 60;
 }
 
-/** Mechanical checks only. Authority still requires independent evidence and an atomic reservation. */
+/** Mechanical checks only. Issuance still requires independent checks and an atomic reservation. */
 export function parseMembershipOrder(value: unknown, chainId: number, org: string, now: number): MembershipOrder | null {
   const parsed = orderSchema.safeParse(value);
   if (!parsed.success || !Number.isSafeInteger(chainId) || chainId <= 0 || !address.safeParse(org).success) return null;
@@ -98,6 +102,15 @@ export function parseMembershipOrder(value: unknown, chainId: number, org: strin
   const { observedAt, freshUntil, ...evidence } = authorization.strip().parse(order);
   if (reservation !== order.reservation || accountDigest({ reservation, evidence }) !== order.bindingDigest) return null;
   return Object.freeze(order);
+}
+
+/** Inspect the original observation window only for consistency. This never renews it or
+ * establishes current approval. A source observation can predate the credential's start. */
+export function parseStoredMembershipOrder(value: unknown, chainId: number, org: string): MembershipOrder | null {
+  const parsed = orderSchema.safeParse(value);
+  if (!parsed.success) return null;
+  const { observedAt, credentialValidFrom } = parsed.data;
+  return parseMembershipOrder(parsed.data, chainId, org, Math.max(observedAt, credentialValidFrom));
 }
 
 export function createOrganizationMemberAuthority(p: OrganizationMemberAuthorityPorts) {
@@ -123,7 +136,7 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
   function withdraw(scopeDigest: string) {
     db.exec('INSERT INTO membership_withdrawals (scope) VALUES (?) ON CONFLICT DO NOTHING', membershipDigest.parse(scopeDigest));
   }
-  function stored(order: MembershipOrder) {
+  function stored(order: Pick<MembershipOrder, 'reservation'>) {
     return db.exec('SELECT binding, nonce, revocation, suspension, receipt FROM membership_reservations WHERE reservation = ?', order.reservation)[0];
   }
   const index = z.int().min(0).lt(MIN_STATUS_LIST_ENTRIES);
@@ -170,21 +183,36 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
       a.validUntil, a.credentialValidUntil, observedAt + 60);
     if (t >= freshUntil) return null;
     return { observation: { scopeDigest, observedAt, freshUntil, situation: m, approval: a },
-      approvalDigest: accountDigest(a), consentDigest: accountDigest(c) };
+      approvalDigest: accountDigest(a), consentDigest: accountDigest(c),
+      deliverAfterPublication: a.delivery === 'after-publication' && c.delivery === 'after-publication' };
   }
 
-  async function validate(order: MembershipOrder) {
+  async function matchingEvidence(order: MembershipOrder) {
     const liveEvidence = await evidence(scopeOf(order));
     if (!liveEvidence || liveEvidence.approvalDigest !== order.approvalDigest ||
         liveEvidence.consentDigest !== order.consentDigest) return null;
-    const { approval, freshUntil } = liveEvidence.observation;
+    const { approval } = liveEvidence.observation;
     // The binding digest alone cannot prove that its individual fields match the source decisions.
     const fields = ['credentialValidFrom', 'credentialValidUntil', 'membershipEpoch', 'membershipUntil',
       'admissionDigest', 'acceptanceDigest', 'controlDigest', 'agreementDigest', 'policyDigest', 'definitionDigest'] as const;
     if (fields.some(k => approval[k] !== order[k])) return null;
-    const deadline = Math.min(freshUntil, order.freshUntil);
+    return liveEvidence;
+  }
+
+  async function validate(order: MembershipOrder) {
+    const liveEvidence = await matchingEvidence(order);
+    if (!liveEvidence) return null;
+    const deadline = Math.min(liveEvidence.observation.freshUntil, order.freshUntil);
     const t = p.now();
     return current(order, t) && t < deadline ? deadline : null;
+  }
+
+  function reservationReceipt(order: MembershipDeliveryRef) {
+    const row = storedReceipt.safeParse(stored(order));
+    if (!row.success || row.data.binding !== order.bindingDigest) return null;
+    const { receipt, ...fields } = row.data;
+    if (receipt !== accountDigest({ reservation: order.reservation, ...fields })) return null;
+    return row.data;
   }
 
   async function revalidate(input: MembershipOrder): Promise<MembershipReservation | null> {
@@ -192,12 +220,48 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
     if (!order) return null;
     const freshUntil = await validate(order);
     if (!freshUntil || withdrawn(order.scopeDigest) || p.now() >= freshUntil) return null;
-    const row = storedReceipt.safeParse(stored(order));
-    if (!row.success || row.data.binding !== order.bindingDigest) return null;
-    const { receipt, ...fields } = row.data;
-    if (receipt !== accountDigest({ reservation: order.reservation, ...fields })) return null;
+    const row = reservationReceipt(order);
+    if (!row) return null;
     return { reservation: order.reservation, bindingDigest: order.bindingDigest, freshUntil,
-      slots: { revocation: fields.revocation, suspension: fields.suspension } };
+      slots: { revocation: row.revocation, suspension: row.suspension } };
+  }
+
+  // Private delivery only. The reference never permits signing, consuming another challenge
+  // or changing the original decision. Unavailable services throw so the caller can retry.
+  async function checkDelivery(input: MembershipDeliveryRef) {
+    const parsed = membershipDeliveryJobSchema.safeParse(input);
+    if (!parsed.success || !p.deliveryOrder || !live(p.now()) || parsed.data.agreementDigest !== s.agreementDigest) return null;
+    const ref = Object.freeze(parsed.data);
+    const receipt = reservationReceipt(ref);
+    if (!receipt) return null;
+    const original = parseStoredMembershipOrder(await p.deliveryOrder(ref), s.chainId, org);
+    const now = p.now();
+    if (!original || original.reservation !== ref.reservation || original.bindingDigest !== ref.bindingDigest ||
+        original.agreementDigest !== ref.agreementDigest || original.observedAt > now ||
+        original.credentialValidFrom > now || original.credentialValidUntil <= now) return null;
+    const checks = await matchingEvidence(original);
+    if (!checks?.deliverAfterPublication) return null;
+    const { observedAt, freshUntil } = checks.observation;
+    const order = parse({ ...original, observedAt, freshUntil });
+    if (!order || withdrawn(order.scopeDigest) || reservationReceipt(ref)?.receipt !== receipt.receipt) return null;
+    return { order, receipt: receipt.receipt };
+  }
+
+  // Recheck both decisions before each write without opening the credential again.
+  async function currentDelivery(input: MembershipDeliveryRef) {
+    return !!await checkDelivery(input);
+  }
+
+  async function refreshDelivery(input: MembershipDeliveryRef): Promise<{
+    order: MembershipOrder; credential: string; opening: string;
+  } | null> {
+    const checked = await checkDelivery(input);
+    if (!checked) return null;
+    const { order, receipt } = checked;
+    const result = publication.safeParse(await p.publication(order));
+    if (!result.success || result.data.state !== 'published' || !current(order, p.now()) ||
+        withdrawn(order.scopeDigest) || reservationReceipt(order)?.receipt !== receipt) return null;
+    return { order, credential: result.data.credential, opening: result.data.opening };
   }
 
   const reader: OrganizationMemberAuthority['readAccountSignature'] = async q => {
@@ -294,5 +358,5 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
       return { reservation, bindingDigest, ...result.data };
     },
   };
-  return { authority, revalidate, withdraw };
+  return { authority, revalidate, withdraw, refreshDelivery, currentDelivery };
 }

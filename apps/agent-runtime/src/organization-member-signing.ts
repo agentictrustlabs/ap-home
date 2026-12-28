@@ -40,7 +40,7 @@ export interface MembershipSigningPorts {
   claims(order: MembershipOrder): Promise<{ organization: string; member: true } | null>;
   /** Private issuer store. Reopen the original salt, derive both handles from the reserved slots. */
   allocation(request: Omit<MembershipReservation, 'freshUntil'>): Promise<Allocation | null>;
-  /** Independently enforce scope, body, authority and deadline at the key. Bind operation to one
+  /** Independently enforce scope, body, approval and deadline at the key. Bind operation to one
    * digest permanently. Return absence only for an operation the custodian never accepted. */
   custody: {
     epoch(issuer: string): Promise<number | null>;
@@ -48,7 +48,7 @@ export interface MembershipSigningPorts {
     submit(request: MembershipSigningRequest): Promise<MembershipSigningReceipt>;
   };
   /** Both operations are create-or-compare. Missing acknowledgments are retried with identical bytes. */
-  save(job: Job & { credential: string }): Promise<boolean>;
+  save(job: Job & { credential: string; order: MembershipOrder }): Promise<boolean>;
   /** False is a terminal queue refusal. An unavailable publisher must throw. */
   enqueue(job: MembershipJob): boolean | Promise<boolean>;
 }
@@ -160,7 +160,7 @@ export function createOrganizationMemberSigner(p: MembershipSigningPorts): NonNu
           if (row.accepted || row.secured || !await approved()) return 'refused';
           const t = p.now();
           // No await between the conditional lease and the call. A crashed caller can
-          // recover only after another authoritative lookup, under the same operation ID.
+          // recover only after another read from the key service, under the same operation ID.
           if (!current()) return 'refused';
           const taken = sql.exec(`UPDATE membership_signing SET lease=? WHERE operation=? AND binding=?
             AND digest=? AND lease=? AND lease<=? AND accepted=0 AND secured IS NULL RETURNING operation`,
@@ -191,10 +191,10 @@ export function createOrganizationMemberSigner(p: MembershipSigningPorts): NonNu
         if (!pinned.length) return 'refused';
         const commitment = accountAnchorCommitment({ agreementDigest: agreement.digest, issuer, salt: allocation.salt, securedDigest });
         const job = Object.freeze({ reservation, bindingDigest, commitment });
-        if (await p.save({ ...job, credential: encodeAccountObject(secured) }) !== true) return 'pending';
+        if (await p.save({ ...job, order, credential: encodeAccountObject(secured) }) !== true) return 'pending';
         if (!await approved()) return 'refused';
         // A missed slot or full batch is terminal for these approved bytes. A lost queue
-        // reply leaves the job unresolved, so an authorized caller can recover it unchanged.
+        // reply leaves the job unresolved, so a caller with the same grant can recover it unchanged.
         let queued: unknown;
         try {
           queued = await p.enqueue({ ...job, agreementDigest: agreement.digest, credentialValidFrom: validFrom,
@@ -206,7 +206,7 @@ export function createOrganizationMemberSigner(p: MembershipSigningPorts): NonNu
           AND queued IN (0,?) RETURNING operation`, outcome, operation, digest, securedDigest, outcome);
         return queued && done.length ? 'signed' : 'refused';
       } catch {
-        // A failed read never means "no previous signature". Recover only on a fresh authorized invocation.
+        // A failed read never means "no previous signature". Recover only on a fresh invocation under the same mandate.
         return 'refused';
       }
     },

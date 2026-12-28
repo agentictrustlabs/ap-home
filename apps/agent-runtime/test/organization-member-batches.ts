@@ -30,7 +30,7 @@ interface Chain {
 type Observation = { digest: Hex; block: AccountBlock };
 type Party = 'holder' | 'workshop';
 
-export async function setupMembershipBatches(input: { chain: Chain; org: Agent; person: Agent; partner: Agent; sql: MembershipSql }) {
+export async function setupMembershipBatches(input: { chain: Chain; org: Agent; person: Agent; partner: Agent; sql: MembershipSql; automaticDelivery?: boolean }) {
   const root = process.env.AP_ISSUER_CORE;
   if (!root) throw Error('Set AP_ISSUER_CORE to the built Spec 470 checkout');
   const built = (name: string) => import(/* @vite-ignore */ pathToFileURL(resolve(root, 'packages', name, 'dist/index.js')).href);
@@ -138,7 +138,7 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
     },
   });
   const publisherPorts: MembershipPublisherPorts = {
-    sql: input.sql, schedule, now: logicalClock, stage: station.stage,
+    sql: input.sql, schedule, now: logicalClock, stage: station.stage, automaticDelivery: input.automaticDelivery === true,
     async setAlarm(at) { due = at / 1000; },
     async observe(slot) {
       const result = await monitor(slot);
@@ -186,7 +186,9 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
   };
   return {
     agreement, definitionDigest, policyDigest, issuerTrust, accounts: views.holder.accounts,
-    allocation: station.allocation, publication,
+    allocation: station.allocation, publication, deliveryOrder: station.deliveryOrder,
+    drain: (handoff: Parameters<ReturnType<typeof reopen>['drain']>[0]) => reopen().drain(handoff),
+    publishEmpty: () => tick(),
     checkRelease(authorize: NonNullable<typeof release>) { release = authorize; },
     async save(item: Saved) {
       if (!await station.save(item)) return false;

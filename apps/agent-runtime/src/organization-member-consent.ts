@@ -1,5 +1,5 @@
-// Spec 470 §5. Private holder service. The member's authenticated vault decision is authoritative.
-// The SQLite writer holds replay barriers and immutable commitments, never authorization or VC data.
+// Spec 470 §5. Private holder service. The member's authenticated vault decision is the source of consent.
+// The SQLite writer holds replay barriers and immutable commitments, never consent records or VC data.
 import { accountDigest, parseDidPkhEip155 } from '@agenticprimitives/verifiable-credentials/account';
 import { z } from 'zod';
 import { organizationMemberConsentSchema, type OrganizationMemberConsent } from './organization-member-holder.js';
@@ -26,7 +26,7 @@ export interface MembershipConsentPorts {
   now(): number;
   pilot: unknown;
   evidence: Evidence;
-  /** Fresh, privately authenticated read under the member's grant. Validate owner authority over
+  /** Fresh, privately authenticated read under the member's grant. Verify the owner’s signature on
    * the whole decision. A caller-supplied record is never a source. Return a withdrawal explicitly. */
   readAuthorization(scopeDigest: string): Promise<z.input<typeof authorization> | null>;
   /** Independently authenticate the issuer and exact active membership under the holder's agreement. */
@@ -45,7 +45,7 @@ export function withdrawMembershipConsent(sql: MembershipSql, scopeDigest: strin
 }
 
 interface ConsentService extends MemberHolder {
-  /** Authority reconciles its own active situation with the decision the member authorized. */
+  /** The issuer compares its current membership record with the member’s consent. */
   consentForSituation(requestDigest: string, situationDigest: string): ReturnType<MemberHolder['consent']>;
 }
 

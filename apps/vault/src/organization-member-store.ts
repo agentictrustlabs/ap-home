@@ -37,18 +37,28 @@ export function organizationMemberStore(input: {
         item.digest !== accountDigest(snapshot(item.artifact))) throw Error('Invalid membership station record');
     return item.artifact;
   }
-  async function create(key: string, value: object) {
-    if (typeof key !== 'string' || key.startsWith('allocation:')) throw Error('Reserved membership allocation');
-    const artifact = snapshot(value);
+  async function createOrRead(key: string, artifact: object) {
     const path = await resource(key, 'create');
     const hash = accountDigest(artifact);
     try {
       await vault.writeGuarded(owner, path, { key, agreementDigest, artifact, digest: hash }, { expectRev: -1 });
+      return null;
     } catch (e) {
       if (!(e instanceof VaultRevConflictError)) throw e;
       const stored = await read(key);
-      if (!stored || accountDigest(stored) !== hash) throw Error('Conflicting membership station record');
+      if (!stored) throw Error('Missing membership station record');
+      return stored;
     }
+  }
+  async function create(key: string, value: object) {
+    if (typeof key !== 'string' || key.startsWith('allocation:')) throw Error('Reserved membership allocation');
+    const artifact = snapshot(value);
+    const stored = await createOrRead(key, artifact);
+    if (stored && accountDigest(stored) !== accountDigest(artifact)) throw Error('Conflicting membership station record');
+  }
+  // Only the issuer station can compare a retried order with its original observation window.
+  function createSignedOrRead(reservation: string, value: object) {
+    return createOrRead('signed:' + reservation, snapshot(value));
   }
   // Two signers racing to create an allocation must converge on the first random salt.
   async function allocation(id: { reservation: string; bindingDigest: string; slots: { revocation: number; suspension: number } }) {
@@ -76,5 +86,5 @@ export function organizationMemberStore(input: {
         accountDigest(item.slots) !== accountDigest(slots)) throw Error('Conflicting membership allocation');
     return item;
   }
-  return { read, create, allocation };
+  return { read, create, createSignedOrRead, allocation };
 }

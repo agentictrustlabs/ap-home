@@ -3,8 +3,8 @@
 Spec 470 §5.1 · private Home pilot
 
 Grace Church retains custody of its account. Its separately authenticated custody service
-authorizes one exact `ApCredentialV1` statement for an admitted member. The steward can
-withdraw authority through the church's mandate and approval records. The provider has no
+signs one approved `ApCredentialV1` statement for an admitted member. The steward can
+withdraw approval. The church can revoke the steward’s delegation. The provider has no
 account key, general-purpose signature API or right to sign an A2A message. Account proofs
 use the pinned PKH suite. A session wire for an A2A message cannot substitute for a
 credential signature or a fresh key-service release.
@@ -13,11 +13,11 @@ credential signature or a fresh key-service release.
 
 The signer accepts a reservation order through a private service binding. It reconstructs
 and checks the PKH scope, issuer, chain, subject, membership epoch, binding digest, credential
-lifetime and pinned agreement. The authority must independently authenticate the current
-mandate, both membership decisions, holder consent, control receipt, approval and reserved
+lifetime and pinned agreement. The issuance service independently checks the steward’s current
+mandate, both membership decisions, holder consent, receipt for the subject’s proof of control, approval and reserved
 status slots. The signer also requires the church's independent approval of the exact
 `member` and `organization` claims from its own records. It rechecks these decisions at
-dispatch. The custody service must also enforce live authorization over this exact
+dispatch. The custody service must also check the current issuance approval and key access grant for this exact
 order and signing input. Earlier application checks alone cannot grant access to a key.
 
 ## Retry and failure behavior
@@ -30,8 +30,8 @@ order and signing input. Earlier application checks alone cannot grant access to
 2. The operation key identifies the reservation across restarts. The custodian must
    durably bind that key to one exact digest, answer authenticated receipt lookups and
    process duplicate submissions idempotently. The signer checks for a prior receipt
-   before any dispatch. Only authoritative absence allows a dispatch or a retry after
-   a five-second lease. An unavailable response cannot establish absence. Once the custodian
+   before any dispatch. Dispatch or retry after a five-second lease only if
+   the custodian confirms that it has no such operation. An unavailable response cannot establish absence. Once the custodian
    has acknowledged a pending or signed operation, a later absence must stop the process. An
    unexpected digest or signature, expired approval, conflicting allocation or changed
    epoch blocks release. A recovery never changes the approved lifetime or body.
@@ -47,7 +47,7 @@ order and signing input. Earlier application checks alone cannot grant access to
    start time. The publisher must observe an authenticated inclusion before delivery.
    No credential data returns through this RPC.
 4. Exercise concurrent retries, interrupted dispatch, unavailable and conflicting receipts,
-   authority withdrawal, invalid signatures, state tampering, and lost storage and queue
+   revoked delegations, withdrawn approvals, invalid signatures, state tampering, and lost storage and queue
    responses. Local tests simulate custody and protected storage. Deployment requires a
    service enforcing this contract with live revocation and durable operation recovery.
 

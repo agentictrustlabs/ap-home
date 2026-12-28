@@ -3,6 +3,8 @@
 import {
   accountAnchorCommitment, accountDigest, accountObjectFault, accountVerificationMethod, decodeAccountObject, encodeAccountObject, parseDidPkhEip155,
 } from '@agenticprimitives/verifiable-credentials/account';
+import { parseStoredMembershipOrder, type MembershipDeliveryRef, type MembershipOrder } from '../../agent-runtime/src/organization-member-authority.js';
+import { membershipDeliveryJobSchema } from '../../agent-runtime/src/organization-member-outbox.js';
 import type { MembershipSigningPorts } from '../../agent-runtime/src/organization-member-signing.js';
 import type { MembershipPublisherPorts, MembershipDraft, createMembershipPublisher } from '../../agent-runtime/src/organization-member-publication.js';
 import { eachInOrder } from './credential-status-store.js';
@@ -11,6 +13,8 @@ import type { organizationMemberStore } from './organization-member-store.js';
 type Hex = `0x${string}`;
 type Saved = Parameters<MembershipSigningPorts['save']>[0];
 type Ref = Pick<Saved, 'reservation' | 'bindingDigest'>;
+type Signed = Omit<Saved, 'order'>;
+type Stored = Signed & Partial<Pick<Saved, 'order'>>; // Older artifacts can still be opened manually.
 type Material = { salt: Hex; bindingDigest: string; slots: { revocation: number; suspension: number } };
 type Finalized = Extract<ReturnType<ReturnType<typeof createMembershipPublisher>['receipt']>, { state: 'published' }>;
 type Publication = { signed: { body: { issuer: string; agreementDigest: string; slot: number; previousDigest: string } } };
@@ -27,7 +31,7 @@ export interface MembershipStationPorts {
   handles(opening: Pick<Material, 'salt' | 'slots'>): { revocation: Hex; suspension: Hex };
   /** Authenticate this exact signed artifact against the issuer's protected release and live authority.
    * Refuse a withdrawn or unconfirmed job privately. Never authorize by possession of a reference. */
-  released(item: Saved): Promise<boolean>;
+  released(item: Signed): Promise<boolean>;
   /** Construct the native padded tree using current status pages and the issuer's approved signing service. */
   build(input: { slot: number; previous?: Publication; commitments: Hex[] }): Promise<{
     publication: Publication; anchorDigest: Hex; witnesses: object[]; queued: Hex[];
@@ -44,18 +48,39 @@ export function organizationMemberStation(p: MembershipStationPorts) {
   const read = <T>(key: string) => p.store.read(key) as Promise<T | null>;
   const batch = (slot: number) => read<Prepared>('batch:' + slot);
   const material = (id: string) => read<Material>('allocation:' + id);
-  const artifact = (id: string) => read<Saved>('signed:' + id);
+  const artifact = (id: string) => read<Stored>('signed:' + id);
+  const released = ({ reservation, bindingDigest, credential, commitment }: Signed) =>
+    p.released({ reservation, bindingDigest, credential, commitment });
+  const originalOrder = (item: Stored) => {
+    const order = parseStoredMembershipOrder(item.order, account.chainId, account.address);
+    return order && order.reservation === item.reservation && order.bindingDigest === item.bindingDigest &&
+      order.issuer === p.issuer && order.agreementDigest === agreementDigest &&
+      order.definitionDigest === p.definitionDigest && order.policyDigest === p.policyDigest ? order : null;
+  };
+  // No credential or opening here. The issuer still checks both parties' current decisions.
+  async function deliveryOrder(input: MembershipDeliveryRef): Promise<MembershipOrder | null> {
+    const ref = membershipDeliveryJobSchema.safeParse(input);
+    if (!ref.success || ref.data.agreementDigest !== agreementDigest) return null;
+    const item = await artifact(ref.data.reservation);
+    if (!item || item.reservation !== ref.data.reservation || item.bindingDigest !== ref.data.bindingDigest) return null;
+    return originalOrder(item);
+  }
 
   const allocation: MembershipSigningPorts['allocation'] = async id => {
     const { salt, slots } = await p.store.allocation(id);
     return { salt, handles: p.handles({ salt, slots }) };
   };
   const save: MembershipSigningPorts['save'] = async input => {
-    const item = structuredClone(input);
-    const { reservation, bindingDigest, credential, commitment } = item;
+    const copy = structuredClone(input);
+    const order = originalOrder(copy);
+    if (!order) return false;
+    const { reservation, bindingDigest, credential, commitment } = copy;
+    const item = Object.freeze({ reservation, bindingDigest, credential, commitment, order });
+    const utc = (at: number) => new Date(at * 1000).toISOString().replace('.000Z', 'Z');
     const signed = decodeAccountObject(credential);
     if (!signed || accountObjectFault('ApCredentialV1', signed) || signed.issuer !== p.issuer || signed.agreementDigest !== agreementDigest ||
         signed.definitionDigest !== p.definitionDigest || signed.policyDigest !== p.policyDigest ||
+        signed.validFrom !== utc(order.credentialValidFrom) || signed.validUntil !== utc(order.credentialValidUntil) ||
         !Array.isArray(signed.type) || signed.type.length !== 2 || signed.type[0] !== 'VerifiableCredential' ||
         signed.type[1] !== 'OrganizationMember') return false;
     const proof = signed.proof as Record<string, unknown>;
@@ -63,7 +88,7 @@ export function organizationMemberStation(p: MembershipStationPorts) {
     const claims = signed.credentialSubject as { id: string; organization: string; member: boolean };
     const who = typeof claims?.id === 'string' && parseDidPkhEip155(claims.id);
     if (!who || who.chainId !== account.chainId || who.address === account.address || claims.organization !== organization ||
-        claims.member !== true || Object.keys(claims).length !== 3) return false;
+        claims.id !== order.subject || claims.member !== true || Object.keys(claims).length !== 3) return false;
     const values = await material(reservation);
     if (!values || values.bindingDigest !== bindingDigest) return false;
     const { salt, slots } = values, handles = p.handles({ salt, slots });
@@ -71,9 +96,15 @@ export function organizationMemberStation(p: MembershipStationPorts) {
     if (!Array.isArray(entries) || entries.length !== 2 || entries[0]?.handle !== handles.revocation ||
         entries[1]?.handle !== handles.suspension ||
         accountAnchorCommitment({ agreementDigest: agreementDigest as Hex, issuer: p.issuer, salt,
-          securedDigest: accountDigest(signed) }) !== commitment || await p.released(item) !== true) return false;
-    await p.store.create('signed:' + reservation, item);
-    return true;
+          securedDigest: accountDigest(signed) }) !== commitment || await released(item) !== true) return false;
+    const prior = await p.store.createSignedOrRead(reservation, item);
+    if (!prior) return true;
+    // A lost acknowledgement may span a fresh observation. Retain the first order,
+    // including its exact timestamps. Never attach an order to an older signed artifact.
+    if (!('order' in prior)) return accountDigest(prior) === accountDigest({ reservation, bindingDigest, credential, commitment });
+    const first = originalOrder(prior as Stored);
+    return !!first && accountDigest(prior) === accountDigest({ ...item,
+      order: { ...order, observedAt: first.observedAt, freshUntil: first.freshUntil } });
   };
 
   async function prepare(d: MembershipDraft): Promise<Prepared | null> {
@@ -85,7 +116,7 @@ export function organizationMemberStation(p: MembershipStationPorts) {
     const eligible = await eachInOrder(d.jobs, async j => {
       const item = await artifact(j.reservation);
       return item && item.reservation === j.reservation && item.bindingDigest === j.bindingDigest &&
-        item.commitment === j.commitment && await p.released(item) === true ? item.commitment : null;
+        item.commitment === j.commitment && await released(item) === true ? item.commitment : null;
     });
     eligible.forEach((commitment, i) => {
       if (commitment) commitments.push(commitment);
@@ -127,5 +158,5 @@ export function organizationMemberStation(p: MembershipStationPorts) {
     const opening = encodeAccountObject({ salt: values.salt, slots: values.slots, witness });
     return { credential: item.credential, opening };
   }
-  return { allocation, save, stage, open };
+  return { allocation, save, stage, open, deliveryOrder };
 }

@@ -20,7 +20,7 @@ const identity = membershipScope(chainId, org, member, profile);
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); });
 
-async function fixture(cold = false) {
+async function fixture(cold = false, delivery: { issuer?: boolean; holder?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ap-authority-'));
   const open = () => new DatabaseSync(join(dir, 'ledger.sqlite'));
   const db = open();
@@ -45,9 +45,10 @@ async function fixture(cold = false) {
   const proof = await secureAccountBody('ApSubjectControlV1', challenge, pins.agreementDigest,
     { did: subject, custodyEpoch: 0, signTypedData: async () => '0x' + 'ab'.repeat(65) as `0x${string}` });
   const control = { challenge, statement: encodeAccountObject(proof) };
-  const approval = { ...situation, ...pins, scopeDigest, controlDigest: accountDigest(proof),
+  const choice = { delivery: 'after-publication' as const };
+  const approval = { ...situation, ...pins, scopeDigest, controlDigest: accountDigest(proof), ...(delivery.issuer && choice),
     validFrom: start - 5, validUntil: start + 300, credentialValidFrom: start, credentialValidUntil: start + 600 };
-  const consent = { ...settings, member, requestDigest, revision: 1, status: 'active' as const };
+  const consent = { ...settings, ...(delivery.holder && choice), member, requestDigest, revision: 1, status: 'active' as const };
   const interval = () => ({ observedAt: now.t, freshUntil: now.t + 60 });
   const consentRead = vi.fn(async (id: string, decision: string) =>
     id === requestDigest && decision === accountDigest(situation) ? consent : null);
@@ -69,7 +70,7 @@ async function fixture(cold = false) {
   };
   const build = () => createOrganizationMemberAuthority(p);
   const order = (overrides: Partial<MembershipOrder> = {}): MembershipOrder => {
-    const { status, admittedAt: _ts, validFrom, validUntil, ...claims } = approval;
+    const { status, admittedAt: _ts, validFrom, validUntil, delivery: _choice, ...claims } = approval;
     const evidence = { ...claims, approvalDigest: accountDigest(approval), consentDigest: accountDigest(consent), ...overrides };
     const reservation = accountDigest({ organization, member, membershipEpoch: evidence.membershipEpoch, profile, type: identity.credentialType });
     return { ...scope, ...evidence, ...interval(), reservation, bindingDigest: accountDigest({ reservation, evidence }) };
@@ -230,4 +231,118 @@ it('refuses to sign or return an artifact when the persisted allocation no longe
   expect(await service.revalidate(order)).toBeNull();
   expect(await service.authority.lookup(order)).toBeNull();
   expect(await service.authority.reserve(order, f.nonce)).toBe('refused');
+});
+
+const published = { state: 'published' as const, credential: 'private credential', opening: 'private opening' };
+async function delayed(issuer = true, holder = true) {
+  const f = await fixture(true, { issuer, holder });
+  const original = f.order();
+  const { reservation, bindingDigest, agreementDigest } = original;
+  const ref = { reservation, bindingDigest, agreementDigest };
+  expect(await f.authority.reserve(original, f.nonce)).toBe('reserved');
+  const rows = f.rows();
+  f.now.t += 70;
+  const control = vi.fn(async () => null);
+  const publication = vi.fn<OrganizationMemberAuthorityPorts['publication']>(async () => published);
+  const deliveryOrder = vi.fn(async () => original);
+  Object.assign(f.p, { publication, deliveryOrder, readControl: control });
+  return { ...f, publication, deliveryOrder, control, ref, original, rowsBefore: rows };
+}
+
+it('renews only the read window for an opted-in published credential after restart', async () => {
+  const f = await delayed();
+  const { refreshDelivery } = f.build();
+  expect(await f.revalidate(f.original)).toBeNull();
+  expect(await refreshDelivery(f.ref)).toEqual({ order: f.order(), credential: published.credential, opening: published.opening });
+  expect(f.deliveryOrder).toHaveBeenCalledWith(f.ref);
+  expect(f.publication).toHaveBeenCalledWith(f.order());
+  f.now.t = f.approval.validUntil - 1;
+  const last = await refreshDelivery(f.ref);
+  expect(last?.order).toEqual({ ...f.order(), freshUntil: f.approval.validUntil });
+  expect(f.original.observedAt).toBe(start);
+  expect(f.original.freshUntil).toBe(start + 60);
+  expect(f.rows()).toEqual(f.rowsBefore);
+  expect(f.control).not.toHaveBeenCalled();
+});
+
+it.each([[false, false], [false, true], [true, false]])(
+  'preserves manual release without both delivery choices (issuer %s, holder %s)', async (issuer, holder) => {
+    const f = await delayed(issuer, holder);
+    expect(await f.refreshDelivery(f.ref)).toBeNull();
+    expect(await f.currentDelivery(f.ref)).toBe(false);
+    expect(f.publication).not.toHaveBeenCalled();
+    expect(await f.authority.lookup(f.order())).toMatchObject(published);
+    // Adding either choice later changes a digest bound by the original reservation.
+    f.approval.delivery = f.consent.delivery = 'after-publication';
+    expect(await f.refreshDelivery(f.ref)).toBeNull();
+  });
+
+it('checks the agreement and durable nonce receipt before opening the issuer order', async () => {
+  const f = await delayed();
+  for (const change of [{ reservation: digest() }, { bindingDigest: digest() }, { agreementDigest: digest() }, { extra: true }])
+    expect(await f.refreshDelivery({ ...f.ref, ...change })).toBeNull();
+  f.p.ledger.exec('UPDATE membership_reservations SET revocation = (revocation + 1) % 131072');
+  expect(await f.refreshDelivery(f.ref)).toBeNull();
+  expect(f.deliveryOrder).not.toHaveBeenCalled();
+  expect(f.publication).not.toHaveBeenCalled();
+});
+
+it.each(['missing station', 'missing order', 'wrong binding', 'malformed observation', 'future observation',
+  'revised consent', 'changed approval', 'withdrawal', 'approval expired', 'ended roster', 'changed request',
+  'new membership epoch', 'revoked mandate', 'stale situation'])('withholds automatic release for %s', async reason => {
+  const f = await delayed();
+  if (reason === 'missing station') delete f.p.deliveryOrder;
+  if (reason === 'missing order') f.p.deliveryOrder = async () => null;
+  if (reason === 'wrong binding') f.p.deliveryOrder = async () => f.order({ controlDigest: digest() });
+  if (reason === 'malformed observation') f.p.deliveryOrder = async () => ({ ...f.original, freshUntil: start + 61 });
+  if (reason === 'future observation') f.p.deliveryOrder = async () =>
+    ({ ...f.original, observedAt: f.now.t + 1, freshUntil: f.now.t + 61 });
+  if (reason === 'revised consent') f.consent.revision++;
+  if (reason === 'changed approval') f.approval.validUntil--;
+  if (reason === 'withdrawal') f.withdraw(f.scopeDigest);
+  if (reason === 'approval expired') f.now.t = f.approval.validUntil;
+  if (reason === 'ended roster') f.note.endedAt = f.scope.admittedAt;
+  if (reason === 'changed request') f.request.requestDigest = digest();
+  if (reason === 'new membership epoch') f.approval.membershipEpoch = ++f.situation.membershipEpoch;
+  if (reason === 'revoked mandate') f.p.readMandate = async () => null;
+  if (reason === 'stale situation') f.p.readSituation = async () => ({ organization: identity.organization, subject: identity.subject, situation: f.situation,
+    observedAt: start, freshUntil: start + 60 });
+  expect(await f.refreshDelivery(f.ref)).toBeNull();
+  expect(await f.currentDelivery(f.ref)).toBe(false);
+  expect(f.publication).not.toHaveBeenCalled();
+  expect(f.control).not.toHaveBeenCalled();
+  expect(f.rows()).toEqual(f.rowsBefore);
+});
+
+it('requires fresh confirmed publication and fails closed on a withdrawal during the read', async () => {
+  const f = await delayed();
+  for (const result of [null, { state: 'reserved' as const }, { state: 'signed' as const }, { ...published, opening: '' }]) {
+    f.publication.mockResolvedValueOnce(result);
+    expect(await f.refreshDelivery(f.ref)).toBeNull();
+  }
+  f.publication.mockImplementationOnce(async () => { f.now.t += 60; return published; });
+  expect(await f.refreshDelivery(f.ref)).toBeNull();
+  f.publication.mockImplementationOnce(async () => { f.withdraw(f.scopeDigest); return published; });
+  expect(await f.refreshDelivery(f.ref)).toBeNull();
+  expect(await f.build().refreshDelivery(f.ref)).toBeNull();
+});
+
+it('propagates private dependency failures for a bounded retry', async () => {
+  const f = await delayed();
+  f.deliveryOrder.mockRejectedValueOnce(Error('vault unavailable'));
+  await expect(f.refreshDelivery(f.ref)).rejects.toThrow('vault unavailable');
+  f.publication.mockRejectedValueOnce(Error('history unavailable'));
+  await expect(f.refreshDelivery(f.ref)).rejects.toThrow('history unavailable');
+  expect(await f.refreshDelivery(f.ref)).toMatchObject({ order: f.order() });
+  expect(f.rows()).toEqual(f.rowsBefore);
+});
+
+it('rechecks both decisions before each write without a second release of the credential and opening', async () => {
+  const f = await delayed();
+  expect(await f.refreshDelivery(f.ref)).toMatchObject({ order: f.order() });
+  expect(await f.currentDelivery(f.ref)).toBe(true);
+  f.consent.revision++;
+  expect(await f.currentDelivery(f.ref)).toBe(false);
+  expect(f.publication).toHaveBeenCalledTimes(1);
+  expect(f.rows()).toEqual(f.rowsBefore);
 });

@@ -170,3 +170,96 @@ it('withholds a withdrawn job without delaying or disclosing other members in th
   expect(JSON.stringify(sent)).not.toContain(job(1).reservation);
   expect(state.next).toBe(130000);
 });
+
+it('retries handoff after a lost acknowledgment without another clock event or private data in the message', async () => {
+  const { publisher, state, reopen, ports, sent } = sample();
+  ports.automaticDelivery = true;
+  await publisher.arm();
+  expect(publisher.enqueue(job(1))).toBe(true);
+  expect(await publisher.drain(async () => { throw Error('no inclusion yet'); })).toBe(0);
+  const calls: object[] = [];
+  state.now = 100;
+  await publisher.alarm();
+  expect(await reopen().drain(async input => { calls.push(input); throw Error('acknowledgment lost'); })).toBe(0);
+  const count = await Promise.all([reopen(), reopen()].map(p => p.drain(async input => { calls.push(input); return true; })));
+  expect(count.sort()).toEqual([0, 1]);
+  const { reservation, bindingDigest } = job(1);
+  const ref = { agreementDigest, reservation, bindingDigest };
+  expect(calls).toEqual([ref, ref]);
+  expect(sent).toHaveLength(1);
+  expect(state.next).toBe(130000);
+  expect(reopen().receipt(job(1))?.state).toBe('published');
+});
+
+it('selects only fresh deliveries enabled at both intake and finality, never a withheld reservation', async () => {
+  const { publisher, state, ports, reopen } = sample();
+  const delivered: string[] = [];
+  const drain = () => reopen().drain(async d => { delivered.push(d.reservation); return true; });
+  await publisher.arm();
+  expect(publisher.enqueue(job(1))).toBe(true); // disabled by default
+  ports.automaticDelivery = true;
+  expect(publisher.enqueue(job(1))).toBe(true); // retry cannot change the election
+  expect(publisher.enqueue(job(2))).toBe(true);
+  state.now = 100;
+  await publisher.alarm();
+  ports.automaticDelivery = false;
+  expect(await drain()).toBe(0);
+  ports.automaticDelivery = true;
+  expect(await drain()).toBe(1);
+  expect(publisher.enqueue(job(3))).toBe(true);
+  ports.automaticDelivery = false;
+  state.now = 130;
+  await publisher.alarm();
+  ports.automaticDelivery = true;
+  expect(await drain()).toBe(0);
+  expect(publisher.enqueue({ ...job(4), credentialValidFrom: 130 })).toBe(true);
+  expect(publisher.enqueue({ ...job(5), credentialValidFrom: 130, credentialValidUntil: 170 })).toBe(true);
+  ports.stage = async d => ({ ...d, anchorDigest: hash(74), withheld: [job(4).reservation] });
+  state.now = 160;
+  await publisher.alarm();
+  state.now = 170;
+  expect(await drain()).toBe(0);
+  expect(delivered).toEqual([job(2).reservation]);
+});
+
+it('rolls back confirmation and delivery together, then recovers the same anchor', async () => {
+  const { publisher, state, ports, reopen, sent } = sample();
+  ports.automaticDelivery = true;
+  await publisher.arm();
+  expect(publisher.enqueue(job(1))).toBe(true);
+  state.now = 100;
+  const sql = ports.sql;
+  const broken = createMembershipPublisher({ ...ports, sql: { ...sql, exec(q, ...args) {
+    if (q.startsWith('UPDATE membership_clock SET slot=')) throw Error('interrupted transaction');
+    return sql.exec(q, ...args);
+  } } });
+  await expect(broken.alarm()).rejects.toThrow('interrupted transaction');
+  expect(publisher.receipt(job(1))?.state).toBe('queued');
+  expect(sql.exec('SELECT 1 FROM membership_delivery_outbox')).toHaveLength(0);
+  await reopen().alarm();
+  expect(publisher.receipt(job(1))?.state).toBe('published');
+  expect(await publisher.drain(async () => true)).toBe(1);
+  expect(sent).toHaveLength(1);
+});
+
+it('bounds the transfer and continues the public schedule even while the receiver is offline', async () => {
+  const { state, ports, reopen, sent } = sample();
+  ports.automaticDelivery = true;
+  ports.schedule.treeDepth = 5;
+  const publisher = reopen();
+  await publisher.arm();
+  for (let i = 1; i <= 17; i++) expect(publisher.enqueue(job(i))).toBe(true);
+  state.now = 100;
+  await publisher.alarm();
+  const pending: Array<() => void> = [];
+  const first = publisher.drain(() => new Promise(resolve => pending.push(() => resolve(false))));
+  expect(pending).toHaveLength(16);
+  state.now = 130;
+  await publisher.alarm();
+  expect(sent.map(s => s.slot)).toEqual([100, 130]);
+  for (const release of pending) release();
+  expect(await first).toBe(0);
+  expect(await publisher.drain(async () => true)).toBe(16);
+  expect(await publisher.drain(async () => true)).toBe(1);
+  expect(await publisher.drain(async () => true)).toBe(0);
+});

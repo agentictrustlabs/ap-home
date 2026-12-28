@@ -16,7 +16,10 @@ import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { organizationMemberVault } from './organization-member-vault.js';
-import { organizationMemberProviders, type OrganizationMemberEnv } from './organization-member-providers.js';
+import { organizationMemberProviders } from './organization-member-providers.js';
+import { deliverHomeMembership, type OrganizationMemberHomeEnv } from './organization-member-home.js';
+import type { MembershipDeliveryJob } from './organization-member-outbox.js';
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
 import { estateBadgeDeps } from './credential-issuer-deps.js';
 import { readerPurchaseGate, prepareReaderPurchase } from './reader-purchase.js';
@@ -396,7 +399,14 @@ import { chainSendsObject, withChainSends } from './chain-sends.js';
 import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
-export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberEnv {
+// Spec 470. A private service binding only. No Home session, HTTP route or grant acquisition.
+export class HomeMembershipDelivery extends WorkerEntrypoint<Env> {
+  deliver(ref: MembershipDeliveryJob) {
+    return deliverHomeMembership(this.env, ref, (owner, op, body) => callInteractionsInternal(this.env, owner, op, body));
+  }
+}
+
+export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberHomeEnv {
   /** Bound only to this estate's own Home verifier. No broker database binding. */
   HOLDER_HOME_AUTH?: { fetch(request: Request): Promise<Response> };
   /** Estate-private quota key. Never used for credential or account signatures. */
@@ -7932,8 +7942,12 @@ const estateRecordCall = (recordType: unknown, payload: unknown): boolean => {
 };
 export async function callInteractionsInternal(env: Env, principal: string, op: string, payload: unknown): Promise<Record<string, unknown>> {
   const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(principal.toLowerCase()));
+  const headers = internalHeaders(env);
+  const delivery = payload as { membershipDelivery?: boolean; recordType?: string } | null;
+  if (delivery?.membershipDelivery === true && /^credential\.issued:0x[0-9a-f]{64}$/.test(delivery.recordType ?? ''))
+    headers['x-ap-membership-receipt'] = '1';
   const res = await stub.fetch(new Request(`https://do/interactions/${principal.toLowerCase()}/${op}`, {
-    method: 'POST', headers: internalHeaders(env), body: JSON.stringify(payload),
+    method: 'POST', headers, body: JSON.stringify(payload),
   }));
   chargeBill(res.headers, op); // spec 396 W3 — the op's cost, onto the run's bill when one is open
   const out = (await res.json().catch(() => ({}))) as Record<string, unknown> & { ok?: boolean; error?: string };

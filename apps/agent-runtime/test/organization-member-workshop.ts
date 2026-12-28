@@ -103,7 +103,7 @@ export async function exerciseMembershipWorkshop(i: Workshop) {
   });
 
   // The verifier supplies its own stored request and its own current view of
-  // issuer authority and standing. Only a valid proof consumes the nonce.
+  // issuer recognition and credential status. Only a valid proof consumes the nonce.
   async function verify(q: Challenge, presentation: string, failure?: 'trust' | 'standing') {
     const evidence = await i.portsForOpening(i.delivery.opening, 'workshop');
     const readers = { ...evidence.ports };
