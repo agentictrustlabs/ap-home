@@ -30,7 +30,8 @@ export function namesRootFrom(v: { rpcUrl?: unknown; chainId?: unknown; registry
 
 /** The package client, told which root (if any) this deployment names. `AgentNamingClient` does the split itself. */
 export function rootedNamingClient(rootOf: () => NamesRoot | null): typeof PackageNamingClient {
-  return class AgentNamingClient extends PackageNamingClient {
+  // Not named `AgentNamingClient`: a bundler gives the parent that name, and the class would then extend itself.
+  return class RootedNamingClient extends PackageNamingClient {
     constructor(opts: AgentNamingClientOpts) {
       const root = rootOf();
       super(root ? { ...opts, root } : opts);
