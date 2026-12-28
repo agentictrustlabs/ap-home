@@ -4,15 +4,19 @@ AP1 development estate · 28 December 2026 · [Spec 470 release scope](../../spe
 
 ## What a person can try
 
-1. Start at [AP1 Home](https://ap1.agenticprimitives.net/) in a fresh browser profile. Select **Continue with email**. Use an address with no existing Home. A new browser profile alone cannot make an existing account new.
-2. Submit the code. The browser should show **Reserved account**, the agent address and elapsed time. The restricted cookie expires after 15 minutes. Signing in again with the same method should open the same address. The ordinary sign-in page offers email. The [private page](https://ap1.agenticprimitives.net/private-agent) also offers passkey and SIWE. A new method can create a different agent.
-3. In a different browser profile, sign in as a second private agent. Copy its agent address privately to the first person. From the email session, enter the display name and recipient, review them and choose **Approve one read**. Only the first agent can withdraw this grant. A display name is a field supplied by its owner.
-4. Send the owner address and grant ID privately to the recipient. Use **Read display name once**. A second read must fail. Repeat with a fresh grant and choose **Withdraw grant** before the recipient reads. The recipient must get no display name.
-5. To stay undeployed, sign out. **Set up full Home** requires a fresh same-agent proof and explicit deployment approval. Deployment is permanent and can incur fees. Custody changes, ordinary Home entitlements, estate credential issuance and public name registration use their existing checks.
+1. Start at [AP1 Home](https://ap1.agenticprimitives.net/) and select **Continue with email**. Use a new test email or an existing reserved address. An email already associated with a deployed account still opens its existing Home.
+2. Submit the code. Look for **Today**, the **Personal** label and elapsed time. Open **Security** to see the address, account DIDs and session expiry. The cookie lasts 15 minutes. For a passkey or Ethereum sign-in use the [private page](https://ap1.agenticprimitives.net/private-agent) and select **Open Home**. Use the same method each time to return to the same agent.
+3. Set a display name in **Profile**. Save a note in **Library**, edit it, then refresh and find it by title in **Search**. Try **Contacts**, **Tasks**, **Memory**, **Playbook** and the shortcut order in **Settings**. On a phone, **More** opens the full menu.
+4. **Credentials** can keep an existing supported credential for this agent. Review its contents before saving. Imported copies remain marked **Unverified**. Inspecting a presentation request keeps it on the device and sends no presentation.
+5. Sign a second private agent into another browser profile. Copy its address privately to the first person. In the email session, open **Grants**, enter the display name and recipient, review them and choose **Approve one read**.
+6. Send the owner address and grant ID privately to the recipient. In **Grants**, choose **Read display name once**. A second read must fail. Repeat with a fresh grant and choose **Withdraw grant** before the recipient reads. The recipient must get no display name.
+7. Sign out and reconnect. The same records should be present. Deployment is optional. **Security** → **Review deployment** requires explicit approval and fresh proof for the same agent. Deployment is permanent and can incur fees. Custody changes, ordinary Home entitlements, estate credential issuance and public name registration keep their existing checks.
 
 ## Release boundaries
 
-The private session can read its own summary, sign out and exercise the scoped display-name grant. Only an email owner can issue one. A passkey or SIWE agent can receive one. A session conveys no general delegation, signing or vault access. The gate stores signed grants and enrollment records encrypted in the estate vault. Private sign-in alone does not issue credentials. The separate [public Home routing policy](private-home-routing.md) still governs ordinary Home publication.
+The [personal Home](../../specs/470-agent-home-portal.md) session can manage encrypted [owner records](../../specs/470-private-home-records.md), read its own summary, sign out and exercise the scoped display-name grant. A profile and preferences each have one live record. Each other collection has up to 50 records with a 32 KiB body limit. Personal contacts are private entries and playbooks are drafts. After deployment, the same agent can access the read-only archive in **Records** with a current custody-grade session.
+
+The display-name grant permits a single read for 15 minutes. Only an email owner can issue one. A passkey or SIWE agent can receive one. A session conveys no general delegation, signing or vault access. The gate stores signed grants and enrollment records encrypted in the estate vault. Private sign-in alone does not issue credentials. The separate [public Home routing policy](private-home-routing.md) still governs ordinary Home publication.
 
 The gate asks the runtime for a verified town checkpoint. Every account proof runs on pinned chain state through a read-only simulation. If the node advances while seals are checked, the runtime can wait for a newer verified checkpoint and repeat all checks once. A stale or conflicting observation, denied signature or missing service withholds the operation. No operator should submit a transaction as a retry. Only the initial account configuration can be used before deployment.
 
@@ -22,9 +26,34 @@ Deploy the AP1 vault and runtime before the private service in `apps/agent-runti
 
 For a repair, preserve the private ledger, enrollment digests, grant withdrawals, vault objects and key references. Keep the Home binding and required flag together. Rolling Home back to a pre-pilot build after enrollment could send a reserved agent through automatic deployment. Use a gate-aware build and keep sign-in unavailable on an uncertain state until verified. Never copy session cookies, email codes, person identifiers or credential bodies into release records.
 
-## Live verification on 28 December 2026
+## Personal Home release on 28 December 2026
 
-| AP1 service | Active version |
+| AP1 service | Version |
+| --- | --- |
+| Home | `54e1ad3b-4b21-4bcf-b9b1-f918717e9c68` |
+| Private agent | `a028a667-c3d8-48bc-b75b-de60ed12640d` |
+| Runtime | `cfe02a87-ab5d-40e0-84b1-d4df95125709` |
+| Vault | `d7491fbb-5f73-458c-bae9-7c3663996a5f` |
+
+The Vault and private agent releases used `a7856f16`. The Home release used `485d5836`, including the subsequent upstream app permission changes. The runtime stayed at its existing version. For rollback, restore the previous gate-aware Home first. Preserve the encrypted records and their ledger even when the earlier interface cannot display them.
+
+Chromium opened Today directly from an email code. The times below measure isolated AP1 trials on a synthetic email agent and a different virtual passkey agent. Email timings exclude mail delivery and typing.
+
+| Check | Result |
+| --- | --- |
+| First code submission to Today | 11.70 s, including 9.54 s to the email verification response |
+| Return in a new browser context | 9.10 s and 9.31 s to Today |
+| Profile, note and revised note saves | 2.47 s, 2.33 s and 2.51 s |
+| Credential copy | A synthetic file stayed unverified. Its text survived storage unchanged. Removal succeeded. |
+| One-read grant | Withdrawal took 0.13 s. Reading after withdrawal failed. A second grant returned the field once in 6.48 s and rejected replay. |
+| Isolation | A separate passkey agent could neither select the owner nor open the note by ID. The original agent recovered the edited note across sign-ins and deletion survived refresh. |
+| Account state | Chain reads confirmed both agents were undeployed after sharing. |
+
+The browser guard initially blocked an empty warm-up POST to `/a2a/custody/ready`. The runtime reads public keys and the block height there. The last return trial included this call. The tests exercised mobile navigation and left deployment unapproved. The archive has automated coverage with simulated deployed state. Real deployment and migration were outside the live trial. Results describe individual requests, without load testing.
+
+## Earlier private sign-in pilot on 28 December 2026
+
+| AP1 service | Pilot version |
 | --- | --- |
 | Home | `f0c250be-c0d8-4683-9bc0-ca82b2488a57` |
 | Private agent | `7f01335a-d314-447b-a560-7fd419524a94` |
