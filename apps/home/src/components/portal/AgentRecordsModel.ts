@@ -1,3 +1,4 @@
+import type { ImpactContactProfile } from '../../profile-store';
 import { CHAIN_ID } from '../../lib/chain';
 import { privateRecord, privateBodyBytes, privateRecordCapacity, type PrivateRecord, type PrivateRecordMeta } from '@ap-home/shared/private-agent';
 
@@ -13,15 +14,22 @@ type Definition = {
   heading: string; subject: string; titleLabel: string; example: string; description: string;
   fields: Field[];
 };
+// Keep this personal record a subset of Home's person profile. The display
+// name is the record title, independent of any published agent name.
+const profileFields = [
+  { key:'location', label:'Location' },
+  { key:'about', label:'About you', type:'area', rows:5, placeholder:'A line about you' },
+] satisfies (Field & {key:keyof ImpactContactProfile})[];
+
+// Read the original fixed shape for existing records and backups only.
+// Its additional values must survive edits but never become form controls.
+const originalProfileFields: Field[] = [...profileFields, {key:'pronouns',label:''}, {key:'timeZone',label:''}];
+
 export const definitions: Record<RecordKind, Definition> = {
   profile: {
     heading: 'Profile', subject: 'profile', titleLabel: 'Display name', example: 'How you like to be addressed',
     description: 'Keep your personal details here. Saving this profile leaves your public name and sign-in details unchanged.',
-    fields: [
-      { key:'pronouns', label:'Pronouns' }, { key:'location', label:'Location' },
-      { key:'timeZone', label:'Time zone', placeholder:'America/Denver' },
-      { key:'about', label:'About me', type:'area', rows:5 },
-    ],
+    fields: profileFields,
   },
   contact: {
     heading: 'Contacts', subject: 'contact', titleLabel: 'Name', example: 'Person or organization',
@@ -72,7 +80,13 @@ export const definitions: Record<RecordKind, Definition> = {
 
 export const MAX_BYTES = privateBodyBytes;
 export const utf8Size = (value:string) => new TextEncoder().encode(value).length;
-export const encodeFields = (kind:RecordKind, fields:Values) => JSON.stringify({version:1,kind,fields});
+export function encodeFields(kind:RecordKind, fields:Values) {
+  if (kind === 'profile' && !fields.pronouns && !fields.timeZone) {
+    const { location, about } = fields;
+    return JSON.stringify({version:2, kind, fields:{location, about}});
+  }
+  return JSON.stringify({version:1,kind,fields});
+}
 export const contactBody = (agent:string, notes='') =>
   encodeFields('contact', {organization:'',email:'',phone:'',agent,notes});
 export const blankFields = (kind:RecordKind):Values =>
@@ -89,9 +103,10 @@ export const validTitle = (s:string) => !!s.trim() && s.length<=120 && singleLin
 export function readFields(kind: RecordKind, body: string): Values {
   if (!Object.hasOwn(definitions,kind) || utf8Size(body)>MAX_BYTES) return invalid();
   const data:unknown = JSON.parse(body);
-  const schema = definitions[kind].fields;
-  if (!exact(data,['version','kind','fields']) || data.version!==1 || data.kind!==kind ||
-      !exact(data.fields,schema.map(f=>f.key))) return invalid();
+  if (!exact(data,['version','kind','fields']) || data.kind!==kind ||
+      (data.version!==1 && !(kind==='profile' && data.version===2))) return invalid();
+  const schema = kind==='profile' && data.version===1 ? originalProfileFields : definitions[kind].fields;
+  if (!exact(data.fields,schema.map(f=>f.key))) return invalid();
   for (const field of schema) {
     const v = data.fields[field.key];
     if (field.type==='checkbox') {

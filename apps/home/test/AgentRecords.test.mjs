@@ -200,3 +200,48 @@ test('a partial restore stops, search opens only a listed ID, and stale results 
   await expect(page.getByText(/no longer in your records/)).toBeVisible();
   assert.deepEqual(calls.filter(c=>c.action==='get').map(c=>c.id),[first.id]);
 });
+
+test('the private profile uses Home fields and keeps earlier values private across edit and restore',async t=>{
+  const {page,records,button,show}=await fixture(t);
+  const fields={location:'Boulder',about:'Reader',pronouns:'old private text',timeZone:'old setting'};
+  const original={id:crypto.randomUUID(),revision:1,title:'Example',body:JSON.stringify({version:1,kind:'profile',fields})};
+  records.set('profile',new Map([[original.id,original]]));
+  await show('profile');
+  await button('Example').click();
+  await expect(page.getByText('Reader',{exact:true})).toBeVisible();
+  await expect(page.getByText(/old private text|old setting|pronouns|time zone/i)).toHaveCount(0);
+  await button('Edit').click();
+  await expect(page.getByLabel(/pronouns|time zone/i)).toHaveCount(0);
+  await expect(page.getByLabel('Location')).toHaveValue(fields.location);
+  await page.getByLabel('About you').fill('Updated');
+  await button('Save profile').click();
+  await expect(page.getByText('Saved.',{exact:true})).toBeVisible();
+  const changed=records.get('profile').get(original.id);
+  assert.equal(changed.revision,2);
+  assert.deepEqual(JSON.parse(changed.body).fields,{...fields,about:'Updated'});
+  await button('Delete').click();
+  await button('Confirm deletion').click();
+  await button('New profile').click();
+  await expect(page.getByLabel(/pronouns|time zone/i)).toHaveCount(0);
+  await page.getByPlaceholder('How you like to be addressed').fill('New name');
+  await page.getByLabel('Location').fill('Denver');
+  await button('Save profile').click();
+  await expect(page.getByText('Saved.',{exact:true})).toBeVisible();
+  const current=[...records.get('profile').values()][0];
+  assert.deepEqual(JSON.parse(current.body),{version:2,kind:'profile',fields:{location:'Denver',about:''}});
+  await button('Delete').click();
+  await button('Confirm deletion').click();
+  await page.locator('summary').click();
+  const restore=async record=>page.locator('input[type=file]').setInputFiles({
+    name:'copy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({
+      version:1,agent,chainId:34348,kind:'profile',exportedAt:new Date().toISOString(),records:[record],
+    }))});
+  await restore({...original,body:JSON.stringify({version:2,kind:'profile',fields})});
+  await expect(page.getByText(/Could not verify/)).toBeVisible();
+  await restore(original);
+  await button('Restore copies').click();
+  await button('Example').click();
+  await expect(page.getByText('Reader',{exact:true})).toBeVisible();
+  await expect(page.getByText(/old private text|old setting|pronouns|time zone/i)).toHaveCount(0);
+  assert.equal([...records.get('profile').values()][0].body,original.body);
+});
