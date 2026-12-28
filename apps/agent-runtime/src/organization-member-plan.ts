@@ -20,6 +20,7 @@ const input = z.strictObject({
     home: worker, finality: worker, evidence: worker, approver: worker, device: worker,
     allocation: worker, station: worker, batches: worker, observer: worker,
     records: z.record(z.enum(roles), worker),
+    boundHolders: z.record(z.enum([...roles, 'issuer', 'home']), worker).optional(),
   }),
   automaticDelivery: z.boolean(),
 });
@@ -28,6 +29,7 @@ export function membershipInstallationPlan(value: unknown, now: number) {
   const fail = (): never => { throw Error('membership_plan_refused'); };
   try {
     const { prefix, pilot: s, schedule, grant, ask, sources, services: b, automaticDelivery } = input.parse(value);
+    if (!!s.boundHolder !== !!b.boundHolders) return fail();
     const c = membershipCustodySettings(JSON.stringify(s), JSON.stringify(grant));
     if (!Number.isSafeInteger(now) || now >= c.validUntil || c.validFrom >= c.validUntil ||
         schedule.agreementDigest !== s.agreementDigest || schedule.maxCredentialDelaySeconds !== s.maxAnchorDelaySeconds ||
@@ -39,10 +41,13 @@ export function membershipInstallationPlan(value: unknown, now: number) {
         ask.enforcers.delegationManager !== c.enforcers.delegationManager || ask.actor === s.org) return fail();
     const at = (role: string) => prefix + '-' + role;
     const privateNames = [at('issuer'), at('custody'), at('mandate'), ...roles.map(at), ...Object.values(b.records),
+      ...Object.values(b.boundHolders ?? {}),
       b.home, b.finality, b.evidence, b.approver, b.device, b.allocation, b.station, b.batches, b.observer];
     if (new Set(privateNames).size !== privateNames.length) return fail();
     const service = (binding: string, name: string, entrypoint?: string) =>
       ({ binding, service: name, ...(entrypoint && { entrypoint }) });
+    const holderServices = (role: (typeof roles)[number] | 'issuer' | 'home') => b.boundHolders
+      ? [service('ORGANIZATION_MEMBER_BOUND_HOLDER', b.boundHolders[role])] : [];
     const finality = service('TOWN_FINALITY', b.finality);
     const manifest = (name: string, main: string, services: ReturnType<typeof service>[],
       objects: Record<string, string> = {}) => ({
@@ -59,7 +64,7 @@ export function membershipInstallationPlan(value: unknown, now: number) {
       if (r.role !== role || r.chainId !== s.chainId || r.pilotDigest !== pilotDigest || r.genesisHash !== c.genesisHash ||
           r.townEpoch !== c.townEpoch || accountDigest(r.approvedAccounts) !== accountDigest(sources.church.approvedAccounts)) return fail();
       return manifest(at(role), 'organization-member-source-worker', [
-        finality, service('PRIVATE_RECORDS', b.records[role]),
+        finality, service('PRIVATE_RECORDS', b.records[role]), ...holderServices(role),
         ...(role === 'church' ? [service('CHURCH_VAULT', b.home, 'HomeMembershipChurchVault')] : []),
         ...(role === 'holder' ? [] : [service('MANDATE_VERIFIER', at('mandate'),
           role === 'decisions' ? 'MembershipAskBind' : 'MembershipAskRead')]),
@@ -74,6 +79,7 @@ export function membershipInstallationPlan(value: unknown, now: number) {
       service('ISSUER_ALLOCATION', b.allocation), service('PRIVATE_APPROVER', b.approver), service('KEY_DEVICE', b.device),
     ], { CUSTODY_RELEASES: 'MembershipCustodyDO' });
     const issuer = manifest(at('issuer'), 'organization-member-worker', [
+      ...holderServices('issuer'),
       service('CHURCH_READS', at('church'), names.church), service('HOLDER_READS', at('holder'), names.holder),
       signer, service('ISSUER_CUSTODY', at('custody'), 'MembershipCustody'),
       service('ISSUER_STATION', b.station), service('PRIVATE_BATCHES', b.batches), service('HOLDER_OBSERVER', b.observer),
@@ -83,7 +89,9 @@ export function membershipInstallationPlan(value: unknown, now: number) {
       ...(automaticDelivery ? { DELIVERIES: 'MembershipDeliveryDO' } : {}) });
     return {
       result: 'plan-only', workers: [...sourcePlans, mandate, custody, issuer],
+      stationBindings: [service('PUBLICATION_CHECK', at('issuer'), 'MembershipPublicationCheck')],
       homeBindings: [
+        ...holderServices('home'),
         service('ORGANIZATION_MEMBER_AUTHORITY', at('issuer'), 'MembershipAuthority'),
         service('ORGANIZATION_MEMBER_HOLDER', at('issuer'), 'MembershipHolder'),
         service('ORGANIZATION_MEMBER_SIGNER', at('issuer'), 'MembershipSigner'),

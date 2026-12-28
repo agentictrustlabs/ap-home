@@ -2,9 +2,10 @@
 import { z } from 'zod';
 import { allocateStatusListIndex, MIN_STATUS_LIST_ENTRIES } from '@agenticprimitives/verifiable-credentials';
 import {
-  accountDigest, decodeAccountObject, parseDidPkhEip155, verifyAccountSubjectControl,
+  accountDigest, decodeAccountObject, parseDidPkhEip155,
 } from '@agenticprimitives/verifiable-credentials/account';
 import { CREDENTIAL_ISSUE_CAPABILITY } from './credential-issue.js';
+import { verifyMembershipControl, membershipWrapper, type MembershipBoundHolderReader } from './organization-member-bound.js';
 import { membershipRecordKey } from './org-membership-record.js';
 import { organizationMemberConsentSchema } from './organization-member-holder.js';
 import { authorization, roster } from './organization-member-issue.js';
@@ -53,6 +54,7 @@ const publication = z.discriminatedUnion('state', [
  * A null or failed read is never evidence of consent, approval or an absent reservation. */
 export interface OrganizationMemberAuthorityPorts {
   pilot: string;
+  boundHolder?: MembershipBoundHolderReader;
   ledger: MembershipSql;
   now(): number;
   readRecord(org: string, key: string): Promise<unknown>;
@@ -64,6 +66,8 @@ export interface OrganizationMemberAuthorityPorts {
   readMandate(scope: Scope): Promise<z.input<typeof mandate> | null>;
   /** Require the holder's independent view of the identical epoch and both decision digests. */
   consent(requestDigest: string, situationDigest: string): ReturnType<MemberHolder['consent']>;
+  /** Private holder confirmation of the exact challenge covered by the signed receipt. */
+  confirmControl?(scopeDigest: string, requestDigest: string, consentDigest: string, challengeDigest: string): Promise<boolean>;
   readControl(scope: Scope): ReturnType<OrganizationMemberAuthority['control']>;
   readAccountSignature: OrganizationMemberAuthority['readAccountSignature'];
   /** Recover the exact original order from the issuer's protected signed artifact. */
@@ -117,6 +121,8 @@ export function parseStoredMembershipOrder(value: unknown, chainId: number, org:
 export function createOrganizationMemberAuthority(p: OrganizationMemberAuthorityPorts) {
   const s = pilot.parse(JSON.parse(p.pilot));
   if (s.validFrom >= s.validUntil ||
+      (s.boundHolder && (typeof p.boundHolder?.readBoundHolderSignature !== 'function' ||
+        typeof p.confirmControl !== 'function')) ||
       [p.now, p.readSituation, p.readRecord, p.readApproval, p.readMandate, p.readControl, p.consent,
         p.readAccountSignature, p.publication].some(f => typeof f !== 'function')) throw Error('membership_authority_unconfigured');
   const db = p.ledger;
@@ -227,6 +233,25 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
       slots: { revocation: row.revocation, suspension: row.suspension } };
   }
 
+  // Only a private station holding the signed artifact calls this at sealing.
+  // A fresh observation can permit publication of an existing commitment.
+  // Never return the refreshed order or permit another signature or delivery.
+  async function currentPublication(input: MembershipOrder): Promise<boolean> {
+    try {
+      const order = parseStoredMembershipOrder(input, s.chainId, org);
+      const t = p.now();
+      if (!order || !live(t) || order.observedAt > t || order.credentialValidFrom > t ||
+          order.credentialValidUntil <= t || order.agreementDigest !== s.agreementDigest) return false;
+      const receipt = reservationReceipt(order);
+      if (!receipt || withdrawn(order.scopeDigest)) return false;
+      const checked = await matchingEvidence(order);
+      if (!checked) return false;
+      const { observedAt, freshUntil } = checked.observation;
+      return !!parse({ ...order, observedAt, freshUntil }) && !withdrawn(order.scopeDigest) &&
+        reservationReceipt(order)?.receipt === receipt.receipt;
+    } catch { return false; }
+  }
+
   // Private delivery only. The reference never permits signing, consuming another challenge
   // or changing the original decision. Unavailable services throw so the caller can retry.
   async function checkDelivery(input: MembershipDeliveryRef) {
@@ -266,7 +291,7 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
   }
 
   const reader: OrganizationMemberAuthority['readAccountSignature'] = async q => {
-    if (!live(p.now()) || q.chainId !== s.chainId || q.at !== 'head' || !participant(q.address))
+    if (s.boundHolder || !live(p.now()) || q.chainId !== s.chainId || q.at !== 'head' || !participant(q.address))
       return { kind: 'unread', reason: 'outside_approved_scope' };
     const answer = await p.readAccountSignature(q);
     const now = p.now();
@@ -276,6 +301,13 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
     return answer;
   };
 
+  async function approvedChallenge(order: MembershipOrder, challengeDigest: string) {
+    if (!s.boundHolder) return true;
+    const { profile, credentialType, organization, issuer, subject } = order;
+    const scope = { profile, credentialType, organization, issuer, subject };
+    return await p.confirmControl?.(accountDigest(scope), order.requestDigest, order.consentDigest, challengeDigest) === true;
+  }
+
   const control: OrganizationMemberAuthority['control'] = async input => {
     const order = parse(input);
     if (!order || stored(order)) return null;
@@ -284,12 +316,15 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
     const answer = await p.readControl(scopeOf(order));
     if (!answer?.challenge || withdrawn(order.scopeDigest) || p.now() >= deadline ||
         typeof answer.statement !== 'string' || answer.statement.length > 131072) return null;
-    const { challenge, statement } = answer;
+    const { challenge, statement, wrapper } = answer;
+    if (s.boundHolder ? !membershipWrapper.safeParse(wrapper).success : wrapper !== undefined) return null;
     const body = decodeAccountObject(statement);
     if (!body || accountDigest(body) !== order.controlDigest || challenge.subject !== order.subject ||
         challenge.issuer !== order.issuer || challenge.definitionDigest !== order.definitionDigest ||
-        challenge.agreementDigest !== s.agreementDigest || challenge.expires <= p.now()) return null;
-    return { challenge: { ...challenge }, statement };
+        challenge.agreementDigest !== s.agreementDigest || challenge.expires <= p.now() ||
+        !await approvedChallenge(order, accountDigest(challenge)) || p.now() >= Math.min(challenge.expires, deadline) ||
+        withdrawn(order.scopeDigest)) return null;
+    return { challenge: { ...challenge }, statement, ...(wrapper && { wrapper }) };
   };
 
   const reserve: OrganizationMemberAuthority['reserve'] = async (input, nonce) => {
@@ -300,8 +335,8 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
     const { challenge, statement } = answer;
     let verifiedAt: number | undefined;
     const decision: { value: 'reserved' | 'conflict' | 'refused' } = { value: 'refused' };
-    const proof = await verifyAccountSubjectControl({
-      challenge, statement, agreement: agreement(s, order.organization),
+    const proof = await verifyMembershipControl(s, p.boundHolder, {
+      challenge, statement, wrapper: answer.wrapper, agreement: agreement(s, order.organization),
       ports: { now: () => p.now(), accounts: { async readAccountSignature(query) {
           const answer = await reader(query);
           if (answer.kind === 'smart-agent') verifiedAt = answer.block.timestamp;
@@ -316,8 +351,10 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
             allocateStatusListIndex({ isAllocated: index =>
               db.exec('SELECT 1 FROM membership_reservations WHERE suspension = ?', index).length !== 0 }),
           ]);
-          const [deadline, latest] = await Promise.all([validate(order), p.readControl(scopeOf(order))]);
-          if (!deadline || !latest?.challenge || latest.statement !== statement ||
+          const [deadline, latest, confirmed] = await Promise.all([
+            validate(order), p.readControl(scopeOf(order)), approvedChallenge(order, accountDigest(challenge)),
+          ]);
+          if (!confirmed || !deadline || !latest?.challenge || latest.statement !== statement || latest.wrapper !== answer.wrapper ||
               accountDigest(latest.challenge) !== accountDigest(challenge)) return { kind: 'refused' };
           decision.value = db.transaction(() => {
             const t = p.now();
@@ -333,7 +370,7 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
           });
           return { kind: decision.value === 'reserved' ? 'consumed' : 'refused' };
         } },
-    });
+    }, block => { verifiedAt = block.timestamp; });
     return proof.result === 'valid' ? decision.value : decision.value === 'conflict' ? 'conflict' : 'refused';
   };
 
@@ -359,5 +396,5 @@ export function createOrganizationMemberAuthority(p: OrganizationMemberAuthority
       return { reservation, bindingDigest, ...result.data };
     },
   };
-  return { authority, revalidate, withdraw, refreshDelivery, currentDelivery };
+  return { authority, revalidate, withdraw, refreshDelivery, currentDelivery, currentPublication };
 }

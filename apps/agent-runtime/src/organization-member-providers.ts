@@ -1,10 +1,12 @@
 // Spec 470 §5. Direct PKH pilot. RPC bindings are private services, each under its own grant.
 // The runtime never holds an account key or asks the issuer to verify its own delivery.
 import { z } from 'zod';
+import { boundMembershipAgreement } from '@ap-home/shared/membership-exchange';
+import { boundMembershipPins, verifyMembershipControl, type MembershipBoundHolderReader, type MembershipControl } from './organization-member-bound.js';
 import type { ClaimDeposit } from './organization-member-vault.js';
 import {
-  accountDigest, decodeAccountObject, verifyAccountSubjectControl,
-  type AccountAgreementPins, type AccountExchangePorts, type AccountSubjectControlBody,
+  accountDigest, decodeAccountObject,
+  type AccountAgreementPins, type AccountExchangePorts,
 } from '@agenticprimitives/verifiable-credentials/account';
 import type { OrganizationMemberIssuer } from './organization-member-issue.js';
 import type { OrganizationMemberRequester } from './organization-member-request.js';
@@ -25,7 +27,8 @@ export const pilot = z.strictObject({
   chainId: z.int().positive(), org: membershipAddress, ...pins,
   termsContext: z.string().min(1).max(256), maxHeadAgeSeconds: seconds.positive(), maxAnchorDelaySeconds: seconds.positive(),
   participants: z.array(digest).min(1).max(32), validFrom: seconds, validUntil: seconds,
-});
+  boundHolder: boundMembershipPins.optional(),
+}).refine(p => !p.boundHolder || boundMembershipAgreement(p.boundHolder) === p.agreementDigest);
 type Pilot = z.output<typeof pilot>;
 
 // A protected service independently resolves the signed approval and the current organization
@@ -54,7 +57,7 @@ const state = z.discriminatedUnion('state', [
 export interface OrganizationMemberAuthority {
   observe(scope: ApprovalScope): Promise<z.input<typeof observation> | null>;
   /** Original issuer-created challenge, privately paired with this approved holder response. */
-  control(order: Order): Promise<{ challenge: AccountSubjectControlBody; statement: string } | null>;
+  control(order: Order): Promise<MembershipControl | null>;
   readAccountSignature: AccountExchangePorts['accounts']['readAccountSignature'];
   lookup(order: Order): Promise<z.input<typeof state> | null>;
   /** Compare the current mandate, approval, request, consent and issuer nonce under the same transaction. Persist the
@@ -68,6 +71,7 @@ export interface MemberHolder extends Omit<OrganizationMemberHolderPorts, 'now' 
 }
 export interface OrganizationMemberEnv {
   ORGANIZATION_MEMBER_PILOT?: string;
+  ORGANIZATION_MEMBER_BOUND_HOLDER?: MembershipBoundHolderReader;
   ORGANIZATION_MEMBER_AUTHORITY?: OrganizationMemberAuthority;
   ORGANIZATION_MEMBER_HOLDER?: MemberHolder;
   /** Separate key-service release gate. Revalidate evidence and use the reserved body exactly once.
@@ -96,7 +100,8 @@ export function organizationMemberProviders(
   let s: Pilot;
   try { s = pilot.parse(JSON.parse(setting)); } catch { return {}; }
   const live = (t: number) => Number.isSafeInteger(t) && s.validFrom <= t && t < s.validUntil;
-  if (s.chainId !== chainId || !live(now())) return {};
+  if (s.chainId !== chainId || !live(now()) ||
+      (s.boundHolder && !env.ORGANIZATION_MEMBER_BOUND_HOLDER?.readBoundHolderSignature)) return {};
 
   function participant(scope: Scope) {
     const who = membershipAddress.safeParse(scope.subject.split(':').at(-1));
@@ -168,8 +173,8 @@ export function organizationMemberProviders(
     const body = decodeAccountObject(statement);
     if (!body || accountDigest(body) !== order.controlDigest || challenge.issuer !== order.issuer ||
         challenge.subject !== order.subject || challenge.definitionDigest !== s.definitionDigest) return false;
-    const verified = await verifyAccountSubjectControl({
-      challenge, statement, agreement: agreement(s, order.organization),
+    const verified = await verifyMembershipControl(s, env.ORGANIZATION_MEMBER_BOUND_HOLDER, {
+      challenge, statement, wrapper: input.wrapper, agreement: agreement(s, order.organization),
       ports: { now, accounts: { readAccountSignature: q => authority!.readAccountSignature(q) },
         async consumeChallenge(q) {
           if (q.kind !== 'subject-control' || q.nonce !== challenge.nonce || now() >= Math.min(order.freshUntil, challenge.expires)) return { kind: 'refused' };

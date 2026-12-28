@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
+import { serializeErc6492Signature, type Hex } from 'viem';
+import { boundMembershipAgreement } from '@ap-home/shared/membership-exchange';
+import type { MembershipBoundHolderReader } from '../src/organization-member-bound.js';
 import {
   accountDigest, encodeAccountObject, newAccountAnchorSalt as digest, secureAccountBody,
 } from '@agenticprimitives/verifiable-credentials/account';
@@ -20,7 +23,7 @@ const identity = membershipScope(chainId, org, member, profile);
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); });
 
-async function fixture(cold = false, delivery: { issuer?: boolean; holder?: boolean } = {}) {
+async function fixture(cold = false, delivery: { issuer?: boolean; holder?: boolean } = {}, bound = false) {
   const dir = mkdtempSync(join(tmpdir(), 'ap-authority-'));
   const open = () => new DatabaseSync(join(dir, 'ledger.sqlite'));
   const db = open();
@@ -29,9 +32,11 @@ async function fixture(cold = false, delivery: { issuer?: boolean; holder?: bool
   const now = { t: start };
   const requestDigest = digest(), mandateDigest = digest();
   const pins = { agreementDigest: digest(), definitionDigest: digest(), policyDigest: digest() };
+  const holderPins = { profile: 'ap-bound-holder-v1', baseAgreementDigest: pins.agreementDigest, policyDigest: digest() };
+  if (bound) pins.agreementDigest = boundMembershipAgreement(holderPins);
   const settings = { org, chainId, profile, ...pins, termsContext: 'urn:test:membership',
     maxHeadAgeSeconds: 20, maxAnchorDelaySeconds: 40, validFrom: start - 100, validUntil: start + 1800 };
-  const pilot = { ...settings, participants: [accountDigest(identity)], type: 'ap.organization-member-pilot.v1' };
+  const pilot = { ...settings, ...(bound && { boundHolder: holderPins }), participants: [accountDigest(identity)], type: 'ap.organization-member-pilot.v1' };
   const scope = { ...identity, steward, mandateDigest, requestDigest, admittedAt: new Date((start - 80) * 1000).toISOString() };
   const { issuer, subject, organization, admittedAt } = scope;
   const scopeDigest = accountDigest(scope);
@@ -44,7 +49,13 @@ async function fixture(cold = false, delivery: { issuer?: boolean; holder?: bool
     nonce: digest(), created: start, expires: start + 60 };
   const proof = await secureAccountBody('ApSubjectControlV1', challenge, pins.agreementDigest,
     { did: subject, custodyEpoch: 0, signTypedData: async () => '0x' + 'ab'.repeat(65) as `0x${string}` });
-  const control = { challenge, statement: encodeAccountObject(proof) };
+  const wrap = (data: Hex) => serializeErc6492Signature({
+    address: ('0x' + 'd'.repeat(40)) as Hex, data, signature: proof.proof.proofValue,
+  });
+  const control = { challenge, statement: encodeAccountObject(proof), ...(bound && { wrapper: wrap('0x11223344') }) };
+  const accepted = { kind: 'verified', custodyEpoch: 0, deployed: false, path: 'simulated-6492',
+    block: { hash: digest(), number: 23n, timestamp: start } } as const;
+  const readBound = vi.fn<MembershipBoundHolderReader['readBoundHolderSignature']>(async () => accepted);
   const choice = { delivery: 'after-publication' as const };
   const approval = { ...situation, ...pins, scopeDigest, controlDigest: accountDigest(proof), ...(delivery.issuer && choice),
     validFrom: start - 5, validUntil: start + 300, credentialValidFrom: start, credentialValidUntil: start + 600 };
@@ -54,6 +65,10 @@ async function fixture(cold = false, delivery: { issuer?: boolean; holder?: bool
     id === requestDigest && decision === accountDigest(situation) ? consent : null);
   const p: OrganizationMemberAuthorityPorts = {
     pilot: JSON.stringify(pilot), now: () => now.t, ledger,
+    ...(bound && { boundHolder: { policyDigest: holderPins.policyDigest, readBoundHolderSignature: readBound },
+      confirmControl: async (id: string, request: string, decision: string, approved: string) =>
+        id === accountDigest(identity) && request === requestDigest && decision === accountDigest(consent) &&
+        approved === accountDigest(challenge) }),
     async readRecord(owner, key) {
       if (owner !== org) return null;
       if (key === membershipRecordKey(member)) return note;
@@ -77,8 +92,69 @@ async function fixture(cold = false, delivery: { issuer?: boolean; holder?: bool
   };
   const rows = () => ledger.exec('SELECT * FROM membership_reservations');
   return { p, build, now, scope, note, request, approval, consent, consentRead, control, mandate, situation, order, rows,
-    nonce: challenge.nonce, scopeDigest, ...build() };
+    nonce: challenge.nonce, scopeDigest, readBound, accepted, wrap, ...build() };
 }
+
+it('requires the negotiated reader and the same envelope at the irreversible reservation boundary', async () => {
+  const direct = await fixture(), f = await fixture(false, {}, true);
+  const bound = f.p.boundHolder!;
+  direct.p.readControl = async () => ({ ...direct.control, wrapper: f.control.wrapper });
+  expect(await direct.authority.reserve(direct.order(), direct.nonce)).toBe('refused');
+  const reserve = () => f.authority.reserve(f.order(), f.nonce);
+  const conventional = vi.fn(f.p.readAccountSignature);
+  f.p.readAccountSignature = conventional;
+  f.p.boundHolder = undefined;
+  expect(() => f.build()).toThrow('membership_authority_unconfigured');
+  f.p.boundHolder = { ...bound, policyDigest: digest() };
+  expect(await reserve()).toBe('refused');
+  f.p.boundHolder = bound;
+  f.p.readControl = async () => ({ ...f.control, wrapper: undefined });
+  expect(await reserve()).toBe('refused');
+  f.p.readControl = async () => ({ ...f.control,
+    statement: f.control.statement + ' ' });
+  expect(await reserve()).toBe('refused');
+  expect(f.readBound).not.toHaveBeenCalled();
+  f.p.readControl = async () => f.control;
+  const { accepted, accepted: { block } } = f;
+  for (const override of [
+    { kind: 'unread' }, { kind: 'refused' }, { custodyEpoch: 1 }, { deployed: true }, { path: 'unwrapped-1271' },
+    { extra: 'unrecognized' }, { block: { ...block, hash: 'bad' } }, { block: { ...block, timestamp: start - 21 } },
+    { block: { ...block, timestamp: start + 1 } },
+  ]) {
+    f.readBound.mockResolvedValueOnce({ ...accepted, ...override } as typeof accepted);
+    expect(await reserve()).toBe('refused');
+  }
+  f.readBound.mockRejectedValueOnce(Error('offline'));
+  expect(await reserve()).toBe('refused');
+  let first = true;
+  f.p.readControl = async () => {
+    if (!first) return { ...f.control, wrapper: f.wrap('0x11223345') };
+    first = false;
+    return f.control;
+  };
+  expect(await reserve()).toBe('refused');
+  expect(f.rows()).toHaveLength(0);
+  f.p.readControl = async () => f.control;
+  const confirmed = f.p.confirmControl;
+  f.p.confirmControl = undefined;
+  expect(() => f.build()).toThrow('membership_authority_unconfigured');
+  let reads = 0;
+  f.p.confirmControl = async () => ++reads === 1;
+  expect(await reserve()).toBe('refused');
+  expect(reads).toBe(2);
+  expect(f.rows()).toHaveLength(0);
+  f.p.confirmControl = confirmed;
+  expect(await reserve()).toBe('reserved');
+  expect(await reserve()).toBe('refused');
+  expect(f.readBound).toHaveBeenCalledWith(expect.objectContaining({
+    purpose: 'credential-subject', address: member, agreementDigest: f.control.challenge.agreementDigest,
+  }));
+  expect(await f.authority.readAccountSignature({
+    chainId, address: member as Hex, digest: digest(), signature: ('0x' + 'ab'.repeat(65)) as Hex, at: 'head',
+  })).toMatchObject({ kind: 'unread' });
+  expect(conventional).not.toHaveBeenCalled();
+  expect(JSON.stringify(f.rows())).not.toContain(f.control.wrapper!);
+});
 
 it('requires an independent issuer situation and consent for the very same decisions', async () => {
   const f = await fixture();
@@ -345,4 +421,33 @@ it('rechecks both decisions before each write without a second release of the cr
   expect(await f.currentDelivery(f.ref)).toBe(false);
   expect(f.publication).toHaveBeenCalledTimes(1);
   expect(f.rows()).toEqual(f.rowsBefore);
+});
+
+it('rechecks a signed manual order for publication without reviving the signing window or permitting delivery', async () => {
+  const f = await delayed(false, false);
+  const service = f.build();
+  expect(await service.revalidate(f.original)).toBeNull();
+  expect(await service.currentPublication(f.original)).toBe(true);
+  expect(await service.currentDelivery(f.ref)).toBe(false);
+  expect(f.publication).not.toHaveBeenCalled();
+  expect(f.control).not.toHaveBeenCalled();
+  expect(f.rows()).toEqual(f.rowsBefore);
+  expect(await service.currentPublication({ ...f.original, controlDigest: digest() })).toBe(false);
+  expect(await service.currentPublication({ ...f.original, bindingDigest: digest() })).toBe(false);
+  f.consent.revision++;
+  expect(await service.currentPublication(f.original)).toBe(false);
+  f.consent.revision--;
+  f.p.readMandate = async () => { throw Error('unavailable'); };
+  expect(await f.build().currentPublication(f.original)).toBe(false);
+});
+
+it('withholds the same signed order on withdrawal while publication is being checked', async () => {
+  const f = await delayed();
+  const read = f.p.readMandate;
+  f.p.readMandate = async target => {
+    const answer = await read(target);
+    f.withdraw(f.scopeDigest);
+    return answer;
+  };
+  expect(await f.build().currentPublication(f.original)).toBe(false);
 });

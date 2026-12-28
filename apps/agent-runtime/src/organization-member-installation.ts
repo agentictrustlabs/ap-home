@@ -23,6 +23,7 @@ export { settings as membershipSourceSettings };
 type Role = z.infer<typeof settings>['role'];
 export interface MembershipSourceEnv {
   ORGANIZATION_MEMBER_PILOT: string;
+  ORGANIZATION_MEMBER_BOUND_HOLDER?: MembershipSourcePorts['boundHolder'];
   ORGANIZATION_MEMBER_SOURCE: string;
   RPC_URL: string;
   TOWN_FINALITY: ReturnType<typeof finalitySource>;
@@ -45,14 +46,17 @@ export function membershipSource<R extends Role>(role: R, env: MembershipSourceE
       const p = pilot.parse(JSON.parse(env.ORGANIZATION_MEMBER_PILOT));
       const config = settings.parse(JSON.parse(env.ORGANIZATION_MEMBER_SOURCE));
       const t = now();
-      if (config.role !== role || config.pilotDigest !== accountDigest(p) || config.chainId !== p.chainId ||
+      const bound = env.ORGANIZATION_MEMBER_BOUND_HOLDER;
+      if ((p.boundHolder && (!bound || typeof bound.readBoundHolderSignature !== 'function' ||
+          (role === 'decisions' && typeof bound.enrollment !== 'function'))) ||
+          config.role !== role || config.pilotDigest !== accountDigest(p) || config.chainId !== p.chainId ||
           !Number.isSafeInteger(t) || t < p.validFrom || t >= p.validUntil ||
           new Set(p.participants).size !== p.participants.length ||
           required[role].some(k => typeof env.PRIVATE_RECORDS?.[k] !== 'function') ||
           (role === 'church' ? typeof env.CHURCH_VAULT?.readRecord !== 'function' : env.CHURCH_VAULT !== undefined) ||
           (role === 'decisions' && typeof env.MANDATE_VERIFIER?.bindMandate !== 'function') ||
           (role === 'holder' ? env.MANDATE_VERIFIER !== undefined : typeof env.MANDATE_VERIFIER?.readMandate !== 'function')) return fail();
-      const bindings = [env.PRIVATE_RECORDS, env.MANDATE_VERIFIER, env.CHURCH_VAULT, env.TOWN_FINALITY].filter(Boolean);
+      const bindings = [bound, env.PRIVATE_RECORDS, env.MANDATE_VERIFIER, env.CHURCH_VAULT, env.TOWN_FINALITY].filter(Boolean);
       if (new Set(bindings).size !== bindings.length) return fail();
       const rpc = jsonRpc(env.RPC_URL);
       const finality = finalitySource({ binding: env.TOWN_FINALITY });
@@ -65,7 +69,7 @@ export function membershipSource<R extends Role>(role: R, env: MembershipSourceE
   };
   const accounts = parse();
   return createMembershipSources({
-    pilot: env.ORGANIZATION_MEMBER_PILOT, now, accounts, records: env.PRIVATE_RECORDS,
+    pilot: env.ORGANIZATION_MEMBER_PILOT, now, accounts, records: env.PRIVATE_RECORDS, boundHolder: env.ORGANIZATION_MEMBER_BOUND_HOLDER,
     readRecord: (org, key) => env.CHURCH_VAULT ? env.CHURCH_VAULT.readRecord(org, key) : fail(),
     bindMandate: q => role === 'decisions' && env.MANDATE_VERIFIER?.bindMandate ? env.MANDATE_VERIFIER.bindMandate(q) : fail(),
     readMandate: scope => env.MANDATE_VERIFIER ? env.MANDATE_VERIFIER.readMandate(scope) : fail(),

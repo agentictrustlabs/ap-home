@@ -6,6 +6,7 @@ import type { Address, Hex } from 'viem';
 import type { DelegationWire } from '../../lib/delegation';
 import type { MembershipReview } from '@ap-home/shared/membership-decision';
 import { useSession } from '../../context/session';
+import { downloadMembershipFile as download, readWorkshopRequest } from '../../home/membership-files';
 import { askCommand } from '../../home/ask-command';
 import { resolveVia, signHashFor } from '../../home/onboarding';
 import { PRIVATE_HOME_CREDENTIALS } from '../../lib/home-routing';
@@ -142,14 +143,6 @@ function MembershipDecision({ client, organization, approval, busy, run, childre
   );
 }
 
-function download(name: string, text: string) {
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-}
-
 function MembershipRecord({ client, recordKey, busy, run, children }: Screen & { recordKey: string }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof checkMembership>>>();
   const [pairing, setPairing] = useState('');
@@ -196,11 +189,7 @@ function MembershipRecord({ client, recordKey, busy, run, children }: Screen & {
               const file = e.target.files?.[0];
               e.target.value = '';
               if (file) run(async () => {
-                if (file.size > 16384) throw Error('size');
-                const wire = await file.text();
-                const wrapper = JSON.parse(wire);
-                const request = typeof wrapper?.request === 'string' && wrapper.channelBinding === channel &&
-                  Object.keys(wrapper).length === 2 ? wrapper.request : wire;
+                const request = await readWorkshopRequest(file, channel);
                 setReview(await reviewDisclosure(client, held, channel, request));
               }, 'This request could not be verified. Confirm the workshop and start a new introduction.');
             }} />

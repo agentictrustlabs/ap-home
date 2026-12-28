@@ -40,3 +40,35 @@ Run the Home browser tests from `apps/home` with `node --test test/organization-
 ## Reference: smart-agent patterns to port
 
 The smart-agent organization credential API separates the person's request from the issuer's decision. Home keeps that distinction and routes the actions through the existing harness. See [the direct issuance contract](470-direct-organization-membership.md) for the private record and signer boundaries.
+
+## Privately enrolled holder before deployment
+
+Spec 470 §4.3 extension · 28 December 2026
+
+The ordinary Home session checks a deployed account. Keep that check and all deployed-profile wire formats intact. Separately enable an authenticated private client for a person whose account address has been predicted from a pinned factory. A trusted custodian must provide the client's private enrollment, channel to the member's own agent and signing device. No unauthenticated web route, lighter session grade, generic account lookup, signer fallback or new vault grant is permitted.
+
+The holder and every reader independently pin the exact PKH agreement, factory, predicted account, initialization digest, chain and policy. For this private option the holder uses epoch zero. Carry an ERC-6492 wrapper separately from each applicable original signed message. Verify its canonical encoding and exact inner signature. Only the negotiated holder reader may verify it. Retain the deployed issuer, steward, workshop request, standing and historical checks.
+
+Maya reviews the named church and signs consent to release the initial custody and recovery details along with her subject control proof. She makes separate choices before giving the paired workshop the introduction and before releasing the exact credential in a presentation. Bind each decision to the recipient, purpose, agreement, plan and the exact reviewed challenge or disclosure. An ordinary account approval is insufficient. The agent must consume the corresponding approval once. A refusal, unavailable observation, expired question, substituted recipient or changed enrollment withholds release. Retiring the private option does not rewrite an existing credential.
+
+The client may run only in an already authenticated custody environment with access to a verified private enrollment and the member's protected vault. A public Home sign-in does not supply these dependencies. Exercise the client against a local private port, independent proof checks and disposable contracts before any operator rollout.
+
+### Private client integration
+
+Use [PrivateMembershipHolder](../apps/home/src/components/portal/PrivateMembershipHolder.tsx) inside the custodian's private client. It is intentionally separate from the deployed Home page. Provide stable, authenticated session ports and remount the component when that session changes. The private host supplies the enrollment from a protected source, the selected vault record key and a callback that submits the exact command through Ask. It may also supply an unsigned acceptance draft and the protected church enrollment submission callback. The component has no network route of its own.
+
+For another custodian interface, [createPrivateMembershipClient](../apps/home/src/home/private-membership.ts) takes the same enrollment, the holder, issuer and workshop PKH identifiers, the negotiated agreement digest, a clock in seconds, signing and authenticated command ports, and a review callback. Use the following contract.
+
+| Step | Custodian action | What leaves the holder |
+| --- | --- | --- |
+| Accept membership | Review the exact church, episode, end date and setup disclosure with `signAcceptance(draft)` | The signed acceptance and detached wrapper go to the protected church enrollment source. |
+| Request a credential | Review the separate issuer disclosure with `consent()` | The church receives consent and the issuer challenge response with distinct wrappers. Ask receives the organization and credential type. |
+| Check the stored copy | Call `check(key)` under the holder's current grant | The holder sees the verified state. The workshop receives nothing. |
+| Introduce the agent | Compare the named workshop and private code, then call `introduce(pairingDigest)` | The workshop receives the introduction and wrapper. This file contains no credential. |
+| Answer the workshop | Use `present({key,request,channelBinding})` to review the signed question. Use `decline(channelBinding)` to close an unused introduction. | Only approval releases the presentation, detached wrapper, original request, channel binding and private status opening. |
+
+Return the displayed release digest only after an explicit custodian choice. A refusal returns `null`. Acceptance and consent sign the release digest as part of a distinct typed decision. Introduction approval commits to every field of the unsigned introduction including ID, nonce, expiry and private pairing, the two parties, epoch zero and the pinned setup. A fresh introduction on the same pairing cannot reuse that approval. Presentation approval binds the exact request, credential, channel, recipient and setup. The private host transports each file through the original paired session. Both files contain sensitive setup information and must be treated as unencrypted private data.
+
+The private command port supplies the authenticated person to `organizationMemberAction` and carries `profile: "ap-bound-holder-v1"` on every holder command. Keep the existing public session controls and never derive the session owner from a command. See [installation and reader requirements](470-bound-membership.md). A verified deployment or controller change requires an explicit host transition to the deployed signing path. Pin the same effective agreement for existing credentials and start a fresh introduction. A failed wrapped proof cannot select that path.
+
+Run the browser checks above and `pnpm --filter @ap-home/agent-runtime exec vitest run test/organization-member-session.test.ts test/organization-member-http.test.ts`. Chromium covers withheld consent, unmounting mid-review, separate approvals, command handoff and both files. The session tests also exercise the protected decision reader, crossed enrollments, substituted releases, replay, freshness and grant loss. The browser tests use disposable observation and enrollment services. The separate [local comparison](470-direct-organization-membership.md#run-the-comparison-locally) exercises the actual account reader. None of these checks provisions an AP1 custodian service, production enrollment, vault grant or workshop transport.

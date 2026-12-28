@@ -12,9 +12,10 @@ export interface MembershipDecisionInput {
   scopeDigest: string;
   agreementDigest: string;
   decision: object;
+  releaseDigest?: Hex;
 }
 
-export function membershipDecisionTypedData(i: MembershipDecisionInput) {
+function directMembershipDecision(i: MembershipDecisionInput) {
   return {
     domain: { name: 'HomeOrganizationMember', version: '1', chainId: i.chainId, verifyingContract: i.signer as Hex },
     primaryType: 'MembershipDecisionV1',
@@ -29,7 +30,24 @@ export function membershipDecisionTypedData(i: MembershipDecisionInput) {
     },
   } as const;
 }
-export const membershipDecisionDigest = (i: MembershipDecisionInput) => hashTypedData(membershipDecisionTypedData(i));
+export function membershipDecisionTypedData(i: MembershipDecisionInput) {
+  if (Object.hasOwn(i, 'releaseDigest')) throw Error('membership_bound_type_required');
+  return directMembershipDecision(i);
+}
+export function boundMembershipDecisionTypedData(i: MembershipDecisionInput) {
+  const direct = directMembershipDecision(i);
+  if (i.custodyEpoch !== 0 || (i.purpose !== 'consent' && i.purpose !== 'acceptance') ||
+      !digest.safeParse(i.releaseDigest).success) throw Error('membership_release_mismatch');
+  return {
+    domain: direct.domain, primaryType: 'BoundMembershipDecisionV1',
+    types: { BoundMembershipDecisionV1: [
+      ...direct.types.MembershipDecisionV1, { name: 'releaseDigest', type: 'bytes32' },
+    ] },
+    message: { ...direct.message, releaseDigest: i.releaseDigest! },
+  } as const;
+}
+export const membershipDecisionDigest = (i: MembershipDecisionInput) => Object.hasOwn(i, 'releaseDigest')
+  ? hashTypedData(boundMembershipDecisionTypedData(i)) : hashTypedData(membershipDecisionTypedData(i));
 
 const digest = z.string().regex(/^0x(?!0{64}$)[0-9a-f]{64}$/).transform(v => v as Hex);
 const address = z.string().regex(/^0x(?!0{40}$)[0-9a-f]{40}$/);

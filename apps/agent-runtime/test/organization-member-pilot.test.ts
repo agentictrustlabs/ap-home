@@ -1,4 +1,4 @@
-// Spec 470 T17, T19, T21. Exercise a single credential through both Home acts and an independent workshop.
+// Spec 470 T17, T19, T21, T23. Exercise a single credential through both Home acts and an independent workshop.
 // Real local PKH accounts, P-256 holder, ERC-1271, private services and fixed-cadence batches.
 // The in-process decision sources, protected key device, alarm clock and session grants are test fixtures.
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -29,6 +29,9 @@ import { organizationMemberConsentService } from '../src/organization-member-con
 import { createOrganizationMemberSigner, type MembershipSigningReceipt } from '../src/organization-member-signing.js';
 import { setupMembershipBatches } from './organization-member-batches.js';
 import { organizationMemberAction } from '../src/organization-member-session.js';
+import { pilotEnrollment } from './organization-member-pilot-enrollment.js';
+import { prepareUndeployedMember } from './organization-member-predeployment.js';
+import { exercisePrivateWorkshop } from './organization-member-private-workshop.js';
 import { exerciseIndependentWorkshop } from './organization-member-independent.js';
 import { exerciseMembershipWorkshop } from './organization-member-workshop.js';
 
@@ -44,7 +47,10 @@ it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
 it.runIf(core)('delivers a published church VC after the original challenge expires without another steward action',
   () => exercisePilot(true), 180000);
 
-async function exercisePilot(automaticDelivery: boolean) {
+it.runIf(core)('saves and presents before deployment, keeping the same church VC through passkey rotation',
+  () => exercisePilot(false, true), 180000);
+
+async function exercisePilot(automaticDelivery: boolean, beforeDeployment = false) {
   const { startLocalChain } = await fromCore('chain-state-viem/test/integration/local-chain.ts');
   const { guardNetwork } = await fromCore('chain-state-viem/test/integration/network-guard.ts');
   const { buildOrganizationMembership, directMembershipClaims } = await fromCore('organization/dist/index.js');
@@ -53,9 +59,12 @@ async function exercisePilot(automaticDelivery: boolean) {
   const temp = mkdtempSync(join(tmpdir(), 'ap-membership-'));
   const ledger = (name: string) => testMembershipSql(() => new DatabaseSync(join(temp, name + '.sqlite')), true);
   try {
-    const church = await chain.createAgent(), maya = await chain.createAgent('passkey');
+    const church = await chain.createAgent();
+    const initial = beforeDeployment ? await prepareUndeployedMember(chain) : undefined;
+    const maya = initial?.person ?? await chain.createAgent('passkey');
     const workshop = await chain.createAgent(), administrator = await chain.createAgent();
     const batch = await setupMembershipBatches({ chain, org: church, person: maya, partner: workshop,
+      ...(initial ? { boundHolder: initial } : {}),
       workshopDatabase: join(temp, 'independent-workshop.sqlite'), sql: ledger('clock'), automaticDelivery });
     const { agreement, definitionDigest, policyDigest, accounts, issuerTrust, portsForOpening } = batch;
     const { chainId, termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds } = agreement;
@@ -69,8 +78,17 @@ async function exercisePilot(automaticDelivery: boolean) {
     const scope = membershipScope(chainId, org, member, profile);
     const { subject, issuer, organization } = scope, agreementDigest = agreement.digest;
     const pins = { definitionDigest, policyDigest, agreementDigest };
-    const pilot = { type: 'ap.organization-member-pilot.v1', profile, chainId, org, ...pins,
+    const deployedPilot = { type: 'ap.organization-member-pilot.v1', profile, chainId, org, ...pins,
       termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds, validFrom: t, validUntil: t + 3600, participants: [accountDigest(scope)] };
+    const pilot = batch.boundHolder ? { ...deployedPilot, boundHolder: batch.boundHolder } : deployedPilot;
+    const plan = batch.boundHolder && initial ? { ...initial.descriptor, baseAgreementDigest: batch.boundHolder.baseAgreementDigest,
+      policyDigest: batch.boundHolder.policyDigest } : undefined;
+    const reader = initial && plan ? {
+      ...initial.reader,
+      async enrollment(q: { member: string; chainId: number; agreementDigest: string }) {
+        return q.member === member && q.chainId === chainId && q.agreementDigest === agreementDigest ? plan : null;
+      },
+    } : undefined;
     const admittedAt = new Date((t - 30) * 1000).toISOString();
     const note = membershipRecord({ org, member, now: () => admittedAt });
     const { vault, sqlite } = sqliteVault();
@@ -83,7 +101,20 @@ async function exercisePilot(automaticDelivery: boolean) {
       return answer.body.data as object | null;
     };
     expect((await churchStore('set_vault_record', { recordType: membershipRecordKey(member), data: note })).body.ok).toBe(true);
-    const situation = { admittedAt, membershipEpoch: 1, membershipUntil: t + 3600, status: 'active' as const,
+    const challenge = accountSubjectChallenge({ issuer, subject, agreement, definitionDigest, now: t });
+    const holder = initial ? { did: subject, custodyEpoch: 0, signTypedData: maya.custodian.sign } : await chain.signer(maya);
+    const workshopSigner = await chain.signer(workshop);
+    const requestDigest = newAccountAnchorSalt();
+    const choice = automaticDelivery ? { delivery: 'after-publication' as const } : {};
+    const consent: OrganizationMemberConsent = { ...choice, ...pins, member, org, chainId, profile, requestDigest,
+      termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds, status: 'active', validFrom: t, validUntil: t + 1800, revision: 1 };
+    const enrolled = plan && reader ? await pilotEnrollment({
+      ports: { pilot: JSON.stringify(pilot), accounts, boundHolder: reader, now, readRecord },
+      church: await chain.signer(church), administrator: await chain.signer(administrator), steward,
+      sign: maya.custodian.signDigest, workshopDid: workshop.did, plan, mandateDigest: ref,
+      admittedAt, challenge, consent,
+    }) : undefined;
+    const situation = enrolled?.situation ?? { admittedAt, membershipEpoch: 1, membershipUntil: t + 3600, status: 'active' as const,
       admissionDigest: newAccountAnchorSalt(), acceptanceDigest: newAccountAnchorSalt() };
     const admission = { membershipEpoch: situation.membershipEpoch, memberAcceptanceRef: situation.acceptanceDigest,
       organizationDecisionRef: situation.admissionDigest };
@@ -93,16 +124,10 @@ async function exercisePilot(automaticDelivery: boolean) {
       body: { status: 'active', ...admission, enrollmentSource: { kind: 'application', applicationId: 'local' } },
       validity: { validFrom: admittedAt, validUntil: new Date(situation.membershipUntil * 1000).toISOString() },
     });
-    const challenge = accountSubjectChallenge({ issuer, subject, agreement, definitionDigest, now: t });
-    const holder = await chain.signer(maya), workshopSigner = await chain.signer(workshop);
-    const proof = await secureAccountBody('ApSubjectControlV1', challenge, agreementDigest, holder);
-    const controlDigest = accountDigest(proof), requestDigest = newAccountAnchorSalt();
+    const proof = enrolled ? undefined : await secureAccountBody('ApSubjectControlV1', challenge, agreementDigest, holder);
     const scopeDigest = accountDigest({ ...scope, requestDigest, steward, mandateDigest: ref, admittedAt });
-    const choice = automaticDelivery ? { delivery: 'after-publication' as const } : {};
-    const approval = { ...choice, ...situation, ...pins, scopeDigest, controlDigest, credentialValidFrom: t,
-      credentialValidUntil: t + 1800, validFrom: t, validUntil: t + 600 };
-    const consent: OrganizationMemberConsent = { ...choice, ...pins, member, org, chainId, profile, requestDigest,
-      termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds, status: 'active', validFrom: t, validUntil: t + 1800, revision: 1 };
+    const approval = proof ? { ...choice, ...situation, ...pins, scopeDigest, controlDigest: accountDigest(proof),
+      credentialValidFrom: t, credentialValidUntil: t + 1800, validFrom: t, validUntil: t + 600 } : null;
     let approved = false, consented = false, deliveryAllowed = false;
     let signatures = 0, controls = 0, writeAttempts = 0;
     let interrupted = !automaticDelivery, lostReceipt = true, lostSignature = !automaticDelivery;
@@ -117,33 +142,50 @@ async function exercisePilot(automaticDelivery: boolean) {
         status: (o, q) => portsForOpening(o).ports.status(q),
       },
       async readAuthorization(id) {
+        if (enrolled) return enrolled.holder.readAuthorization(id);
         return consented && id === accountDigest(scope)
           ? { owner: member, scopeDigest: id, consent, situationDigest: accountDigest(situation) } : null;
       },
       async readSituation(target) {
+        if (enrolled) return enrolled.holder.readSituation(target);
         return accountDigest(target) === accountDigest(scope)
           ? { scopeDigest: accountDigest(target), situation, observedAt: now(), freshUntil: now() + 60 } : null;
       },
     });
     const reopenChecks = () => createOrganizationMemberAuthority({
+      ...(reader ? { boundHolder: reader } : {}),
       pilot: JSON.stringify(pilot), now, ledger: ledger('authority'), readRecord,
-      async readSituation() { return { organization, subject, situation, observedAt: now(), freshUntil: now() + 60 }; },
-      async readApproval(target) { return approved && accountDigest(target) === scopeDigest ? approval : null; },
+      async readSituation(target) {
+        if (enrolled) return enrolled.church.readSituation(target);
+        return { organization, subject, situation, observedAt: now(), freshUntil: now() + 60 };
+      },
+      async readApproval(target) {
+        if (enrolled) return enrolled.church.readApproval(target);
+        return approved && accountDigest(target) === scopeDigest ? approval : null;
+      },
       async readMandate() {
         return approved ? { capability: 'credential.issue', organization, scopeDigest, mandateDigest: ref, steward,
           observedAt: now(), freshUntil: now() + 60 } : null;
       },
       consent: service.consentForSituation,
-      async readControl() { return { challenge, statement: encodeAccountObject(proof) }; },
+      async readControl(target) {
+        if (enrolled) return enrolled.church.readControl(target);
+        return proof ? { challenge, statement: encodeAccountObject(proof) } : null;
+      },
+      ...(enrolled && { confirmControl: enrolled.holder.confirmControl }),
       readAccountSignature: q => accounts.readAccountSignature(q), publication: batch.publication,
       deliveryOrder: batch.deliveryOrder,
     });
     const { authority, revalidate } = reopenChecks();
     batch.checkRelease(async (reservation, bindingDigest) => {
       if (!sealedOrder || sealedOrder.reservation !== reservation || sealedOrder.bindingDigest !== bindingDigest) return false;
-      return !!await revalidate(sealedOrder);
+      // This private publication check refreshes observations only. The signing
+      // service must still reject the original, expired observation.
+      if (now() >= sealedOrder.freshUntil && await revalidate(sealedOrder)) throw Error('Expired observation was accepted');
+      return reopenChecks().currentPublication(sealedOrder);
     });
-    const installed: Required<OrganizationMemberEnv> = {
+    const installed: Required<Omit<OrganizationMemberEnv, 'ORGANIZATION_MEMBER_BOUND_HOLDER'>> & OrganizationMemberEnv = {
+      ...(reader ? { ORGANIZATION_MEMBER_BOUND_HOLDER: reader } : {}),
       ORGANIZATION_MEMBER_PILOT: JSON.stringify(pilot),
       ORGANIZATION_MEMBER_HOLDER: service,
       ORGANIZATION_MEMBER_AUTHORITY: {
@@ -163,7 +205,9 @@ async function exercisePilot(automaticDelivery: boolean) {
           return directMembershipClaims({ ...admission, scope: direct, profile, membership, agreementDigest,
             credentialValidFrom: order.credentialValidFrom, credentialValidUntil: order.credentialValidUntil,
             observedAt: now(), now: now(), maxAgeSeconds: 60,
-            approval: approved ? { ...direct, ...admission, ...approval, profile, credentialType } : null });
+            approval: approved ? { ...direct, ...admission, ...(enrolled
+              ? await enrolled.church.readApproval({ ...scope, requestDigest, steward, mandateDigest: ref, admittedAt })
+              : approval), profile, credentialType } : null });
         },
         custody: {
           async epoch(did) { return did === issuer ? (await chain.signer(church)).custodyEpoch : null; },
@@ -237,11 +281,13 @@ async function exercisePilot(automaticDelivery: boolean) {
       return harnessInvoker(deps as unknown as HarnessDeps, env, asSteward ? { wire, ref } : null, vi.fn(),
         asSteward ? steward : member, undefined, undefined, asSteward ? org : member);
     }
-    const ask = () => invoke(false)('credential.request', { org, credentialType }, context);
+    let command = { toolId: 'credential.request', args: { org, credentialType } };
+    const ask = () => invoke(false)(command.toolId, command.args, context);
     const issue = (explicit = false) => invoke(true)('credential.issue', {
       org, member, credentialType, ...(explicit ? { accountProfile: profile } : {}),
     }, context);
     expect(await ask()).toHaveProperty('refused');
+    if (enrolled) command = await enrolled.request();
     consented = true;
     const began = performance.now();
     const request = await ask();
@@ -250,6 +296,7 @@ async function exercisePilot(automaticDelivery: boolean) {
     expect(JSON.stringify(request)).not.toContain(requestDigest);
     expect(await issue()).toHaveProperty('refused');
     expect(controls).toBe(0);
+    if (enrolled) await enrolled.approve();
     approved = true;
     const signing = performance.now();
     if (automaticDelivery) {
@@ -375,15 +422,33 @@ async function exercisePilot(automaticDelivery: boolean) {
     const share = () => exerciseMembershipWorkshop({
       holder, workshopSigner, issuer, definitionDigest, agreement, delivery: saved, portsForOpening,
     });
-    const timings = await share();
+    const timings = initial ? undefined : await share();
+    let current = installed;
     const action = (command: object) => organizationMemberAction({
-      ...installed, CHAIN_ID: String(chainId), ORGANIZATION_MEMBER_WORKSHOP: workshop.did,
+      ...current, CHAIN_ID: String(chainId), ORGANIZATION_MEMBER_WORKSHOP: workshop.did,
     }, member, command, local, now);
     const independent = () => exerciseIndependentWorkshop({
       action, key, issuer, holder: subject, workshopDid: workshop.did, chainId, agreementDigest,
-      now, openWorkshop: batch.openWorkshop, signTypedData: workshopSigner.signTypedData,
+      now, openWorkshop: () => batch.openWorkshop('deployed'), signTypedData: workshopSigner.signTypedData,
       sign: maya.custodian.signDigest, custodyEpoch: holder.custodyEpoch,
     });
+    if (initial && plan) {
+      expect(JSON.stringify(saved).includes(plan.factoryCalldata)).toBe(false);
+      expect(JSON.stringify(audit.rows()).includes(plan.factoryCalldata)).toBe(false);
+      await initial.unchanged();
+      await exercisePrivateWorkshop({
+        plan, action, key, issuer, holder: subject, workshopDid: workshop.did, agreementDigest, now,
+        openWorkshop: batch.openWorkshop, signTypedData: workshopSigner.signTypedData,
+        sign: maya.custodian.signDigest, unchanged: initial.unchanged, deploy: initial.deploy,
+        async rotate() { Object.assign(maya, await chain.rotateCustodian(maya, 'passkey')); },
+      });
+      // Explicit local reconfiguration after observing the deployment and
+      // replacement passkey. Never retry refused private messages as direct.
+      const { ORGANIZATION_MEMBER_BOUND_HOLDER: _reader, ...direct } = installed;
+      current = { ...direct, ORGANIZATION_MEMBER_PILOT: JSON.stringify(deployedPilot) };
+      Object.assign(holder, await chain.signer(maya));
+      expect(holder.custodyEpoch).toBeGreaterThan(0);
+    }
     const initialWorkshop = await independent();
     const check = async () => {
       const evidence = portsForOpening(saved.opening, 'workshop');
@@ -401,12 +466,15 @@ async function exercisePilot(automaticDelivery: boolean) {
     await batch.change('suspend');
     expect((await check()).checks.suspension.outcome).toBe('failed');
     expect((await action({ action: 'check', key }))?.result).toBe('suspended');
-    if (!automaticDelivery) expect(await issue()).toHaveProperty('code', 'account_verification_failed');
+    if (enrolled) expect(await issue()).toHaveProperty('refused');
+    else if (!automaticDelivery) expect(await issue()).toHaveProperty('code', 'account_verification_failed');
     await batch.change('reinstate');
     expect((await check()).result).toBe('valid');
     // Original control has expired. Only the exact durable reservation may resume.
     expect(now()).toBeGreaterThanOrEqual(challenge.expires);
-    if (!automaticDelivery) expect(await issue(true)).toMatchObject({ issued: true, delivered: true });
+    // The original holder and church signatures no longer approve new deliveries after rotation.
+    if (enrolled) expect(await issue(true)).toHaveProperty('refused');
+    else if (!automaticDelivery) expect(await issue(true)).toMatchObject({ issued: true, delivered: true });
     const warm = await share();
     // Fresh release after issuer rotation and reinstatement, same vault object.
     const laterWorkshop = await independent();
@@ -415,7 +483,8 @@ async function exercisePilot(automaticDelivery: boolean) {
     expect((await check()).checks.revocation.outcome).toBe('failed');
     await batch.change('reinstate');
     expect((await check()).checks.revocation.outcome).toBe('failed');
-    if (!automaticDelivery) expect(await issue()).toHaveProperty('code', 'account_verification_failed');
+    if (enrolled) expect(await issue()).toHaveProperty('refused');
+    else if (!automaticDelivery) expect(await issue()).toHaveProperty('code', 'account_verification_failed');
     expect([controls, signatures, count(member), count(org)]).toEqual([1, 1, 1, 3]);
     expect((await store.read(member, key))?.record?.credential === credential).toBe(true);
     batch.close();
@@ -425,7 +494,7 @@ async function exercisePilot(automaticDelivery: boolean) {
     for (const secret of [opening, credential, requestDigest]) expect(JSON.stringify(audit.rows()).includes(secret)).toBe(false);
     audit.d.sqlite.close();
     expect(guard.allowed).toBeGreaterThan(0);
-    if (automaticDelivery) return;
+    if (!timings || automaticDelivery) return;
     samples.push({
       request: requested - began, approvalToQueue: signed - signing, publicationWork: published - signed,
       confirmedToVerifiedSaveWithRetries: delivered - published, approvalToVerifiedSaveWithRetries: delivered - signing,

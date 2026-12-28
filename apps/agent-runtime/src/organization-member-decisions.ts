@@ -2,9 +2,12 @@
 // enter the issuer or holder checks. Neither the session nor the roster supplies a verdict.
 import { z } from 'zod';
 import {
-  accountDigest, accountSignatureKind, decodeAccountObject, parseDidPkhEip155, verifyAccountSubjectControl,
+  accountDigest, accountSignatureKind, decodeAccountObject, parseDidPkhEip155,
   type AccountSignatureReader, type AccountSubjectControlBody,
 } from '@agenticprimitives/verifiable-credentials/account';
+import { keccak256, parseErc6492Signature, type Hex } from 'viem';
+import { boundAcceptanceRelease, boundIssuerRelease, boundMembershipPlan, boundMembershipWrapper } from '@ap-home/shared/membership-exchange';
+import { membershipWrapper, readBoundMembershipSignature, verifyMembershipControl, type MembershipBoundHolderReader } from './organization-member-bound.js';
 import { membershipDecisionDigest, membershipParticipant as choice, reviewMembership, type MembershipReview } from '@ap-home/shared/membership-decision';
 import {
   membershipApprovalScopeSchema, parseMembershipOrder,
@@ -25,12 +28,17 @@ const message = z.strictObject({
   signer: address, custodyEpoch: time, scopeDigest: digest, agreementDigest: digest,
   decision: z.record(z.string(), z.unknown()),
 });
-const signed = message.extend({ signature: z.string().refine(s => !!accountSignatureKind(s)) });
+const signed = message.extend({
+  signature: z.string().refine(s => !!accountSignatureKind(s)), wrapper: membershipWrapper.optional(), releaseDigest: digest.optional(),
+});
 const challengeSchema = z.strictObject({
   subject: z.string(), issuer: z.string(), definitionDigest: digest, agreementDigest: digest,
   nonce: digest, created: time, expires: time,
 });
-const controlSchema = z.strictObject({ challenge: challengeSchema, statement: z.string().min(1).max(131072) });
+const controlSchema = z.strictObject({
+  challenge: challengeSchema, statement: z.string().min(1).max(131072), wrapper: membershipWrapper.optional(),
+});
+const privateReceipt = z.strictObject({ envelope: signed, challenge: challengeSchema.optional() });
 const admission = membership.omit({ admissionDigest: true, acceptanceDigest: true });
 const acceptance = admission.extend({ admissionDigest: digest });
 const standing = z.strictObject({ admission: signed, acceptance: signed });
@@ -48,7 +56,7 @@ const draftSchema = z.strictObject({
   challenge: challengeSchema.optional(),
 });
 const submitSchema = draftSchema.omit({ challenge: true }).extend({
-  envelope: signed.extend({ purpose: choice.shape.purpose }), control: controlSchema.optional(),
+  envelope: signed.extend({ purpose: choice.shape.purpose }), control: controlSchema.optional(), releaseDigest: digest.optional(),
 });
 type Scope = ReturnType<typeof membershipScope>;
 type ApprovalScope = Parameters<OrganizationMemberAuthorityPorts['readApproval']>[0];
@@ -58,7 +66,8 @@ type Submission = z.infer<typeof submitSchema>;
 type Authenticated = z.infer<typeof signed>;
 type Source = Pick<OrganizationMemberAuthorityPorts,
   'readSituation' | 'readApproval' | 'readControl' | 'readRecord' | 'readMandate' | 'readAccountSignature'>;
-type Holder = Pick<MembershipConsentPorts, 'readAuthorization' | 'readSituation'>;
+type Holder = Pick<MembershipConsentPorts, 'readAuthorization' | 'readSituation'> &
+  Required<Pick<OrganizationMemberAuthorityPorts, 'confirmControl'>>;
 
 export type MembershipMandateInput = { org: string; member: string; steward: string; wire: unknown };
 export interface MembershipDecisionService {
@@ -71,6 +80,7 @@ export interface MembershipDecisionService {
  * No caller can supply the current state. Empty, ended and ambiguous records are unusable. */
 export interface MembershipDecisionRecords {
   situation(id: string): Promise<unknown>; // { admission, acceptance } for the current episode
+  /** Direct signed envelope, or a private { envelope, challenge } receipt for the bound profile. */
   consent(id: string): Promise<unknown>;
   approval(id: string): Promise<unknown>;
   control(id: string): Promise<unknown>;
@@ -86,6 +96,7 @@ export interface MembershipSourcePorts {
   pilot: string;
   now(): number;
   accounts: AccountSignatureReader;
+  boundHolder?: MembershipBoundHolderReader;
   records: MembershipDecisionRecords;
   bindMandate?: MembershipDecisionService['bindMandate'];
   /** The independent delegation verifier checks subject, step, high-risk obligations and
@@ -96,6 +107,8 @@ export interface MembershipSourcePorts {
 
 export function createMembershipSources(p: MembershipSourcePorts) {
   const s = pilot.parse(JSON.parse(p.pilot));
+  if (s.boundHolder && typeof p.boundHolder?.readBoundHolderSignature !== 'function')
+    throw Error('membership_bound_reader_required');
   const live = (t: number) => Number.isSafeInteger(t) && s.validFrom <= t && t < s.validUntil;
   const base = (member: string) => membershipScope(s.chainId, s.org, member, s.profile);
   function participant(member: string) {
@@ -131,7 +144,45 @@ export function createMembershipSources(p: MembershipSourcePorts) {
     return m.chainId === s.chainId && m.signer === signer && m.purpose === purpose &&
       m.agreementDigest === s.agreementDigest && m.scopeDigest === scopeDigest;
   }
-  async function verify(e: Authenticated) {
+  // The signed commitment authenticates exactly which disclosure the holder approved.
+  // It never replaces the private initialization pin checked by the Layer 0 reader.
+  function matchesReceipt(e: Authenticated, challenge?: AccountSubjectControlBody) {
+    if (!s.boundHolder || !e.wrapper || !e.releaseDigest) return false;
+    try {
+      const { signature: _signature, wrapper, releaseDigest, ...envelope } = e;
+      const { address: factory, data: factoryCalldata } = parseErc6492Signature(wrapper);
+      if (!factory || !factoryCalldata) return false;
+      const scope = base(e.signer);
+      const plan = { chainId: s.chainId, address: e.signer as Hex, factory, factoryCalldata,
+        initializationDigest: keccak256(factoryCalldata), baseAgreementDigest: s.boundHolder.baseAgreementDigest,
+        policyDigest: s.boundHolder.policyDigest };
+      if (e.purpose === 'acceptance')
+        return boundAcceptanceRelease({ envelope, issuer: scope.issuer, plan }) === releaseDigest;
+      const decision = authorized(e, e.scopeDigest);
+      if (!decision) return false;
+      // A signed withdrawal carries the old receipt and cannot create a new authorization.
+      if (decision.consent.status === 'withdrawn') return true;
+      if (!challenge) return false;
+      const review = reviewMembership({ scope, envelope, challenge }, {
+        purpose: 'consent', org: s.org, member: e.signer, signer: e.signer, chainId: s.chainId,
+      }, Math.max(challenge.created, decision.consent.validFrom));
+      return !!review && boundIssuerRelease({ review, plan }) === releaseDigest;
+    } catch { return false; }
+  }
+  async function verify(e: Authenticated, challenge?: AccountSubjectControlBody) {
+    if (s.boundHolder && (e.purpose === 'acceptance' || e.purpose === 'consent')) {
+      if (e.custodyEpoch !== 0 || !participant(e.signer) || !e.wrapper || !matchesReceipt(e, challenge)) return null;
+      const { signature, wrapper } = e;
+      const member = e.signer as Hex;
+      const hash = membershipDecisionDigest(e);
+      const proof = await readBoundMembershipSignature(s, p.boundHolder, {
+        purpose: e.purpose === 'consent' ? 'credential-consent' : 'relationship-acceptance',
+        chainId: s.chainId, address: member, agreementDigest: s.agreementDigest, digest: hash,
+        innerSignature: signature as Hex, wrapper,
+      }, p.now);
+      return proof ? { hash, until: proof.block.timestamp + s.maxHeadAgeSeconds + 1 } : null;
+    }
+    if (e.wrapper !== undefined || Object.hasOwn(e, 'releaseDigest')) return null;
     const hash = membershipDecisionDigest(e);
     const proof = await authentic({ chainId: s.chainId, address: e.signer as `0x${string}`, digest: hash,
       signature: e.signature as `0x${string}`, at: 'head' });
@@ -147,7 +198,8 @@ export function createMembershipSources(p: MembershipSourcePorts) {
     if (!pair.success) return null;
     const { admission: admitted, acceptance: accepted } = pair.data;
     const fact = admission.safeParse(admitted.decision), response = acceptance.safeParse(accepted.decision);
-    if (!fact.success || !response.success || !bound(admitted, 'admission', s.org, scopeDigest) ||
+    if (!fact.success || !response.success || admitted.wrapper !== undefined || Object.hasOwn(admitted, 'releaseDigest') ||
+        !bound(admitted, 'admission', s.org, scopeDigest) ||
         !bound(accepted, 'acceptance', who, scopeDigest) || Date.parse(fact.data.admittedAt) > observedAt * 1000 ||
         fact.data.membershipUntil <= observedAt ||
         accountDigest({ ...fact.data, admissionDigest: membershipDecisionDigest(admitted) }) !== accountDigest(response.data)) return null;
@@ -193,20 +245,36 @@ export function createMembershipSources(p: MembershipSourcePorts) {
       c.chainId === s.chainId && c.profile === s.profile && id === accountDigest(base(c.member)) &&
       bound(e, 'consent', a.owner, id) ? a : null;
   }
+  async function readDecision(id: string) {
+    if (!live(p.now()) || !s.participants.some(v => v === id)) return null;
+    const raw = await p.records.consent(id);
+    const result = privateReceipt.safeParse(s.boundHolder ? raw : { envelope: raw });
+    if (!result.success) return null;
+    const { envelope, challenge } = result.data;
+    const decision = authorized(envelope, id);
+    if (!decision || !await verify(envelope, challenge)) return null;
+    return { decision, challenge };
+  }
   const holder: Holder = {
     readSituation,
     async readAuthorization(id) {
-      if (!live(p.now()) || !s.participants.some(v => v === id)) return null;
-      const result = signed.safeParse(await p.records.consent(id));
-      if (!result.success) return null;
-      const decision = authorized(result.data, id);
       // Include a signed withdrawal so the durable revision barrier advances even after expiry.
-      return decision && await verify(result.data) ? decision : null;
+      return (await readDecision(id))?.decision ?? null;
+    },
+    async confirmControl(id, requestDigest, consentDigest, challengeDigest) {
+      if (!s.boundHolder || ![id, requestDigest, consentDigest, challengeDigest].every(x => digest.safeParse(x).success))
+        return false;
+      const receipt = await readDecision(id);
+      if (!receipt?.challenge) return false;
+      const c = receipt.decision.consent, t = p.now();
+      return c.status === 'active' && c.validFrom <= t && t < c.validUntil &&
+        c.requestDigest === requestDigest && accountDigest(c) === consentDigest &&
+        accountDigest(receipt.challenge) === challengeDigest && challengeMatches(receipt.challenge, base(c.member), t);
     },
   };
   const church: Source = {
     readMandate, readApproval,
-    readAccountSignature: q => participant(q.address) ? authentic(q)
+    readAccountSignature: q => !s.boundHolder && participant(q.address) ? authentic(q)
       : Promise.resolve({ kind: 'unread', reason: 'outside_approved_scope' }),
     async readRecord(org, key) {
       const member = memberFromKey(key) || key.split(':').at(-1);
@@ -225,7 +293,8 @@ export function createMembershipSources(p: MembershipSourcePorts) {
     async readControl(scope) {
       if (!approvalSubject(scope)) return null;
       const result = controlSchema.safeParse(await p.records.control(accountDigest(scope)));
-      return result.success && challengeMatches(result.data.challenge, scope, p.now()) ? result.data : null;
+      return result.success && !!s.boundHolder === !!result.data.wrapper &&
+        challengeMatches(result.data.challenge, scope, p.now()) ? result.data : null;
     },
   };
   function challengeMatches(c: AccountSubjectControlBody, scope: Scope, t: number) {
@@ -300,12 +369,30 @@ export function createMembershipSources(p: MembershipSourcePorts) {
       if (!member || (envelope.purpose === 'consent') !== !!control) return null;
       const target = { chainId: s.chainId, member, org: s.org, signer: envelope.signer, purpose: envelope.purpose };
       const current = await review(target);
-      const { signature, ...unsigned } = envelope;
+      if (Object.hasOwn(envelope, 'releaseDigest')) return null;
+      const { signature, wrapper, ...unsigned } = envelope;
       if (!current || accountDigest(current.draft) !== accountDigest({ scope, envelope: unsigned,
         ...(control ? { challenge: control.challenge } : {}) })) return null;
-      const signedAt = await verify(envelope);
+      const { releaseDigest } = parsed.data;
+      if (s.boundHolder && control) {
+        if (!releaseDigest || !wrapper || !control.wrapper || !p.boundHolder?.enrollment || envelope.custodyEpoch !== 0)
+          return null;
+        try {
+          const plan = boundMembershipPlan(await p.boundHolder.enrollment({
+            chainId: s.chainId, member, agreementDigest: s.agreementDigest,
+          }), scope.subject, s.agreementDigest);
+          const secured = decodeAccountObject(control.statement);
+          const inner = (secured?.proof as { proofValue?: Hex } | undefined)?.proofValue;
+          if (!inner || boundIssuerRelease({ review: current.draft, plan }) !== releaseDigest ||
+              boundMembershipWrapper(plan, signature as Hex) !== wrapper ||
+              boundMembershipWrapper(plan, inner) !== control.wrapper) return null;
+          // Store the signed receipt on the private envelope, never in a VC or an approval.
+          envelope.releaseDigest = releaseDigest;
+        } catch { return null; }
+      } else if (releaseDigest !== undefined || wrapper !== undefined || control?.wrapper !== undefined) return null;
+      const signedAt = await verify(envelope, control?.challenge);
       if (!signedAt) return null;
-      const deadline = Math.min(signedAt.until, current.until);
+      let deadline = Math.min(signedAt.until, current.until);
       const commit = async () => {
         if (!live(p.now()) || p.now() >= deadline) return null;
         const response = await p.records.commit(parsed.data, deadline);
@@ -314,7 +401,7 @@ export function createMembershipSources(p: MembershipSourcePorts) {
       if (!control) return commit();
       // Storing consent binds the response to the original challenge. Only the church
       // can consume the issuer's nonce later, inside the reservation transaction.
-      const proof = await verifyAccountSubjectControl({
+      const proof = await verifyMembershipControl(s, p.boundHolder, {
         ...control, agreement: agreement(s, scope.organization),
         ports: { now: p.now, accounts: { readAccountSignature: church.readAccountSignature },
           async consumeChallenge(q) {
@@ -322,7 +409,7 @@ export function createMembershipSources(p: MembershipSourcePorts) {
                 q.nonce !== control.challenge.nonce || !await commit()) return { kind: 'refused' };
             return { kind: 'consumed' };
           } },
-      });
+      }, block => { deadline = Math.min(deadline, block.timestamp + s.maxHeadAgeSeconds + 1); });
       return proof.result === 'valid' ? { accepted: true } : null;
     },
   };

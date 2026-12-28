@@ -101,7 +101,8 @@ The Worker uses four SQLite Durable Object namespaces for interactive delivery. 
 | Protected source | Production connection required |
 | --- | --- |
 | `CHURCH_READS` | Authenticated, uncached organization vault and situation reads, decision and acceptance, independent mandate and control evidence, approved account reader |
-| `HOLDER_READS`, `HOLDER_OBSERVER` | Holder consent, independent membership and account evidence, bulk standing history and issuer recognition policy |
+| `HOLDER_READS`, `HOLDER_OBSERVER` | Holder consent, independent membership and account evidence, bulk standing history and issuer recognition policy. Bound pilots require `HOLDER_READS.confirmControl` for the member’s original challenge. |
+| `ORGANIZATION_MEMBER_BOUND_HOLDER` | Optional [private account reader](470-bound-membership.md) for separately enrolled holders. Each participating service uses its own approved binding. |
 | `SIGNER_READS`, `ISSUER_CUSTODY` | Independently derived claims and chain observation, operation-bound signing and durable key-service receipts. No general signing key in Home. |
 | `ISSUER_STATION`, `PRIVATE_BATCHES` | Bind the private station in `apps/vault/src/organization-member-station.ts` under the issuer’s vault grant with required audit. Supply native status handles, current release for the exact signed item, private batch builder, independent finalized history and idempotent submission. Keep the signed bytes, paths and list positions in encrypted issuer storage. |
 
@@ -163,3 +164,7 @@ A fixed 30-second cadence can consume almost 30 seconds before a transaction eve
 ## Reference: smart-agent patterns to port
 
 `smart-agent/apps/org-mcp/src/api/credential.ts` selects the credential definition at offer time. Keep the type and holder request bound through issue. Derive facts from the organization's records, remove the legacy default profile for account requests and verify the steward's delegation and the church's issuance approval before signing.
+
+## Optional enrollment before account deployment
+
+See [Private organization membership before a person’s account is deployed](470-bound-membership.md) for the separate PKH agreement, explicit releases and private reader bindings. The original deployed path stays the default.

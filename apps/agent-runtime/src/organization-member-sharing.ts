@@ -5,16 +5,19 @@ import { membershipDigest } from './organization-member-profile.js';
 
 const short = z.int().positive();
 const binding = { channelBinding: membershipDigest };
+const enrollment = { enrollmentDigest: membershipDigest.optional() };
+const introduction = { ...enrollment, pairingCommitment: membershipDigest.optional() };
 const channel = z.strictObject({
+  ...introduction,
   ...binding, expires: short, state: z.enum(['pending', 'approved', 'spent']),
   releaseDigest: membershipDigest.optional(), releaseUntil: short.optional(),
 });
 const command = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('introduce'), ...binding, expires: short }),
-  z.strictObject({ action: z.literal('pending'), ...binding }),
-  z.strictObject({ action: z.literal('decline'), ...binding }),
-  z.strictObject({ action: z.literal('approve'), ...binding, releaseDigest: membershipDigest, expires: short }),
-  z.strictObject({ action: z.literal('take'), ...binding, releaseDigest: membershipDigest }),
+  z.strictObject({ action: z.literal('introduce'), ...binding, ...introduction, expires: short }),
+  z.strictObject({ action: z.literal('pending'), ...binding, ...enrollment }),
+  z.strictObject({ action: z.literal('decline'), ...binding, ...enrollment }),
+  z.strictObject({ action: z.literal('approve'), ...binding, ...enrollment, releaseDigest: membershipDigest, expires: short }),
+  z.strictObject({ action: z.literal('take'), ...binding, ...enrollment, releaseDigest: membershipDigest }),
 ]);
 type Storage = { get(key: string): Promise<unknown>; put(key: string, value: unknown): Promise<unknown> };
 const key = 'holder.organization.channels.v1';
@@ -28,9 +31,13 @@ export async function membershipSharing(store: Storage, raw: unknown, now: numbe
   const saved = await store.get(key);
   const rows = saved === undefined ? [] : channel.array().max(32).parse(saved).filter(r => r.expires > now);
   const current = rows.find(r => r.channelBinding === c.channelBinding);
+  if (current && c.enrollmentDigest !== current.enrollmentDigest) return { ok: false };
   if (c.action === 'introduce') {
+    if (!!c.enrollmentDigest !== !!c.pairingCommitment ||
+        (c.pairingCommitment && rows.some(r => r.pairingCommitment === c.pairingCommitment))) return { ok: false };
     if (current || rows.length >= 32 || now >= c.expires || c.expires - now > 300) return { ok: false };
-    rows.push({ channelBinding: c.channelBinding, expires: c.expires, state: 'pending' });
+    rows.push({ channelBinding: c.channelBinding, expires: c.expires, state: 'pending',
+      ...(c.enrollmentDigest && { enrollmentDigest: c.enrollmentDigest, pairingCommitment: c.pairingCommitment }) });
   } else if (c.action === 'pending') {
     return { ok: current?.state === 'pending' };
   } else if (c.action === 'decline') {

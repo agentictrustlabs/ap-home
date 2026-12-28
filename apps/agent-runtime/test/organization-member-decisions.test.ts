@@ -3,7 +3,12 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
-import { membershipDecisionDigest, membershipDecisionTypedData, type MembershipDecisionInput } from '@ap-home/shared/membership-decision';
+import type { Hex } from 'viem';
+import {
+  boundAcceptanceRelease, boundMembershipAgreement, boundIssuerRelease,
+} from '@ap-home/shared/membership-exchange';
+import { prepareUndeployedMember } from './organization-member-predeployment.js';
+import { membershipDecisionDigest, membershipDecisionTypedData, reviewMembership, type MembershipDecisionInput } from '@ap-home/shared/membership-decision';
 import {
   accountDigest, encodeAccountObject, newAccountAnchorSalt as digest, secureAccountBody,
 } from '@agenticprimitives/verifiable-credentials/account';
@@ -33,7 +38,7 @@ const setup = (org = account('a'), member = account('b'), steward = account('c')
     release, consentTarget, approvalTarget, mandate, fact };
 };
 
-function fixture(v: ReturnType<typeof setup>) {
+function fixture(v: ReturnType<typeof setup>, reader?: MembershipSourceEnv['ORGANIZATION_MEMBER_BOUND_HOLDER']) {
   const { t, id, member, org, scope, settings, mandate, release, chainId } = v;
   const records: MembershipDecisionRecords = {
     situation: vi.fn(async () => null), consent: vi.fn(async () => null), approval: vi.fn(async () => null),
@@ -47,13 +52,13 @@ function fixture(v: ReturnType<typeof setup>) {
     approvedAccounts: { codeHashes: [digest()], implementations: [account('d')] } };
   const env = (role: string): MembershipSourceEnv => ({
     ORGANIZATION_MEMBER_PILOT: JSON.stringify(settings), ORGANIZATION_MEMBER_SOURCE: JSON.stringify({ ...certificate, role }),
-    PRIVATE_RECORDS: records, RPC_URL: 'https://local.invalid', TOWN_FINALITY: { async verifiedHead() { return null; } },
+    ORGANIZATION_MEMBER_BOUND_HOLDER: reader, PRIVATE_RECORDS: records, RPC_URL: 'https://local.invalid', TOWN_FINALITY: { async verifiedHead() { return null; } },
     ...(role === 'church' && { CHURCH_VAULT: { readRecord } }),
     ...(role !== 'holder' && { MANDATE_VERIFIER: { readMandate, async bindMandate() { return null; } } }),
   });
   const now = () => t;
   const sources = createMembershipSources({ pilot: JSON.stringify(settings), accounts: { readAccountSignature },
-    records, readMandate, readRecord, now });
+    records, readMandate, readRecord, now, boundHolder: reader });
   return { ...sources, now, env, certificate, readMandate, readRecord, readAccountSignature, records,
     id, member, org, scope, release };
 }
@@ -96,16 +101,30 @@ it('keeps records and the chain reader scoped even if a private caller asks a di
 
 const core = process.env.AP_ISSUER_CORE;
 const fromCore = (file: string) => import(/* @vite-ignore */ pathToFileURL(resolve(core!, 'packages', file)).href);
-it.runIf(core)('checks all four signed decisions with ERC-1271 and a passkey over a verified, pinned chain', async () => {
+it.runIf(core).each([false, true])('checks all four signed decisions with real accounts, predeployment=%s', async bound => {
   const { startLocalChain } = await fromCore('chain-state-viem/test/integration/local-chain.ts');
   const { guardNetwork } = await fromCore('chain-state-viem/test/integration/network-guard.ts');
   const chain = await startLocalChain(), guard = guardNetwork(chain.pins.rpcUrl);
   const local = fetch;
   try {
-    const church = await chain.createAgent(), maya = await chain.createAgent('passkey'), admin = await chain.createAgent();
+    const church = await chain.createAgent(), admin = await chain.createAgent();
+    const pre = bound ? await prepareUndeployedMember(chain) : undefined;
+    const maya = pre?.person ?? await chain.createAgent('passkey');
     const { rpcUrl, chainId, genesisHash, approvedAccounts } = chain.pins;
     const v = setup(church.address.toLowerCase(), maya.address.toLowerCase(), admin.address.toLowerCase(), chain.clock.now, chainId);
-    const f = fixture(v);
+    const plan = pre && { ...pre.descriptor, baseAgreementDigest: v.pins.agreementDigest, policyDigest: pre.reader.policyDigest };
+    if (plan) {
+      const { baseAgreementDigest, policyDigest } = plan;
+      v.pins.agreementDigest = boundMembershipAgreement(plan);
+      Object.assign(v.settings, { agreementDigest: v.pins.agreementDigest,
+        boundHolder: { profile: 'ap-bound-holder-v1', baseAgreementDigest, policyDigest } });
+    }
+    const lookups = vi.fn(async (q: { chainId: number; member: string; agreementDigest: Hex }) =>
+      plan && q.chainId === v.chainId && q.member === v.member && q.agreementDigest === v.pins.agreementDigest ? plan : null);
+    const checks = pre && vi.fn(pre.reader.readBoundHolderSignature.bind(pre.reader));
+    const f = fixture(v, pre && checks ? {
+      policyDigest: pre.reader.policyDigest, readBoundHolderSignature: checks, enrollment: lookups,
+    } : undefined);
     const { org, member, steward, fact, scope, id, pins, limits, t, approvalScope, release, requestDigest } = v;
     // Only the test maps this HTTPS read URL to the guarded disposable node.
     vi.stubGlobal('fetch', (url: string | Request, options?: RequestInit) =>
@@ -121,11 +140,21 @@ it.runIf(core)('checks all four signed decisions with ERC-1271 and a passkey ove
       } };
       return membershipSource(role, env, () => chain.clock.now);
     };
-    const msg = async (agent: typeof maya, purpose: MembershipDecisionInput['purpose'], decision: object) => {
-      const wallet = await chain.signer(agent);
+    const holderSigner = pre ? { did: pre.person.did, custodyEpoch: 0, signTypedData: pre.person.custodian.sign }
+      : await chain.signer(maya);
+    const msg = async (agent: typeof maya, purpose: MembershipDecisionInput['purpose'], decision: object, challenge?: object, receipt?: Hex):
+      Promise<MembershipDecisionInput & { signature: Hex; wrapper?: Hex; scopeDigest: Hex; agreementDigest: Hex }> => {
+      const wallet = agent === maya ? holderSigner : await chain.signer(agent);
       const envelope = { chainId, signer: agent.address.toLowerCase(), purpose, scopeDigest: purpose === 'approval' ? release : id,
         agreementDigest: pins.agreementDigest, decision, custodyEpoch: wallet.custodyEpoch };
-      const signature = await wallet.signTypedData(membershipDecisionTypedData(envelope));
+      if (pre && plan && agent === maya) {
+        const releaseDigest = purpose === 'acceptance'
+          ? boundAcceptanceRelease({ envelope, issuer: scope.issuer, plan })
+          : receipt ?? boundIssuerRelease({ review: reviewMembership({ scope, envelope, challenge }, v.consentTarget, t)!, plan });
+        const signature: Hex = await pre.person.custodian.signDigest(membershipDecisionDigest({ ...envelope, releaseDigest }));
+        return { ...envelope, signature, wrapper: pre.wrap(signature), releaseDigest };
+      }
+      const signature: Hex = await wallet.signTypedData(membershipDecisionTypedData(envelope));
       return { ...envelope, signature };
     };
     const admission = await msg(church, 'admission', fact), admissionDigest = membershipDecisionDigest(admission);
@@ -141,15 +170,15 @@ it.runIf(core)('checks all four signed decisions with ERC-1271 and a passkey ove
     const consent = { member, org, ...pins, ...limits, chainId, profile: scope.profile, status: 'active' as const,
       requestDigest, revision: 1, validFrom: t, validUntil: t + 1200, delivery: 'after-publication' as const };
     const authorization = { owner: member, consent, scopeDigest: id, situationDigest: accountDigest(situation) };
-    const signed = await msg(maya, 'consent', authorization);
     const challenge = { issuer: scope.issuer, subject: scope.subject, definitionDigest: pins.definitionDigest,
       agreementDigest: pins.agreementDigest, nonce: digest(), created: t, expires: t + 60 };
-    const proof = await secureAccountBody('ApSubjectControlV1', challenge, pins.agreementDigest, await chain.signer(maya));
-    const control = { challenge, statement: encodeAccountObject(proof) };
+    const signed = await msg(maya, 'consent', authorization, challenge);
+    const proof = await secureAccountBody('ApSubjectControlV1', challenge, pins.agreementDigest, holderSigner);
+    const control = { challenge, statement: encodeAccountObject(proof), ...(pre && { wrapper: pre.wrap(proof.proof.proofValue) }) };
     const approval = { ...situation, ...pins, scopeDigest: release, controlDigest: accountDigest(proof), validFrom: t,
       validUntil: t + 600, credentialValidFrom: t, credentialValidUntil: t + 1800 };
     const approved = await msg(admin, 'approval', approval);
-    const { signature: holderSig, ...holderMsg } = signed, { signature: orgSig, ...orgMsg } = approved;
+    const { signature: holderSig, wrapper, releaseDigest, ...holderMsg } = signed, { signature: orgSig, ...orgMsg } = approved;
     f.records.draft = async target => target.purpose === 'consent' ? { scope, envelope: holderMsg, challenge }
       : { scope: approvalScope, envelope: orgMsg };
     f.records.control = async key => key === release ? control : null;
@@ -157,25 +186,60 @@ it.runIf(core)('checks all four signed decisions with ERC-1271 and a passkey ove
     f.records.commit = async (submission, deadline) => {
       const { purpose } = submission.envelope;
       if (writes.includes(purpose) || deadline > t + 60) return null;
+      if (purpose === 'consent') expect(submission.envelope).toEqual(signed);
       writes.push(purpose);
       return { accepted: true };
     };
     const review = await source('decisions').draft(v.consentTarget);
     expect(review?.envelope.signer).toBe(member);
     const submission = { scope: { ...scope, profile: 'ap-account-v1' as const },
-      envelope: { ...signed, purpose: 'consent' as const, decision: authorization }, control };
+      envelope: { ...holderMsg, signature: holderSig, purpose: 'consent' as const, decision: authorization,
+        ...(wrapper && { wrapper }) }, control, ...(releaseDigest && { releaseDigest }) };
+    if (pre && plan) {
+      for (const bad of [
+        { releaseDigest: undefined }, { releaseDigest: digest() },
+        { envelope: { ...submission.envelope, wrapper: control.wrapper } },
+        { control: { ...control, wrapper } }, { control: { ...control, wrapper: undefined } },
+      ]) expect(await source('decisions').submit({ ...submission, ...bad })).toBeNull();
+      lookups.mockResolvedValueOnce({ ...plan, initializationDigest: digest() });
+      expect(await source('decisions').submit(submission)).toBeNull();
+      f.records.situation = async () => ({ ...pair, acceptance: { ...acceptance, releaseDigest: digest() } });
+      expect(await source('church').readSituation(approvalScope)).toBeNull();
+      f.records.situation = async () => pair;
+    }
     expect(await source('decisions').submit({ ...submission, control: { ...control,
       challenge: { ...challenge, nonce: digest() } } })).toBeNull();
     expect(await source('decisions').submit({ ...submission, envelope: { ...submission.envelope, signature: orgSig } })).toBeNull();
     expect(writes).toHaveLength(0);
     expect(await source('decisions').submit(submission)).toEqual({ accepted: true });
     expect(await source('decisions').submit(submission)).toBeNull();
-    f.records.consent = async () => signed;
+    const record = (envelope: typeof signed) => bound ? { envelope, challenge } : envelope;
+    if (pre) {
+      f.records.consent = async () => signed;
+      expect(await source('holder').readAuthorization(id)).toBeNull();
+      f.records.consent = async () => ({ envelope: signed, challenge: { ...challenge, nonce: digest() } });
+      expect(await source('holder').readAuthorization(id)).toBeNull();
+    }
+    f.records.consent = async () => record(signed);
     expect(await source('holder').readAuthorization(id)).toEqual(authorization);
+    if (pre) {
+      const approved = (nonce: typeof challenge, request = requestDigest) =>
+        source('holder').confirmControl(id, request, accountDigest(consent), accountDigest(nonce));
+      expect(await approved(challenge)).toBe(true);
+      expect(await approved(challenge, digest())).toBe(false);
+      // Both signatures are genuine. Only the challenge on the current receipt is usable.
+      const other = { ...challenge, nonce: digest() };
+      const otherConsent = await msg(maya, 'consent', authorization, other);
+      expect(await approved(other)).toBe(false);
+      f.records.consent = async () => ({ envelope: otherConsent, challenge: other });
+      expect(await approved(other)).toBe(true);
+      expect(await approved(challenge)).toBe(false);
+    }
     const withdrawn = { ...authorization, consent: { ...consent, status: 'withdrawn', revision: 2 } };
-    f.records.consent = async () => ({ ...signed, decision: withdrawn });
+    f.records.consent = async () => record({ ...signed, decision: withdrawn });
     expect(await source('holder').readAuthorization(id)).toBeNull();
-    f.records.consent = async () => msg(maya, 'consent', withdrawn);
+    // The withdrawal names the receipt it ends. A withdrawal grants no new disclosure.
+    f.records.consent = async () => record(await msg(maya, 'consent', withdrawn, challenge, releaseDigest));
     expect(await source('holder').readAuthorization(id)).toEqual(withdrawn);
     f.readMandate.mockResolvedValueOnce(null);
     expect(await source('decisions').draft(v.approvalTarget)).toBeNull();
@@ -202,6 +266,19 @@ it.runIf(core)('checks all four signed decisions with ERC-1271 and a passkey ove
     f.readMandate.mockResolvedValueOnce(null);
     expect(await source('signer').claims(order)).toBeNull();
     expect(await source('signer').claims({ ...order, approvalDigest: digest() })).toBeNull();
+    if (pre && checks) {
+      expect(new Set(checks.mock.calls.map(([q]) => q.purpose))).toEqual(
+        new Set(['relationship-acceptance', 'credential-consent', 'credential-subject']));
+      await pre.unchanged();
+      await pre.deploy();
+      checks.mockClear();
+      f.records.consent = async () => record(signed);
+      expect((await source('holder').readSituation(scope))?.situation).toEqual(situation);
+      expect(await source('holder').readAuthorization(id)).toEqual(authorization);
+      const checksAfterDeployment = await Promise.all(checks.mock.results.map(x => x.value));
+      expect(checksAfterDeployment).toHaveLength(2);
+      for (const check of checksAfterDeployment) expect(check).toMatchObject({ deployed: true, path: 'unwrapped-1271' });
+    }
     await chain.rotateCustodian(admin);
     expect(await source('church').readApproval(approvalScope)).toBeNull();
     chain.clock.now += 61;

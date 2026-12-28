@@ -23,6 +23,7 @@ interface Chain {
   clock: { now: number };
   client: unknown;
   test: { setNextBlockTimestamp(params: { timestamp: bigint }): Promise<unknown> };
+  later(seconds: number): Promise<void>;
   deployPrivateStanding(): Promise<Registry>;
   signer(agent: Agent): Promise<AccountSigner>;
   actAs(agent: Agent, call: { to: Address; data: Hex }): Promise<bigint>;
@@ -30,7 +31,8 @@ interface Chain {
 type Observation = { digest: Hex; block: AccountBlock };
 type Party = 'holder' | 'workshop';
 
-export async function setupMembershipBatches(input: { chain: Chain; org: Agent; person: Agent; partner: Agent; sql: MembershipSql; workshopDatabase: string; automaticDelivery?: boolean }) {
+export async function setupMembershipBatches(input: { chain: Chain; org: Agent; person: Agent; partner: Agent; sql: MembershipSql; workshopDatabase: string;
+  automaticDelivery?: boolean; boundHolder?: { reader: { policyDigest: Hex }; workshop: object } }) {
   const root = process.env.AP_ISSUER_CORE;
   if (!root) throw Error('Set AP_ISSUER_CORE to the built Spec 470 checkout');
   const built = (name: string) => import(/* @vite-ignore */ pathToFileURL(resolve(root, 'packages', name, 'dist/index.js')).href);
@@ -55,8 +57,11 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
     maxHeadAgeSeconds: clock.maxHeadAgeSeconds, maxSubjectControlSeconds: 60, clockSkewSeconds: 0 };
   const termsContext = 'urn:example:organization:membership:1';
   const { profile, proof, domain } = vc.ACCOUNT_SUITES.pkh;
-  const agreementDigest = accountDigest({ clock, profile, proof, domain, definitionDigest, policyDigest,
+  const baseAgreementDigest = accountDigest({ clock, profile, proof, domain, definitionDigest, policyDigest,
     registry, genesisHash, head, approvedAccounts, termsContext, limits });
+  const boundHolder = input.boundHolder ? { profile: 'ap-bound-holder-v1' as const, baseAgreementDigest,
+    policyDigest: input.boundHolder.reader.policyDigest } : undefined;
+  const agreementDigest = boundHolder ? accountDigest({ ...boundHolder, method: 'pkh' }) : baseAgreementDigest;
   const agreement: AccountAgreementPins = {
     digest: agreementDigest, chainId, termsContext, ...limits, definitions: [{ ...definition, definitionDigest, policyDigest,
       acceptsClaims: c => c.organization === organization && c.member === true }],
@@ -69,7 +74,8 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
     organization, 'verifier': partner.did, clock, agreementDigest, genesisHash, registry, approvedAccounts,
     termsContext, recognizedFrom: now(), recognizedUntil: now() + 3600, route: { kind: 'direct' },
   };
-  const openWorkshop = () => independent.openWorkshop({
+  const openWorkshop = (mode: 'wrapped' | 'deployed' = 'wrapped') => independent.openWorkshop({
+    ...(input.boundHolder ? { boundHolder: { ...input.boundHolder.workshop, mode } } : {}),
     settings, database: input.workshopDatabase, rpcUrl: chain.pins.rpcUrl, now,
   });
   const policy = { ...clock, agreementDigest };
@@ -173,6 +179,9 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
   const reopen = () => createMembershipPublisher(publisherPorts);
   await reopen().arm();
   async function tick(interrupt = false) {
+    // Real enrollment decisions read the finalized head on each release. Let
+    // the disposable chain advance with the publication clock between slots.
+    if (input.boundHolder && due > now() + 8) await chain.later(due - now() - 8);
     const slot = triggerAt = due;
     lostAnchor = interrupt;
     try { await reopen().alarm(); }
@@ -201,7 +210,7 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
     return delivered && { state: 'published', ...delivered } as const;
   };
   return {
-    openWorkshop, agreement, definitionDigest, policyDigest, issuerTrust, accounts: views.holder.accounts,
+    openWorkshop, boundHolder, agreement, definitionDigest, policyDigest, issuerTrust, accounts: views.holder.accounts,
     allocation: station.allocation, publication, deliveryOrder: station.deliveryOrder,
     drain: (handoff: Parameters<ReturnType<typeof reopen>['drain']>[0]) => reopen().drain(handoff),
     publishEmpty: () => tick(),

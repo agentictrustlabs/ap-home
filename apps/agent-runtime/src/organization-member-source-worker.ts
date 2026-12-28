@@ -21,6 +21,9 @@ export class MembershipChurchReads extends WorkerEntrypoint<MembershipSourceEnv>
 
 export class MembershipHolderReads extends WorkerEntrypoint<MembershipSourceEnv> {
   #checks = membershipSource('holder', this.env);
+  confirmControl(...args: Parameters<NonNullable<OrganizationMemberAuthorityPorts['confirmControl']>>) {
+    return this.#checks.confirmControl(...args);
+  }
   readAuthorization(scope: string) { return this.#checks.readAuthorization(scope); }
   readSituation(scope: Parameters<MembershipConsentPorts['readSituation']>[0]) { return this.#checks.readSituation(scope); }
 }

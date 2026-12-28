@@ -10,6 +10,7 @@ import {
 import {
   accountCredentialBody, accountDigest, accountProofDigest, accountProofTypedData, newAccountAnchorSalt as random,
 } from '@agenticprimitives/verifiable-credentials/account';
+import { boundMembershipAgreement } from '@ap-home/shared/membership-exchange';
 import { jsonRpc, pinnedChainPort } from '@ap-home/shared/verified-chain';
 import { deriveIssuanceChild } from '../src/evidence/issuance-standing.js';
 import { verifiedBlockClient } from '../src/evidence/operator-chain.js';
@@ -169,6 +170,26 @@ it('plans seven private workers and rejects cross-role bindings, mismatched pins
     schedule, prefix: 'test-membership', services, automaticDelivery: false, ...override }, chain.now());
   const plan = check();
   expect(plan.workers).toHaveLength(7);
+  expect(plan.stationBindings).toMatchObject([{ binding: 'PUBLICATION_CHECK', entrypoint: 'MembershipPublicationCheck' }]);
+  expect(JSON.stringify(plan.homeBindings)).not.toContain('MembershipPublicationCheck');
+  expect(JSON.stringify(plan)).not.toContain('ORGANIZATION_MEMBER_BOUND_HOLDER');
+  const boundHolder = { profile: 'ap-bound-holder-v1', baseAgreementDigest: profile.agreementDigest, policyDigest: random() };
+  const agreementDigest = boundMembershipAgreement(boundHolder);
+  const next = { ...profile, boundHolder, agreementDigest }, pilotDigest = accountDigest(next);
+  const revision = {
+    pilot: next, grant: { ...config, pilotDigest }, ask: { ...ask, pilotDigest }, schedule: { ...schedule, agreementDigest },
+    sources: Object.fromEntries(roles.map(role => [role, { ...sources[role], pilotDigest }])),
+  };
+  const boundHolders = Object.fromEntries([...roles, 'home', 'issuer'].map(role => [role, 'test-reader-' + role]));
+  const installed = JSON.stringify(check({ ...revision, services: { ...services, boundHolders } }));
+  expect(installed.match(/ORGANIZATION_MEMBER_BOUND_HOLDER/g)).toHaveLength(6);
+  for (const secret of [agreementDigest, boundHolder.policyDigest, profile.org, profile.agreementDigest])
+    expect(installed).not.toContain(secret);
+  for (const bad of [
+    revision, { services: { ...services, boundHolders } },
+    { ...revision, services: { ...services, boundHolders: { ...boundHolders, issuer: services.device } } },
+    { ...revision, services: { ...services, boundHolders: { ...boundHolders, home: undefined } } },
+  ]) expect(() => check(bad)).toThrow('membership_plan_refused');
   expect(plan.workers.every(w => !w.workers_dev && !w.preview_urls && !w.routes.length)).toBe(true);
   const text = JSON.stringify(plan);
   for (const secret of [profile.org, config.approver, config.standing.ref, ...profile.participants, 'MembershipDeliveryRelease',

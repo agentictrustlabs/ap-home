@@ -14,6 +14,7 @@ type Published = Extract<ReturnType<ReturnType<typeof createMembershipPublisher>
 type Ref = Pick<MembershipOrder, 'reservation' | 'bindingDigest'>;
 interface Env {
   ORGANIZATION_MEMBER_PILOT: string;
+  ORGANIZATION_MEMBER_BOUND_HOLDER?: OrganizationMemberAuthorityPorts['boundHolder'];
   ORGANIZATION_MEMBER_SCHEDULE: string;
   ORGANIZATION_MEMBER_AUTO_DELIVERY?: string;
   DELIVERIES?: DurableObjectNamespace<MembershipDeliveryDO>;
@@ -24,7 +25,8 @@ interface Env {
   SCHEDULE: DurableObjectNamespace<MembershipClockDO>;
   CHURCH_READS: Pick<OrganizationMemberAuthorityPorts,
     'readRecord' | 'readApproval' | 'readSituation' | 'readMandate' | 'readControl' | 'readAccountSignature'>;
-  HOLDER_READS: Pick<MembershipConsentPorts, 'readAuthorization' | 'readSituation'>;
+  HOLDER_READS: Pick<MembershipConsentPorts, 'readAuthorization' | 'readSituation'> &
+    Required<Pick<OrganizationMemberAuthorityPorts, 'confirmControl'>>;
   HOLDER_OBSERVER: MembershipConsentPorts['evidence'];
   SIGNER_READS: MembershipSigningPorts['accounts'] & Pick<MembershipSigningPorts, 'claims'>;
   ISSUER_CUSTODY: MembershipSigningPorts['custody'];
@@ -68,13 +70,14 @@ export class MembershipDecisionDO extends DurableObject<Env> {
 
 export class MembershipApprovalDO extends DurableObject<Env> {
   #service = createOrganizationMemberAuthority({
-    pilot: this.env.ORGANIZATION_MEMBER_PILOT, now,
+    pilot: this.env.ORGANIZATION_MEMBER_PILOT, now, boundHolder: this.env.ORGANIZATION_MEMBER_BOUND_HOLDER,
     ledger: requireInstance(this.ctx, this.env.APPROVALS, station(this.env)),
     readRecord: (org, key) => this.env.CHURCH_READS.readRecord(org, key),
     readApproval: s => this.env.CHURCH_READS.readApproval(s),
     readSituation: s => this.env.CHURCH_READS.readSituation(s),
     readMandate: s => this.env.CHURCH_READS.readMandate(s),
     readControl: s => this.env.CHURCH_READS.readControl(s),
+    confirmControl: (...args) => this.env.HOLDER_READS.confirmControl(...args),
     readAccountSignature: q => this.env.CHURCH_READS.readAccountSignature(q),
     consent: (id, situation) => this.env.DECISIONS.getByName(station(this.env)).authorized(id, situation),
     deliveryOrder: ref => this.env.ISSUER_STATION.deliveryOrder(ref),
@@ -98,6 +101,7 @@ export class MembershipApprovalDO extends DurableObject<Env> {
   async currentDelivery(ref: MembershipDeliveryJob) {
     return deliveryEnabled(this.env) && this.#service.currentDelivery(ref);
   }
+  currentPublication(order: MembershipOrder) { return this.#service.currentPublication(order); }
   revalidate(order: MembershipOrder) { return this.#service.revalidate(order); }
   withdraw(scope: string) { this.#service.withdraw(scope); }
 }
@@ -219,5 +223,12 @@ export class MembershipMaintenance extends WorkerEntrypoint<Env> {
 export class MembershipReservationCheck extends WorkerEntrypoint<Env> {
   revalidate(order: MembershipOrder) {
     return this.env.APPROVALS.getByName(station(this.env)).revalidate(order);
+  }
+}
+
+// Station-only binding. The caller independently authenticates the exact signed artifact.
+export class MembershipPublicationCheck extends WorkerEntrypoint<Env> {
+  currentPublication(order: MembershipOrder) {
+    return this.env.APPROVALS.getByName(station(this.env)).currentPublication(order);
   }
 }

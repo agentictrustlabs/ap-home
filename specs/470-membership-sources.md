@@ -12,6 +12,12 @@ Use one purpose per signature and check it against the expected account at a fre
 
 The member's scope is the canonical account membership scope. The steward's scope adds the steward, admission time, mandate and request. For each decision use EIP-712 domain `HomeOrganizationMember`, version `1`, the pinned chain and the signing account as verifying contract. The message `MembershipDecisionV1` contains purpose, scope digest, agreement digest, canonical decision digest and custody epoch. These decision signatures are internal evidence. Keep the credential's existing proof format.
 
+### Optional holder enrollment before deployment
+
+The [bound PKH profile](470-bound-membership.md) uses `BoundMembershipDecisionV1` for acceptance and consent. It adds an explicit `releaseDigest` to the signed fields. The member independently approves disclosing the initialization data to the church for each purpose. The church and steward continue to sign `MembershipDecisionV1`. Both paths preserve the credential format.
+
+The private `HOLDER_READS.confirmControl(scopeDigest, requestDigest, consentDigest, challengeDigest)` operation returns only a boolean. The scope is the member’s base scope. Each call authenticates a fresh read of the private signed receipt and compares its active consent and original challenge to the supplied commitments. The issuer checks this before disclosing a subject response to Home and again inside its reservation procedure. Swapping in a second genuine challenge from the same church must fail. No calling service needs the member’s private receipt.
+
 ## Private services and operation
 
 Bind the church, holder, signer and interactive decision entrypoints separately. Expose no public Worker route. The signed decision service returns only matching, live material to Home. On submit it compares a fresh draft, checks the signature and applicable subject proof, and requires an atomic write of the exact decision against the original draft under the owner's grant. A challenge cannot be replaced by the submitter. Store decisions only in the protected source and never in a cache, generic tool, audit payload or operational index. Keep the raw sources, historical issuer evidence, custody device and grant checks separate. Require a separately pinned chain reader in each trust boundary.
@@ -45,11 +51,13 @@ The input is a single JSON object. The [plan schema](../apps/agent-runtime/src/o
 | `sources` | One configuration per role, `church`, `holder`, `signer` and `decisions`. Each has type `ap.organization-member-source.v1`, its role, the canonical `accountDigest(pilot)` as `pilotDigest`, chain ID, genesis hash, town epoch and approved account code hashes and implementations. |
 | `grant` | [Church key release](../apps/agent-runtime/src/organization-member-custody.ts) with the standing delegation, issuer key identifier, release actor, distinct approver, chain and enforcer pins, validator, approved hash registry, custody epoch, audience and tenant. |
 | `ask` | [Ask verification](../apps/agent-runtime/src/organization-member-mandate.ts) with the harness actor, chain, tenant, enforcers and validator. |
-| `services` | Distinct private names for `home`, `finality`, `evidence`, `approver`, `device`, `allocation`, `station`, `batches` and `observer`. Under `records`, name four narrowly granted source services for the four roles. |
+| `services` | Distinct private names for `home`, `finality`, `evidence`, `approver`, `device`, `allocation`, `station`, `batches` and `observer`. Under `records`, name four narrowly granted source services for the four roles. Only a bound pilot also supplies `services.boundHolders` with separate `home`, `issuer`, `decisions`, `holder`, `church` and `signer` reader bindings. |
 
 The plan deliberately omits secret values. Install `ORGANIZATION_MEMBER_PILOT` in each participating service and Home. Use `ORGANIZATION_MEMBER_SOURCE` on each role service, `ORGANIZATION_MEMBER_ASK` on the mandate verifier, `ORGANIZATION_MEMBER_GRANT` on custody and `ORGANIZATION_MEMBER_SCHEDULE` on the issuer. Give each chain reader its own protected `RPC_URL` and verified head service. Keep maintenance isolated. Never give the Home session a binding to the key device, withdrawal controls or clock.
 
 ### What still requires operator integration
+
+* A bound cohort requires independently approved, private account enrollments and [pinned reader services](470-bound-membership.md). Only the holder runtime and the private decisions service need enrollment lookup. Keep the generic chain transport and any ability to deploy accounts outside these bindings.
 
 * The [four decision source contracts](../apps/agent-runtime/src/organization-member-decisions.ts) require current private records, signed admission and acceptance, challenge creation, withdrawal barriers and atomic draft comparison at the owner's storage boundary. The Home vault entrypoint supplies only the church's existing request and roster, with its current grant and chained audit.
 * The Ask evidence source must verify the steward's current relationship, the actual member and request, and the exact authorized step. The mandate service independently checks wire liveness and binding. The ordinary harness checks and consumes the step.
