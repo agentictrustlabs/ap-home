@@ -62,6 +62,17 @@ export function agenticKmsConfig(
   };
 }
 
+type CustodySettings = AkcsEnv & {
+  A2A_CUSTODY_KMS_BACKEND?: string;
+  A2A_RELAYER_KMS_BACKEND?: string;
+  A2A_ALLOW_LOCAL_MASTER_KEY?: string;
+};
+
+// Rolling this change out to one estate must leave other estates' selectors unchanged.
+export function dedicatedSubjectCustody(env: CustodySettings): boolean {
+  return env.A2A_CUSTODY_KMS_BACKEND === 'local-aes' && env.A2A_ALLOW_LOCAL_MASTER_KEY === 'false';
+}
+
 /**
  * The custody-derivation options for THIS deployment — backend plus, on AKCS, the remote config.
  *
@@ -75,8 +86,15 @@ export function agenticKmsConfig(
  * key is the last thing that should quietly downgrade (ADR-0013).
  */
 export function custodyDerivationOpts(
-  env: AkcsEnv & { A2A_CUSTODY_KMS_BACKEND?: string },
-): { backend: KmsBackend; agenticKms?: AgenticKmsConfig } {
+  env: CustodySettings,
+): { backend: KmsBackend; localSubjectCustody?: 'explicit-root'; agenticKms?: AgenticKmsConfig } {
+  if (dedicatedSubjectCustody(env)) {
+    const managed = (backend?: string) => backend === 'agentic-kms' || backend === 'gcp-kms';
+    if (!managed(env.A2A_KMS_BACKEND) || !managed(env.A2A_RELAYER_KMS_BACKEND ?? env.A2A_KMS_BACKEND)) {
+      throw new Error('Dedicated subject custody requires managed relay and envelope providers');
+    }
+    return { backend: 'local-aes', localSubjectCustody: 'explicit-root' };
+  }
   // A deployment may pin custody separately from the rest (a staged cutover moves one at a time);
   // absent that, custody follows the deployment's backend.
   const raw = env.A2A_CUSTODY_KMS_BACKEND?.trim() || env.A2A_KMS_BACKEND?.trim();

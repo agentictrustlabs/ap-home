@@ -161,7 +161,7 @@ import {
 } from '@agenticprimitives/delegation';
 import { generateServiceMac, bodyDigestHex } from '@agenticprimitives/mcp-runtime';
 import { macRootOf, windowMacProvider } from '@ap-home/shared/service-mac-window';
-import { isAgenticKms, agenticKmsConfig, custodyDerivationOpts, holderKmsConfig } from './akcs';
+import { isAgenticKms, agenticKmsConfig, custodyDerivationOpts, dedicatedSubjectCustody, holderKmsConfig } from './akcs';
 import type { BudgetDoNamespace } from '@agenticprimitives/rate-control-cloudflare';
 import {
   composeSinks,
@@ -360,6 +360,15 @@ export function buildAuditSink(env: Env, opts: { deferVia?: { waitUntil(p: Promi
     return composeSinks(console, deferred);
   }
   return composeSinks(console);
+}
+
+// Only the explicit D4 signer requires a durable, acknowledged audit before
+// releasing its signature. Use the existing chain and its privacy guard.
+export function subjectAuditSink(env: Env): AuditSink {
+  if (!dedicatedSubjectCustody(env)) return buildAuditSink(env);
+  const sink = chainedAuditSinkFor(env);
+  if (!sink || !env.A2A_INTERNAL_MARKER?.trim()) throw new Error('Subject signing audit unavailable');
+  return sink;
 }
 
 export { SessionStoreDO };
@@ -829,6 +838,8 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
    *  A2A_MASTER_PRIVATE_KEY. Injected as a --var by deploy-cloudflare; must be
    *  bridged into process.env (bridgeEnvToProcessEnv) for the signer sites to see it. */
   A2A_KMS_BACKEND?: string;
+  A2A_RELAYER_KMS_BACKEND?: string;
+  A2A_CUSTODY_KMS_BACKEND?: string;
   /** NEW-C2 — full VERSIONED resource name of the asymmetric secp256k1 Cloud KMS
    *  signing key (.../cryptoKeys/<K>/cryptoKeyVersions/<V>). Required when
    *  A2A_KMS_BACKEND=gcp-kms; GcpKmsSigner reads it from process.env. */
@@ -926,6 +937,7 @@ const MCP_AUDIENCE = 'urn:mcp:server:person';
 // Mirror the Worker env into process.env at request entry so identity-auth +
 // key-custody can resolve them without per-call wiring.
 function bridgeEnvToProcessEnv(env: Env) {
+  const dedicated = dedicatedSubjectCustody(env);
   const keys = [
     'SESSION_JWT_SECRETS',
     'CSRF_SECRET',
@@ -941,6 +953,8 @@ function bridgeEnvToProcessEnv(env: Env) {
     // to local-aes / GcpKmsSigner throws "GCP_KMS_KEY_NAME is required". This gap was the real
     // reason the a2a KMS relay was deferred (the GCP transport itself is workerd-native).
     'A2A_KMS_BACKEND',
+    'A2A_RELAYER_KMS_BACKEND',
+    'A2A_CUSTODY_KMS_BACKEND',
     'GCP_KMS_KEY_NAME',
     'GCP_KMS_ENCRYPT_KEY_NAME',
     'GCP_SERVICE_ACCOUNT_JSON',
@@ -950,11 +964,15 @@ function bridgeEnvToProcessEnv(env: Env) {
     if (typeof v === 'string' && v.length > 0) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.env as any)[k] = v;
+    } else if (dedicated && k.startsWith('A2A_')) {
+      delete process.env[k];
     }
   }
-  // Mark dev so the local-aes production guard doesn't fire on `wrangler dev`.
-  // For real production, set NODE_ENV=production via wrangler.toml [env.production].
-  if (!process.env.NODE_ENV) {
+  // Keep the generic local providers disabled even if the runtime omits NODE_ENV.
+  if (dedicated) {
+    // Wrangler can already inline the production constant. Also cover dynamic readers.
+    Object.assign(process.env, { NODE_ENV: 'production' });
+  } else if (!process.env.NODE_ENV) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (process.env as any).NODE_ENV = 'development';
   }
@@ -3712,7 +3730,7 @@ export async function keyServiceCustodianOf(env: Env, token: string): Promise<Ad
   if (!gateCfg || !token) return null;
   const gate = await verifyCustodySession(token, gateCfg);
   if (!gate.ok) return null;
-  const { cSub } = await deriveSubjectCustodian(gate.subject, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: buildAuditSink(env), rotation: gate.rotation });
+  const { cSub } = await deriveSubjectCustodian(gate.subject, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: subjectAuditSink(env), rotation: gate.rotation });
   if (keyServiceCustodianMemo.size > 512) keyServiceCustodianMemo.clear();
   keyServiceCustodianMemo.set(token, { cSub, until: Date.now() + 30_000 });
   return cSub;
@@ -10010,7 +10028,7 @@ app.post('/custody/oidc/resolve', async (c) => {
   if (!body?.iss || !body?.sub) return c.json({ ok: false, error: 'iss + sub required' }, 400);
   const rotation = typeof body.rotation === 'number' && body.rotation >= 0 ? body.rotation : 0;
   try {
-    const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation });
+    const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), auditSink: subjectAuditSink(c.env), rotation });
     const agent = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     const drift = await assertSubjectSaStable(c.env, body.iss, body.sub, agent);
     if (drift) return c.json({ ok: false, error: 'custody_root_changed', detail: drift }, 409);
@@ -10050,7 +10068,7 @@ app.post('/custody/oidc/bootstrap-and-claim', async (c) => {
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
+      auditSink: subjectAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation, // spec 235 §5b: derive the rotation the broker minted
     });
     const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
@@ -10179,7 +10197,7 @@ app.post('/custody/oidc/bootstrap', async (c) => {
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
+      auditSink: subjectAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation, // spec 235 §5b: derive the rotation the broker minted
     });
     // Asked together (spec 466): the account this subject derives, and whether the account the verified session names has
@@ -10381,7 +10399,7 @@ async function recoverCustodian(
   if (!gate.ok) return { ok: false, error: gate.error, status: gate.status };
   const { cSub, sign } = await deriveSubjectCustodian(gate.subject, env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(env),
-    auditSink: buildAuditSink(env),
+    auditSink: subjectAuditSink(env),
     rotation: descriptor.custody.rotation,
   });
   const derived = await accountClient(env).getAddressForAgentAccount({ custodians: [cSub], salt: BigInt(descriptor.salt) });
@@ -10468,7 +10486,7 @@ app.post('/custody/oidc/bootstrap-org', async (c) => {
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
+      auditSink: subjectAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation,
     });
     // Person-binding (spec 235 §5.4): the session must prove the PERSON whose C_sub custodies the org.
@@ -10773,7 +10791,7 @@ app.post('/custody/oidc/bootstrap-agent', async (c) => {
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env),
+      auditSink: subjectAuditSink(c.env),
       rotation: gate.rotation,
     });
     // Child SA: same custodian C_sub, a DISTINCT non-zero salt (never name-derived — ADR-0010).
@@ -10898,7 +10916,7 @@ app.post('/custody/oidc/name-agent', async (c) => {
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env),
+      auditSink: subjectAuditSink(c.env),
       rotation: gate.rotation,
     });
     // Authorization: the agent must be custodied by THIS session's C_sub.
@@ -10966,7 +10984,7 @@ app.post('/custody/oidc/sign', async (c) => {
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
+      auditSink: subjectAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation, // spec 235 §5b: derive the rotation the broker minted
     });
     const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
@@ -11048,7 +11066,7 @@ app.post('/reader-pass/buy', async (c) => {
 
   try {
     // Her person account — whose vault keeps the key and the credential. Proven by the session, as /custody/oidc/sign does.
-    const { cSub, sign: personSign } = await deriveSubjectCustodian(gate.subject, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: audit, rotation: gate.rotation });
+    const { cSub, sign: personSign } = await deriveSubjectCustodian(gate.subject, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: subjectAuditSink(env), rotation: gate.rotation });
     const person = await acct.getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     if (gate.sessionSub.toLowerCase() !== caip10(Number(env.CHAIN_ID), person).toLowerCase()) return c.json({ ok: false, error: 'sa_mismatch' }, 403);
 
@@ -11070,7 +11088,7 @@ app.post('/reader-pass/buy', async (c) => {
     const { device } = prepared;
 
     // 2. THE PURSE — its own custodian, its own address.
-    const pc = await deriveSubjectCustodian({ iss: gate.subject.iss, sub: purseSubject(gate.subject.sub, n) }, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: audit, rotation: gate.rotation });
+    const pc = await deriveSubjectCustodian({ iss: gate.subject.iss, sub: purseSubject(gate.subject.sub, n) }, env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(env), auditSink: subjectAuditSink(env), rotation: gate.rotation });
     const purse = await acct.getAddressForAgentAccount({ custodians: [pc.cSub], salt: 0n });
     const price = pass.priceUnits;
     const usdc = env.MOCK_USDC as Address;
@@ -11156,7 +11174,7 @@ app.post('/custody/oidc/custodian', async (c) => {
   try {
     const { cSub } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env),
+      auditSink: subjectAuditSink(c.env),
       rotation: gate.rotation,
     });
     return c.json({ ok: true, custodian: cSub });
@@ -11220,7 +11238,7 @@ app.post('/custody/oidc/sign-site-delegation', async (c) => {
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
+      auditSink: subjectAuditSink(c.env), // G-2: C_sub signatures emit key-custody.sign
       rotation: gate.rotation,
     });
     const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
@@ -11307,7 +11325,7 @@ app.post('/custody/oidc/activate-vault', async (c) => {
   try {
     const { cSub, sign } = await deriveSubjectCustodian(gate.subject, c.env.A2A_CUSTODY_ROOT_KEY, {
       ...custodyDerivationOpts(c.env),
-      auditSink: buildAuditSink(c.env),
+      auditSink: subjectAuditSink(c.env),
       rotation: gate.rotation,
     });
     const person = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
@@ -11470,7 +11488,7 @@ app.post('/custody/youversion/store-token', async (c) => {
     return c.json({ ok: false, error: 'iss + sub + access_token + appKey required' }, 400);
   }
   try {
-    const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), rotation: 0 });
+    const { cSub } = await deriveSubjectCustodian({ iss: body.iss, sub: body.sub }, c.env.A2A_CUSTODY_ROOT_KEY, { ...custodyDerivationOpts(c.env), auditSink: subjectAuditSink(c.env), rotation: 0 });
     const sa = await accountClient(c.env).getAddressForAgentAccount({ custodians: [cSub], salt: 0n });
     await storeFederatedToken(
       c.env, sa, { access: body.access_token, refresh: body.refresh_token ?? null },
