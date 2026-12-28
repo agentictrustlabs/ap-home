@@ -380,6 +380,17 @@
       "digest": "0x3166e79c04b83dd4219f9b0932b24208fcbef60b9524037cae793d59bfc87e0f",
       "version": "1.0.0",
       "pinnedAt": "2026-12-22T01:28:25.826Z"
+    },
+    "faith/church-steward": {
+      "composedFrom": [
+        "agentic-trust/org-steward",
+        "skill:faith/church-faith-context"
+      ],
+      "context": "faith",
+      "archetype": "church-steward",
+      "digest": "0xff3edd31d992bde84b3abae78586762b5b06d5e3b73137630c6e6bda436aff64",
+      "version": "1.0.0",
+      "pinnedAt": "2026-12-28T20:52:39.636Z"
     }
   }
 }

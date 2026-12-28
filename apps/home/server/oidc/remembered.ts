@@ -93,7 +93,7 @@ export function wiresToCheck(row: AppGrantRow, now: ConsentTermsV1, person: Addr
   return [
     { wire: row.delegation, delegate: now.delegates.site, caveats: now.template === 'ask-as-me' ? askAsMeCaveats(1, person) : siteCaveats(1) },
     ...(now.ask && now.template !== 'ask-as-me' ? [{ wire: row.askDelegation, delegate: now.delegates.ask, caveats: askAsMeCaveats(1, person) }] : []),
-    ...(now.selfVault ? [{ wire: row.selfVaultGrant, caveats: selfVaultCaveats(now.selfVault) }] : []),
+    ...(now.selfVault ? [{ wire: row.selfVaultGrant, delegate: now.selfVault.delegate ?? person, caveats: selfVaultCaveats(now.selfVault) }] : []),
   ];
 }
 

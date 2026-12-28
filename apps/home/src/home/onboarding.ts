@@ -1860,6 +1860,19 @@ export async function activateInboxDeliveryIfNeeded(
  * service SA is provisioned; skips when the DO already holds a grant. The issuance LEDGER row
  * (hash/metadata in the principal's vault) lands at W3 with the residency wave.
  */
+/**
+ * BEFORE AN APP ASKS A PERSON'S AGENT ANYTHING, that agent can keep and read its own records: its vault key is bound and its
+ * storage permission is current. The Home repairs both when it is opened, but a person who goes from sign-in straight to an
+ * app never opens it, and the app's first save then failed with nothing to explain it (church choice, 2026-12-28).
+ * Costs two reads when all is well. Never fails a sign-in; says what it could not do.
+ */
+export async function ensureAgentStorage(person: Address, via: Via, auth: Auth): Promise<void> {
+  const vault = await activateVaultIfNeeded(person, via, auth);
+  if (!vault.ok) console.warn('[enroll] vault key not bound:', vault.error);
+  const storage = await activateInteractionsIfNeeded(person, via, auth);
+  if (!storage.ok) console.warn('[enroll] agent storage permission not renewed:', storage.error);
+}
+
 export async function activateInteractionsIfNeeded(
   principal: Address,
   via: Via = 'passkey',

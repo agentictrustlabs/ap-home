@@ -5,7 +5,7 @@ import { liveBearer, mailboxCall, nameCall } from './federated-holder-runtime.js
 export { NameHolderSession, NameHolderCustody, NameHolderPolicy, NameHolderEnrolment, NameHolderSigning, NameHolderRelease } from './federated-holder-runtime.js';
 export { HolderSession, HolderCustody, HolderMailboxVault, HolderPolicy, HolderSigning, HolderRelease, HolderApprovalReader } from './federated-holder-runtime.js';
 import { FEDERATED_HOME, type JourneyAction } from './federated-credentials.js';
-import { appAskAllowed, appGrantedStep } from './app-ask-policy.js';
+import { appAskAllowed, appGrantedStep, confineToFolder } from './app-ask-policy.js';
 import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
@@ -6153,6 +6153,7 @@ app.post('/harness/ask', async (c) => {
   // derive authority from a caller-controlled template, plan or confirmation.
   // The exception is the estate's own declaration, for a direct ask only: a forwarded one is judged as any other.
   const appGranted = viaApp?.ok && viaApp.delegate && !forwardedCred ? appGrantedStep(body, { delegate: viaApp.delegate, person: viaApp.sa }, c.env.APP_STEPS) : null;
+  if (appGranted) confineToFolder(body, appGranted);
   if (viaApp?.ok && !appGranted && !appAskAllowed(body)) {
     return c.json({ ok: false, error: 'Connected clients may ask a question or perform discovery. Review actions at Home.' }, 403);
   }
@@ -6199,7 +6200,8 @@ app.post('/harness/ask', async (c) => {
           throw e;
         });
         if (!['org', 'church'].includes(kind ?? '') || !pb?.capabilityIds.has('church.context.prepare')) throw new Error('This agent has not accepted the church faith role.');
-      } else if (kind !== 'person') throw new Error('This faith contribution requires the connected person’s own agent.');
+      // An account with no name has no kind on chain. Asked about themselves, the person who signed in is that person.
+      } else if (kind !== 'person' && (kind || body.addressee.toLowerCase() !== who.sa.toLowerCase())) throw new Error('This faith contribution requires the connected person’s own agent.');
       const digest = faithCommitmentDigest(faithCollaboration);
       if (faithCollaboration.phase === 'commit') {
         const signature = await signAsAgent(c.env, body.addressee, digest);
@@ -6491,7 +6493,8 @@ app.post('/harness/ask', async (c) => {
   const conversationRaw = isolatedTurn || faithCollaboration ? null : askerRecords[CONVERSATION_RECORD] ?? null;
   const memoryRaw = ownAgent && (!faithCollaboration || ['synthesis', 'validation'].includes(faithCollaboration.role)) ? askerRecords[FACTS_RECORD] ?? null : null;
   const prefsRaw = ownAgent && (!faithCollaboration || ['synthesis', 'validation'].includes(faithCollaboration.role)) ? askerRecords[PREFERENCES_RECORD] ?? null : null;
-  askDeps.addresseeKind = addresseeKind ?? null;
+  // An account with no name has no kind on chain. The person's part of a faith collaboration was judged at admission.
+  askDeps.addresseeKind = addresseeKind ?? (faithCollaboration?.role === 'person' ? 'person' : null);
   let holding: RunTurn | null = null;
   try {
     // Spec 370 P2 — the run narrates itself; each sentence lands on the task DO as it happens, and the

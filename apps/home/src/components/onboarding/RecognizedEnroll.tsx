@@ -23,7 +23,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { givePermission, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, authorizeContentSigningForOwner,
   authorizeServiceAgentWire, authorizeServicePeerSession, activateVaultIfNeeded, activateInboxDeliveryIfNeeded, activateInteractionsIfNeeded,
-  isKmsVia, resolveVia, publishSocialConnectionKindIfNeeded, signHashFor, type Via, type Auth, homeBearerToken } from '../../home/onboarding';
+  isKmsVia, resolveVia, publishSocialConnectionKindIfNeeded, signHashFor, type Via, type Auth, homeBearerToken, ensureAgentStorage } from '../../home/onboarding';
 import { submitOrganizationGrant } from '../../home/studio-business';
 import { ensurePlaybook } from '../../home/ensure-playbook';
 import { issueAskAsMeDelegation, issueOrganizationResourceAccessDelegation, issueSiteDelegation, issueWorkspaceMembershipAccessDelegation, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS, toWire, type DelegationWire } from '../../lib/delegation';
@@ -969,6 +969,9 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
           // reached must not fail a sign-in.
           const healToken = homeBearerToken(auth);
           if (healToken) {
+            setGrantProgress({ step: 2, total: 3, label: 'Making sure your agent can keep what you choose here…' });
+            await ensureAgentStorage(home.address, viaLower as Via, { token: healToken }).catch((e: unknown) => console.warn('[enroll] agent storage skipped:', e));
+            lapCeremony('agent storage ensured');
             setGrantProgress({ step: 2, total: 3, label: 'Making sure your agent knows this app\'s behaviour…' });
             await Promise.race([ensurePlaybook(home.address, healToken), new Promise<void>((r) => setTimeout(r, 12_000))]).catch((e: unknown) => console.warn('[enroll] playbook heal skipped:', e));
             lapCeremony('playbook ensured');
