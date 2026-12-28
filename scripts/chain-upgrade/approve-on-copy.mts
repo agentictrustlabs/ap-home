@@ -1,0 +1,23 @@
+// On a COPY only: the approval of the generation-5 bridge exactly as the live chain needs it: the approvals Safe signs,
+// the timelock waits, the Safe executes. The copy's Safe has been given one throwaway owner and a threshold of 1.
+import { createPublicClient, createTestClient, createWalletClient, http, parseAbi, encodeFunctionData, encodeDeployData, keccak256, defineChain, zeroHash, zeroAddress, toHex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts'; import { readFileSync, writeFileSync } from 'node:fs';
+const [,, G, L = 'http://127.0.0.1:8548'] = process.argv; if (!/^http:\/\/127\.0\.0\.1:/.test(L)) throw new Error('this runs on a local copy only');
+const chain = defineChain({ id: 34348, name: 'copy', nativeCurrency: { name: 'E', symbol: 'E', decimals: 18 }, rpcUrls: { default: { http: [L] } } });
+const t = http(L, { timeout: 60000 }), c = createPublicClient({ chain, transport: t }), tc = createTestClient({ mode: 'anvil', chain, transport: t }), w = createWalletClient({ chain, transport: t });
+const key = privateKeyToAccount('0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'); // anvil's public test key
+const o = JSON.parse(readFileSync(G + '/r-faithchain.json', 'utf8')), n = JSON.parse(readFileSync(G + '/contracts/deployments-faithchain.json', 'utf8')), SAFE = '0x23A1fE678a7971278852Fe4597009F35C15e0133';
+const A = parseAbi(['function nonce() view returns (uint256)', 'function getTransactionHash(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,uint256) view returns (bytes32)', 'function execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes) payable returns (bool)', 'function schedule(address,uint256,bytes,bytes32,bytes32,uint256)', 'function execute(address,uint256,bytes,bytes32,bytes32) payable', 'function vouch(address,bytes32)', 'function isVouched(address,bytes32) view returns (bool)', 'function getMinDelay() view returns (uint256)']);
+const GOV = parseAbi(['function execute(address,bytes,uint256) payable returns (bytes)']); const rd = (a: any, f: any, args: any = []) => c.readContract({ address: a, abi: A, functionName: f, args } as any) as any;
+await tc.setBalance({ address: key.address, value: 10n ** 20n });
+const safe = async (to: any, data: any, value = 0n) => { const no = await rd(SAFE, 'nonce'), h = await rd(SAFE, 'getTransactionHash', [to, value, data, 0, 0n, 0n, 0n, zeroAddress, zeroAddress, no]); const sig = await key.sign({ hash: h }); const d = encodeFunctionData({ abi: A, functionName: 'execTransaction', args: [to, value, data, 0, 0n, 0n, 0n, zeroAddress, zeroAddress, sig] }); await c.call({ account: key.address, to: SAFE, data: d, gas: 5_000_000n, value }); const r = await c.waitForTransactionReceipt({ hash: await w.sendTransaction({ account: key, to: SAFE, data: d, value, gas: 5_000_000n, chain }) }); if (r.status !== 'success') throw new Error('reverted'); };
+const B = JSON.parse(readFileSync(G + '/contracts/out/Generation5Bridge.sol/Generation5Bridge.json', 'utf8'));
+const bridge = (await c.waitForTransactionReceipt({ hash: await w.sendTransaction({ account: o.deployer, data: encodeDeployData({ abi: B.abi, bytecode: B.bytecode.object, args: [n.agentAccountImplementation, n.agentAccountFactory, o.agentAccountFactory] }), gas: 20_000_000n, chain }) })).contractAddress!; console.log('bridge', bridge);
+const PLAIN = keccak256('0x'), inner = encodeFunctionData({ abi: GOV, functionName: 'execute', args: [o.upgradeVoucher, encodeFunctionData({ abi: A, functionName: 'vouch', args: [bridge, PLAIN] }), 0n] }), salt = keccak256(toHex('generation-5-bridge-faithchain')), delay = await rd(o.timelockController, 'getMinDelay');
+await safe(o.timelockController, encodeFunctionData({ abi: A, functionName: 'schedule', args: [o.agenticGovernance, 0n, inner, zeroHash, salt, delay] })); console.log('scheduled with one signature, wait', Number(delay) / 3600, 'h');
+const run = encodeFunctionData({ abi: A, functionName: 'execute', args: [o.agenticGovernance, 0n, inner, zeroHash, salt] });
+console.log('refused before the wait ends:', await safe(o.timelockController, run).then(() => false, () => true));
+await tc.increaseTime({ seconds: Number(delay) + 5 }); await tc.mine({ blocks: 1 }); await safe(o.timelockController, run);
+console.log('approved:', await rd(o.upgradeVoucher, 'isVouched', [bridge, PLAIN]));
+const stake = n.pendingGovernanceCalls.find((x: any) => /addStake/.test(x.note)); await tc.setBalance({ address: SAFE, value: 10n ** 19n }); await safe(stake.to, stake.data, BigInt(stake.value)).then(() => console.log('fee sponsor staked'), (e) => console.log('stake failed', String(e.shortMessage ?? e).slice(0, 160)));
+writeFileSync(G + '/bridge.txt', bridge);
