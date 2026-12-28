@@ -276,7 +276,11 @@ function makeCtx(): Ctx {
 // ── state ───────────────────────────────────────────────────────────────────────────────────────────────────
 type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; issuerDeployed?: string; issuerTokenInstalled?: boolean; notes: string[]; operatorNotes: string[] };
 const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : { done: [], notes: [], operatorNotes: [] };
-const save = () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+const save = () => {
+  // A preview of a single step can be run in a live checkout. Keep the real build checkpoint intact.
+  if (DRY && ONLY) return;
+  writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+};
 
 const DECL = `estates/${request.id}.estate.json`;
 const decl = (): any => JSON.parse(readFileSync(DECL, 'utf8'));
@@ -1477,7 +1481,11 @@ const steps: Record<string, Step> = {
         return { state: 'done', detail: 'dry run: nothing was written, signed or sent' };
       } else if (DRY) {
         ctx.recorded.push(`issuerOnChain --estate ${request.id} --agent ${agent} --facets ${facets.map((f) => f.facet.keyId).join(',')} --run   (in process, through the key vault)`);
-        issuer = { type: 'ap.estate-issuer.v1', statusMode: 'bootstrap', agent, chainId: TOWN.chain.id, attestationRegistry: fakeAddr('registry') as `0x${string}`, facets: [] };
+        // These simulated keys cannot be published, even into the local release files.
+        would(`declare the bootstrap issuer in ${DECL} and set ISSUER on ${names.runtime} (no isolated listener pins provided)`);
+        if (!state.issuerTokenInstalled) would(`install the AKCS_ISSUER_TOKEN secret on ${names.runtime}`);
+        would(`deploy ${names.runtime}`);
+        return { state: 'done', detail: 'dry run: no issuer declaration, settings or deployment changed' };
       } else {
         const v = localVars();
         if (!v.RPC_URL) throw new Error('the custody file lacks RPC_URL — re-run from chain-access');
@@ -1525,7 +1533,6 @@ const steps: Record<string, Step> = {
         if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
         save();
       }
-      if (DRY) return 'done';
 
       // 5. The check (§8.3): what a stranger's software would do, from the Home's public URLs and this build's own
       //    chain reads.
@@ -2396,7 +2403,7 @@ async function main() {
   }
   // A resumed build of a descriptor town's estate gets the public-fetch flag even when its Worker settings were written
   // before the flag was (the first Front Range Town estate): the changed sections then redeploy below.
-  if (TOWN.deployment && state.done.includes('workers-config') && (PART === 'all' || PART === 'estate')) publicFetch();
+  if (!(DRY && ONLY) && TOWN.deployment && state.done.includes('workers-config') && (PART === 'all' || PART === 'estate')) publicFetch();
   const named = !!ONLY && ISSUER_ONLY.includes(ONLY);
   if (named && ONLY !== 'issuer-operator') {
     const effect = STEP_EFFECTS[ONLY!]!;
