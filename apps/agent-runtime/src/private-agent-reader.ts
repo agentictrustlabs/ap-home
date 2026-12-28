@@ -173,7 +173,7 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
     fresh(point);
       const at = { blockHash: point.hash, requireCanonical: true } as const;
       const block = (tag: string): Question => ({ method: 'eth_getBlockByNumber', params: [tag, false] });
-      const roots = rootsAt === point.hash ? [] : [factory, bootstrap, custody, target];
+      const roots: CodePin[] = rootsAt === point.hash ? [] : [factory, bootstrap, custody, target];
       if (grant && grantsAt !== point.hash) roots.push(manager, ap1.timestamp, ap1.allowedTargets, ap1.allowedMethods);
       const pins: CodePin[] = roots.flatMap(pin => pin.implementation ? [pin, pin.implementation] : [pin]);
       const [network, genesis, numbered, latest, runtime, word, ...answers] = await batch([
