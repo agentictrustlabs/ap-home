@@ -197,11 +197,11 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
     return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [waiting, pendingCheckDelaysMs]);
 
-  const member = estateMemberCard(ready?.member ?? null, estate, block);
+  const member = estateMemberCard(ready?.member ?? null, estate, block, ready?.issuanceUnavailable);
   // The estate issues Email Verified itself, or (an estate that does not) the federation's check is the only one.
   const ownEmail = !!block || !!ready?.emailOffered;
   const loading = !parts.view && parts.busy && !parts.notice;
-  const email = ownEmail ? estateEmailCard(ready?.email ?? null, estate, block) : federationEmailCard(parts.view, loading);
+  const email = ownEmail ? estateEmailCard(ready?.email ?? null, estate, block, ready?.issuanceUnavailable) : federationEmailCard(parts.view, loading);
   const name = nameRegisteredCard(parts.view, { name: agentName, working: parts.working, available: parts.available, loading });
   const second = ownEmail ? independentEmailLine(parts.view) : null;
   const checkAgain = (label = 'Check again') =>

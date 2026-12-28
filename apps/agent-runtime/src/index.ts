@@ -1892,6 +1892,10 @@ app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/s
     }, command);
     try { c.executionCtx.waitUntil(ceremony.then(() => undefined, () => undefined)); } catch { /* no execution context (a test): the await below is the whole wait */ }
     const out = await ceremony;
+    // An empty vault does not imply that another sign-in could issue a credential.
+    // Tell only the authenticated holder, and preserve single-credential and export replies.
+    if (!issuer && 'results' in out && (command as { action?: unknown })?.action !== 'export')
+      return c.json({ ...out, issuanceUnavailable: true });
     return c.json(out);
   } catch (e) {
     if (e instanceof CredentialFailure)

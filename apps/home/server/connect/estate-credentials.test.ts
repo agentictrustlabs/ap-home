@@ -330,6 +330,14 @@ describe('refusals', () => {
     expect((await ask(route({ runtime: () => null }), e.env, token)).status).toBe(503);
   });
 
+  it('reports an unbound issuer only as a flag, separately from what the holder has', async () => {
+    const e = await estate();
+    const results = { member: VALID, email: NONE };
+    const rt = runtime(() => ({ json: { results, issuanceUnavailable: true, details: 'private' } }));
+    const r = await ask(route(rt.deps), e.env, await passkeySession(e.env));
+    expect(await r.json()).toEqual({ enabled: true, emailOffered: true, issuanceUnavailable: true, results });
+  });
+
   it('passes only a view’s own fields to the browser', async () => {
     const e = await estate();
     const rt = runtime(() => ({ json: { results: { member: { ...VALID, credential: 'eyJ.private.jwt', standing: 'made-up' }, email: { held: false, pending: true, receipt: 'x' } } } }));

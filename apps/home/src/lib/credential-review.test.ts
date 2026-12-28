@@ -30,3 +30,12 @@ it('never converts a missing check or sign-in to verified status', () => {
   }
   expect(summaries({kind:'off'},{kind:'off'},'disabled').member.status).toBe('off');
 });
+
+it('keeps existing proof and separates missing issuer setup from a missing credential', () => {
+  const read = { ...web, issuanceUnavailable: true as const, email: { held: false } };
+  const rows = summaries(read, {kind:'off'}, 'disabled');
+  expect(rows.member.status).toBe('valid');
+  expect(rows.email.status).toBe('unavailable');
+  expect(rows.accountEmail.status).toBe('off');
+  expect(summaries({ ...read, member: { held:false }, emailOffered:false }, {kind:'off'}, 'disabled').member.status).toBe('unavailable');
+});

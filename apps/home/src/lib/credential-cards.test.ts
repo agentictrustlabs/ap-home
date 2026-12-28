@@ -119,3 +119,11 @@ describe('the hooks a browser test uses', () => {
     expect(credentialDay(undefined)).toBeNull();
   });
 });
+
+it('does not ask the person to prove their email again while the issuer is unavailable', () => {
+  for (const render of [estateMemberCard, estateEmailCard]) {
+    expect(render({ held: false }, 'Hope', null, true).state).toBe('issuer-offline');
+    expect(render(valid, 'Hope', null, true).state).toBe('issued');
+    expect(render({ held: false, pending: true }, 'Hope', null, true).state).toBe('pending');
+  }
+});

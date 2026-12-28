@@ -12,7 +12,7 @@ export const titles = {
 export type Key = keyof typeof titles;
 export const labels = {
   valid: 'Verified', none: 'Not held', pending: 'Pending', offered: 'Ready to save',
-  expired: 'Expired', suspended: 'Suspended', revoked: 'Revoked', unknown: 'Could not check', off: 'Not offered',
+  expired: 'Expired', suspended: 'Suspended', revoked: 'Revoked', unknown: 'Could not check', off: 'Not offered', unavailable: 'Issuance unavailable',
 };
 export type Summary = { status: keyof typeof labels; method?: 'did:web' | 'did:pkh'; until?: number };
 const off: Summary = { status: 'off' }, unknown: Summary = { status: 'unknown' };
@@ -59,9 +59,14 @@ export function summaries(estate: EstateCredentialsRead, account: AccountEmailRe
     if (key === 'name' && (federated.enrolment?.state === 'pending' || federated.purchase?.state === 'pending')) return {status:'pending'};
     return {status:'none'};
   };
+  const estateStatus = (key: 'member' | 'email'): Summary => {
+    if (estate.kind !== 'ready') return unavailable;
+    if (key === 'email' && !estate.emailOffered) return off;
+    const result = checked(estate[key]);
+    return result.status === 'none' && estate.issuanceUnavailable ? { status: 'unavailable' } : result;
+  };
   return {
-    member: estate.kind === 'ready' ? checked(estate.member) : unavailable,
-    email: estate.kind === 'ready' ? (estate.emailOffered ? checked(estate.email) : off) : unavailable,
+    member: estateStatus('member'), email: estateStatus('email'),
     accountEmail: account.kind === 'ready' ? checked(account.view, true) : account.kind === 'off' ? off : unknown,
     independentEmail: federation('email'), name: federation('name'),
     // No social VC profile is accredited in this release. A provider login is never evidence here.
