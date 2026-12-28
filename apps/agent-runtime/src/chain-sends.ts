@@ -11,6 +11,9 @@ import { nearObjects, whereAmI } from '@ap-home/shared/near-objects';
 
 export const CHAIN_SENDS: ReadonlySet<string> = new Set([
   '/account/build-call-userop', '/account/submit-call-userop', '/custody/oidc/bootstrap', '/custody/oidc/bootstrap-agent',
+  // Account-only Email Verified: some forty questions of the chain, one after another (measured at 140 ms each from the
+  // Worker and 35 ms from here).
+  '/session/estate-account-email', '/ops/account-email/status',
 ]);
 
 /** "Someone is about to need you" (Ring 0 spec 466 L45). An object that has been idle starts by fetching this Home's public
