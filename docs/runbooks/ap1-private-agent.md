@@ -34,7 +34,35 @@ On the existing pilot deploy the compatible private service in `apps/agent-runti
 
 For a repair, preserve the private ledger, enrollment digests, grant withdrawals, vault objects and key references. Keep the Home binding and required flag together. Rolling Home back to a pre-pilot build after enrollment could send a reserved agent through automatic deployment. Use a gate-aware build and keep sign-in unavailable on an uncertain state until verified. Never copy session cookies, email codes, person identifiers or credential bodies into release records.
 
-## Personal Home release on 28 December 2026
+## Person A2A release on 28 December 2026
+
+| AP1 service | Build | Verified active version |
+| --- | --- | --- |
+| Home | `fa743cef` | `6a7220cf-073a-4592-a1b5-ab7141551b4d` |
+| Private agent | `bdb29ef0` | `d48e6464-44ad-4fa6-bdda-a512174a6a02` |
+| Person runtime | `1834f134` | `371988a4-f70b-4019-aeaf-f5e3e3b37504` |
+| Vault | `1834f134` | `79e4a6ad-3bfa-40a2-9b36-99fb8ec550b0` |
+
+The Home binding now accepts only summary and sign-out as session commands. The separate runtime binding accepts personal operations. For rollback, keep that split and preserve the named bindings. A pre-A2A Home would lose its write path with the current gate. Start a fresh page after a Home release if a browser with an older bundle stops loading routes.
+
+The release checks used synthetic agents. The SIWE client sent a signed approval to the person runtime, saved and read the record, and observed refusal before approval, on a stale save and after withdrawal. Chromium used the ordinary email entry, the same Profile editor and a virtual passkey in a separate browser context. A fresh email sign-in reopened the saved profile. No account deployment was requested. The transition to an ordinary deployed Vault binding was tested locally with simulated chain state.
+
+These are single AP1 observations, in seconds. They include the browser where indicated. Sign-in starts at code submission and excludes email delivery. One temporary mailbox delivery timed out before the successful runs.
+
+| Operation | Seconds |
+| --- | ---: |
+| Email code to Today, first connection | 9.51 |
+| Email code to Today, returning connection | 9.30 |
+| Approve and open Profile, returning email agent | 12.51 |
+| First email profile save acknowledged | 5.73 |
+| SIWE profile save via the Home A2A URL | 6.82 |
+| SIWE profile read-back via the Home A2A URL | 5.70 |
+
+On the final release the email agent saved a note and approved one display-name read for the separate passkey agent. The first read succeeded. The second received HTTP 403. Turning off profile access also produced HTTP 403 for subsequent direct profile reads by both agents. Both signed out and chain checks found no deployed code at either account. The temporary test mail route was removed. A browser active during the Home bundle change stalled navigating to Grants. The same flow passed with fresh contexts after rollout.
+
+The final UI reuses the confirmed profile for the header and skips a duplicate status request after explicit approval. Vault verifies the permission on each operation. These checks cover an individual session and do not establish capacity for concurrent onboarding.
+
+## Earlier personal Home release on 28 December 2026
 
 | AP1 service | Version |
 | --- | --- |
