@@ -886,6 +886,8 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
         {appRequest
           ? appRequest.act === 'networking'
             ? 'Sign in with the same account you use for Salt Exchange to review Networking access. You choose whether to approve.'
+            : appRequest.act === 'credential-review'
+            ? 'Sign in with the same account you use in the app. You can review the credential status before sharing it.'
             : appRequest.act === 'wallet-record'
             ? `Sign in to review the request from ${whitelabel.relyingApps.find((a) => a.client_id === appRequest.from)?.name ?? 'MyOrgWallet'}.`
             : appRequest.act === 'membership'

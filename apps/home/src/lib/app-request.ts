@@ -6,7 +6,7 @@ import { whitelabel } from '../whitelabel/config';
 export interface AppRequest {
   /** A friend act, a profile change the app proposed (`/profile-update?p=…&from=<app>`), or the inviter's half of an
    *  email invitation the app just sent (`/friend-invitation?t=…&from=<app>`). */
-  act: 'add' | 'remove' | 'profile' | 'invitation' | 'membership' | 'household' | 'steward' | 'wallet-record' | 'networking';
+  act: 'add' | 'remove' | 'profile' | 'invitation' | 'membership' | 'household' | 'steward' | 'wallet-record' | 'networking' | 'credential-review';
   /** How the app named the friend, when it did. */
   name: string | null;
   from: string;
@@ -24,6 +24,8 @@ export function appRequestOf(loc: Pick<Location, 'pathname' | 'search'> = window
   }
   const q = new URLSearchParams(loc.search);
   const from = q.get('from');
+  if (loc.pathname === '/credential-review' && from && whitelabel.relyingApps.some(c => c.client_id === from && c.credentialReview))
+    return { act: 'credential-review', name: null, from };
   if (loc.pathname === '/wallet-record' && from && (from === 'myorgwallet' || walletRequesters.includes(from))) return { act: 'wallet-record', name: null, from };
   if (loc.pathname === '/organization-invitation') return from && q.get('org') ? { act: 'membership', name: null, from } : null;
   if (loc.pathname === '/household-steward-invitation') return from && q.get('household') ? { act: 'steward', name: q.get('name')?.trim() || null, from } : null;
@@ -49,7 +51,7 @@ export function takeAppRequestReturn(): string | null {
     const to = sessionStorage.getItem(RETURN_KEY);
     sessionStorage.removeItem(RETURN_KEY);
     if (networkEnabled && to === NETWORK_APPROVAL_PATH) return to;
-    return to && (to.startsWith('/wallet-record?') || to.startsWith('/friends?') || to.startsWith('/contacts?') || to.startsWith('/profile-update?') || to.startsWith('/friend-invitation?') || to.startsWith('/organization-invitation?') || to.startsWith('/household-setup?') || to.startsWith('/household-steward-invitation?')) ? to : null;
+    return to && (to.startsWith('/credential-review?') || to.startsWith('/wallet-record?') || to.startsWith('/friends?') || to.startsWith('/contacts?') || to.startsWith('/profile-update?') || to.startsWith('/friend-invitation?') || to.startsWith('/organization-invitation?') || to.startsWith('/household-setup?') || to.startsWith('/household-steward-invitation?')) ? to : null;
   } catch {
     return null;
   }

@@ -104,6 +104,8 @@ async function request(token: string, action: JourneyAction | { action: 'grant-m
   return response.json() as Promise<JourneyView>;
 }
 
+export const readFederatedStanding = (token: string) => request(token, { action: 'status' });
+
 class RetryStatus extends Error {}
 /** Home could not verify the offer yet. The issuer's published status can trail a new credential. */
 class SaveNotReady extends Error {}

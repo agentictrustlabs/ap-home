@@ -1,6 +1,11 @@
 // Spec 461 §8.2 — the one-click build's `issuer` step: where it runs, what it asks the key vault for, and what it
 // decides is left to do. Pure parts only (no chain, no key service, no estate).
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { TOML_PATHS } from './env-blocks.mts';
 import assert from 'node:assert/strict';
 import { HOSTED_STEPS, OWN_STEPS } from './plan.mts';
 import { commands, ensureIssuerVault, issuerBindRefusal, needsUnseal, ISSUER_KEY_SUFFIXES, type CvmRun } from './kms.mts';
@@ -8,6 +13,29 @@ import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type IssuerOb
 import { ESTATE_ISSUER_CREDENTIAL_TYPES, estateIssuerKeyId, estateIssuerKeyName, parseStatusPath, statusListDue, statusListUrl, STATUS_LIST_VALIDITY_MS } from '../../apps/shared/src/estate-issuer-names.ts';
 
 const kms = { resourceGroup: 'rg', vm: 'vm', config: '/etc/akcs.toml', envFile: '/etc/akcs.env', issuer: 'https://kms.example', signingKey: '/k', kid: 'kid', audience: 'aud', tokenTtlSecs: 60, runtimeSigningPurposes: 'EIP712' } as never;
+
+test('an issuer preview without listener pins preserves the release files and build checkpoint', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'estate-issuer-preview-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const id = 'preview';
+  const agent = '0x' + 'a'.repeat(40);
+  const files = new Map([
+    ['request.json', JSON.stringify({ id, name: 'Preview', requestId: 'req_preview', requestedBy: agent, ownerKey: { kty: 'RSA', n: 'test', e: 'AQAB' } })],
+    ['town.json', JSON.stringify({ ...JSON.parse(readFileSync('scripts/estate-oneclick/towns/faithchain.json', 'utf8')), deployment: {} })],
+    [`estates/${id}.estate.json`, JSON.stringify({ agents: { interactions: agent } })],
+    [`.estate-oneclick-${id}.json`, JSON.stringify({ done: ['workers-config', 'key-vault', 'deploy'], deployedDigest: 'original', notes: [], operatorNotes: [] })],
+  ]);
+  for (const path of Object.values(TOML_PATHS)) files.set(path, `[env.${id}]\nname = "preview"\n[env.${id}.vars]\n`);
+  for (const [path, text] of files) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), text);
+  }
+  const result = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), resolve('scripts/estate-oneclick/run.mts'),
+    '--request', 'request.json', '--only', 'issuer', '--dry-run'], { cwd, encoding: 'utf8', env: { TOWN_PROFILE_FILE: 'town.json' } });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /issuerOnChain/);
+  for (const [path, text] of files) assert.equal(readFileSync(join(cwd, path), 'utf8'), text, path);
+});
 
 test('issuer runs right after vault-custody: hosted before town and check, own in the estate part', () => {
   const h = HOSTED_STEPS as readonly string[];
@@ -152,4 +180,19 @@ test('issuer refuses a tenant bound to another approved request before key creat
   const f = fakeCvm();
   assert.throws(() => ensureIssuerVault(f.run, kms, 'e1', 'estate-' + 'b'.repeat(32)), /operator review/);
   assert.deepEqual(f.ran, []);
+});
+
+test('the AP1 and AP3 Home builds use their own reviewed town deployment and standing registry', async () => {
+  const { getDeployments } = await import('@ap-home/deployments');
+  for (const id of ['ap1-estate', 'ap3-estate']) {
+    const estate = JSON.parse(readFileSync(`estates/${id}.estate.json`, 'utf8'));
+    const build = JSON.parse(readFileSync(`estates/${id}.home-build.json`, 'utf8'));
+    const { deploymentEpoch, ...deployment } = JSON.parse(readFileSync(`deployments/json/${estate.town}.json`, 'utf8'));
+    assert.match(deploymentEpoch, /^ep_[0-9a-f]{16}$/);
+    assert.match(deployment.credentialStandingRegistry, /^0x[0-9a-fA-F]{40}$/);
+    assert.deepEqual(getDeployments(estate.town), { ...deployment, deploymentEpoch });
+    assert.equal(Number(build.NEXT_PUBLIC_CHAIN_ID), deployment.chainId);
+    assert.equal(build.NEXT_PUBLIC_HOME_ORIGIN, 'https://' + estate.homeHost);
+    assert.deepEqual(JSON.parse(build.NEXT_PUBLIC_CONTRACTS_JSON), deployment);
+  }
 });

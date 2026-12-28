@@ -9,5 +9,7 @@ export declare const PAYMASTER_ANVIL: Deployments;
 export declare const REGISTRIES_BASE_SEPOLIA: Deployments;
 export declare const REGISTRIES_HOPECHAIN: Deployments;
 
-export type Network = 'base-sepolia' | 'faithchain' | 'hopechain' | 'paymaster-anvil' | 'registries-base-sepolia' | 'registries-hopechain';
+export declare const FRONT_RANGE: typeof import('./fr-town-2.js').CONTRACTS;
+export declare const HN_TOWN: typeof import('./hn-town.js').CONTRACTS;
+export type Network = 'fr-town-2' | 'hn-town' | 'base-sepolia' | 'faithchain' | 'hopechain' | 'paymaster-anvil' | 'registries-base-sepolia' | 'registries-hopechain';
 export declare function getDeployments(network: Network): Deployments;

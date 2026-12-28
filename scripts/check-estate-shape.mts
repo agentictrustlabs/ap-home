@@ -111,7 +111,7 @@ for (const d of decls) {
   // with `BadArgsLength`). A pin that does not carry the chain's record yet is SAID, not passed.
   const { file, record } = deploymentRecord(d);
   if (!record) {
-    console.warn(`! ${d.id}: ${file} is not in the pinned @agenticprimitives/contracts — CHAIN_ID ${runtime.CHAIN_ID ?? '<unset>'} / CONTRACTS_GENERATION ${runtime.CONTRACTS_GENERATION ?? '<unset>'} are UNVERIFIED (bump the pin to a release that carries the record)`);
+    console.warn(`! ${d.id}: ${file} is missing from the deployment records — CHAIN_ID ${runtime.CHAIN_ID ?? '<unset>'} / CONTRACTS_GENERATION ${runtime.CONTRACTS_GENERATION ?? '<unset>'} are UNVERIFIED (supply the verified town record)`);
   } else {
     const { vars: fromRecord } = townVarsFromDeployment(record);
     for (const k of ['CHAIN_ID', 'CONTRACTS_GENERATION'] as const) {
