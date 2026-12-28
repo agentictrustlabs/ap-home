@@ -633,7 +633,7 @@ export const townVarsFromDeployment = (dep: Deployment): { vars: Record<string, 
  * than a convenience. Each entry says WHY, because a flag whose reason is unwritten is a flag the next estate
  * copies wrongly.
  */
-export const POSTURE: Record<string, { value: string; why: string }> = {
+export const POSTURE: Record<string, { value: string; perEstate?: Record<string, string>; why: string }> = {
   A2A_KMS_BACKEND: {
     value: 'agentic-kms',
     why: 'the vault\'s per-person KEKs come from the estate\'s own tenant; a local KEK cannot work in a deployed Worker',
@@ -659,6 +659,9 @@ export const POSTURE: Record<string, { value: string; why: string }> = {
   },
   A2A_ALLOW_LOCAL_MASTER_KEY: {
     value: 'true',
+    // Faithnet runs the dedicated subject path (specs/faithnet-subject-custody.md): generic local signing is off, and each
+    // person's own signature is audited before it is released. An estate joins this list once it is proved there too.
+    perEstate: { faithnet: 'false' },
     // W1 wrote `false` here first, reasoning that with the relayer and the interactions key in the KMS nothing
     // local is left to sign. That was wrong, and the gate caught it before anything was deployed: custody IS
     // local on every estate (D4), key-custody's LocalSecp256k1Signer refuses NODE_ENV=production unless this
