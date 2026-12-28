@@ -25,11 +25,23 @@ export type AccountEmailStoreStep = (step: 'open' | 'signed' | 'anchored' | 'rev
  *  to a block HASH, and past blocks may be read (the issuer's custody when the credential was anchored). */
 export function verifierClient(port: { getChainId(): Promise<number>; getBlock(i: { blockTag: 'finalized' } | { blockNumber: bigint }): Promise<{ number: bigint; hash: string; timestamp: bigint }> },
   rpc: (method: string, params: readonly unknown[]) => Promise<unknown>) {
-  const at = async (blockNumber: bigint) => ({ blockHash: (await port.getBlock({ blockNumber })).hash, requireCanonical: true });
+  // One question per block number, for the life of this client (one request). A read stays pinned to the hash it was given:
+  // were that block ever replaced, `requireCanonical` refuses the read. The finalized head is asked for each time.
+  const blocks = new Map<bigint, ReturnType<typeof port.getBlock>>();
+  const numbered = (blockNumber: bigint) => {
+    let block = blocks.get(blockNumber);
+    if (!block) {
+      block = port.getBlock({ blockNumber });
+      blocks.set(blockNumber, block);
+      block.catch(() => blocks.delete(blockNumber));
+    }
+    return block;
+  };
+  const at = async (blockNumber: bigint) => ({ blockHash: (await numbered(blockNumber)).hash, requireCanonical: true });
   const none = (v: Hex): Hex | undefined => (v === '0x' ? undefined : v);
   return {
     getChainId: () => port.getChainId(),
-    getBlock: (i: { blockTag: 'finalized' } | { blockNumber: bigint }) => port.getBlock(i),
+    getBlock: (i: { blockTag: 'finalized' } | { blockNumber: bigint }) => 'blockNumber' in i ? numbered(i.blockNumber) : port.getBlock(i),
     getCode: async (i: { address: string; blockNumber: bigint }) => none(await rpc('eth_getCode', [i.address, await at(i.blockNumber)]) as Hex),
     getStorageAt: async (i: { address: string; slot: Hex; blockNumber: bigint }) => await rpc('eth_getStorageAt', [i.address, i.slot, await at(i.blockNumber)]) as Hex,
     async readContract(i: { address: string; abi: never; functionName: never; args?: never; blockNumber: bigint }) {
@@ -96,12 +108,16 @@ export async function accountEmailCeremony(s: AccountEmailSettings, member: stri
     it = await p.store('signed', { operation: it.operation, credential: attachAccountProof('ApCredentialV1', it.body, { signer: s.issuerDid, agreementDigest: s.agreement.digest }, s.custodyEpoch, signature) });
   }
   if (!it?.credential) throw Error('account_email_not_signed');
+  const credential = it.credential, salt = it.salt;
+  // The issuer's note that it is anchored, and the check of what was anchored, are about the same final fact and do not
+  // wait for each other. Both must end well before anything is kept.
+  let noted: Promise<unknown> = Promise.resolve();
   if (!it.anchored) {
-    if (await p.anchor(it.credential, it.salt) !== 'final') return { ...view, pending: true };
-    it = await p.store('anchored', { operation: it.operation }) as Issuance;
+    if (await p.anchor(credential, salt) !== 'final') return { ...view, pending: true };
+    noted = p.store('anchored', { operation: it.operation });
   }
-  const record: AccountEmailRecord = { type: ACCOUNT_EMAIL_RECORD_TYPE, subject, revision: (kept?.revision ?? 0) + 1, credential: it.credential!, anchorSalt: it.salt, agreement: s.agreementDocument };
-  const decision = await p.verify(it.credential!, it.salt, member);
+  const record: AccountEmailRecord = { type: ACCOUNT_EMAIL_RECORD_TYPE, subject, revision: (kept?.revision ?? 0) + 1, credential, anchorSalt: salt, agreement: s.agreementDocument };
+  const [decision] = await Promise.all([p.verify(credential, salt, member), noted]);
   if (decision.result === 'indeterminate') return { ...view, pending: true };
   if (decision.checks.revocation.outcome === 'failed') {
     // Revoked on chain and not noted in the issuer's record: note it, so that a new code can open a new one.
