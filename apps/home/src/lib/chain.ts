@@ -125,7 +125,8 @@ if (INJECTED && INJECTED.chainId != null && Number(INJECTED.chainId) !== CHAIN_I
  * a deliberate per-key override still wins. Both documents are for the same chain — the guard above
  * refuses anything else — so overlaying them is well-defined.
  */
-const DEPLOYED: DeploymentsDoc = { ...(NAMED ?? COMMITTED[CHAIN_ID] ?? {}), ...(INJECTED ?? {}) };
+// A named record is the whole answer: a pasted copy (NEXT_PUBLIC_CONTRACTS_JSON) never overrides it.
+const DEPLOYED: DeploymentsDoc = NAMED ?? { ...(COMMITTED[CHAIN_ID] ?? {}), ...(INJECTED ?? {}) };
 if (!COMMITTED[CHAIN_ID] && !INJECTED) {
   throw new Error(`no contract addresses for chain ${CHAIN_ID}: commit a deployments-<network>.json or set NEXT_PUBLIC_CONTRACTS_JSON`);
 }
