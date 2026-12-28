@@ -13,7 +13,7 @@ export const REMEMBERED_TEMPLATES = ['site-login', 'ask-as-me'] as const;
 export type RememberedTemplate = (typeof REMEMBERED_TEMPLATES)[number];
 export const isRememberedTemplate = (t: string | undefined): t is RememberedTemplate => t === 'site-login' || t === 'ask-as-me';
 
-export interface SelfVaultTerms { server: string; resources: string[]; ops: string[] }
+export interface SelfVaultTerms { server: string; resources: string[]; ops: string[]; /** The app key that holds the grant; absent when the person does. */ delegate?: string }
 
 export interface ConsentTermsV1 {
   v: 1;
@@ -46,7 +46,7 @@ export function termsFor(client: RelyingApp, template: string): ConsentTermsV1 {
     readGrant: sorted(client.read_grant?.resources),
     libraryFolders: sorted(client.libraryFolders),
     selfVault: plain && client.self_vault_grant
-      ? { server: client.self_vault_grant.server, resources: sorted(client.self_vault_grant.resources), ops: sorted(client.self_vault_grant.ops) }
+      ? { server: client.self_vault_grant.server, resources: sorted(client.self_vault_grant.resources), ops: sorted(client.self_vault_grant.ops), ...(client.self_vault_grant.delegate ? { delegate: low(client.self_vault_grant.delegate) } : {}) }
       : null,
   };
 }
@@ -66,7 +66,7 @@ export function covers(stored: ConsentTermsV1, now: ConsentTermsV1): boolean {
   if (!subset(now.libraryFolders, stored.libraryFolders)) return false;
   if (now.selfVault) {
     const s = stored.selfVault;
-    if (!s || s.server !== now.selfVault.server) return false;
+    if (!s || s.server !== now.selfVault.server || low(s.delegate ?? '') !== low(now.selfVault.delegate ?? '')) return false;
     if (!subset(now.selfVault.resources, s.resources) || !subset(now.selfVault.ops, s.ops)) return false;
   }
   return true;
@@ -101,6 +101,7 @@ export function consentLinesFor<T extends ConsentLines>(base: T, terms: ConsentT
   const add = (line: string) => { if (!t.canDo.includes(line)) t = { ...t, canDo: [...t.canDo, line] }; };
   if (terms.ask && terms.template !== 'ask-as-me') add(ASK_LINE);
   if (terms.readGrant.length) add(readLine(terms.readGrant));
+  if (terms.selfVault?.delegate) add(terms.selfVault.ops.includes('write') ? terms.selfVault.ops.includes('delete') ? 'Read, save and remove the records this app keeps in your own vault, and nothing else there' : 'Read and save the records this app keeps in your own vault, and nothing else there' : 'Read the records this app keeps in your own vault, and nothing else there');
   return t;
 }
 

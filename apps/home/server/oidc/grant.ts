@@ -145,9 +145,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     body.paymentDelegation ? verifyDelegation(env, body.paymentDelegation) : null,
     // spec 272 recurring — same independent verification for the standing subscription PULL mandate.
     body.pullDelegation ? verifyDelegation(env, body.pullDelegation) : null,
-    // spec 345 — the self-vault grant is delegator = delegate = the SAME person; verified on its own
-    // rather than trusted because the site delegation checked out. NOT delegate-matched to the client
-    // (its delegate is the person, not client.delegate).
+    // spec 345 — the self-vault grant is the person's own, verified on its own rather than trusted because the site
+    // delegation checked out. Its holder is checked below: the person, or the app key the registry names.
     body.selfVaultGrant ? verifyDelegation(env, body.selfVaultGrant) : null,
   ]);
   if (!v.ok) return json({ error: `delegation proof failed: ${v.reason}` }, 401);
@@ -157,6 +156,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     if (body.selfVaultGrant.delegator.toLowerCase() !== body.delegation.delegator.toLowerCase()) {
       return json({ error: 'self-vault grant delegator does not match the connecting person' }, 401);
     }
+    const holder = getClient(grant.client_id)?.self_vault_grant?.delegate ?? body.delegation.delegator;
+    if (body.selfVaultGrant.delegate.toLowerCase() !== holder.toLowerCase()) return json({ error: 'self-vault grant does not name its registered holder' }, 401);
     if (selfV && !selfV.ok) return json({ error: `self-vault grant proof failed: ${selfV.reason}` }, 401);
   }
   if (body.askDelegation) {

@@ -52,7 +52,7 @@
   },
   "_extras": "PRODUCT and TOWN settings. Real, kept, and deliberately NOT part of being an estate — the 101st estate needs none of them to be an estate (spec 441 D1). Declared here so they stop reading as estate shape.",
   "extras": {
-    "APP_STEPS": "{\"0x1118623077cca9a36591e7c2fa3ac6cd8ed3aa91\":[\"person.church.home.get\",\"person.church.home.save\",\"person.faith.journey.get\",\"person.faith.journey.record\",\"faith.context.prepare\",\"faith-collaboration\"]}",
+    "APP_STEPS": "{\"0x1118623077cca9a36591e7c2fa3ac6cd8ed3aa91\":[\"person.church.home.get\",\"person.church.home.save\",\"person.faith.journey.get\",\"person.faith.journey.record\",\"faith.context.prepare\",\"faith-collaboration\"],\"0xb77a627a4ad23af518f9626186f7be4d2cc4bff1\":[\"library.file.read@seed-bible\",\"library.files.list@seed-bible\",\"library.file.save@seed-bible\",\"person.friend.list\",\"person.contact.list\",\"person.affiliations.list\",\"person.roles.list\",\"mcp.connectors.list\",\"person.church.home.get\",\"person.church.home.save\",\"person.faith.journey.get\",\"person.faith.journey.record\",\"person.faith.prayers.list\",\"person.faith.prayer.save\",\"person.faith.care.request\",\"person.faith.shared.view\"]}",
     "EMAIL_FROM": "invites@faithnet.ai",
     "EMAIL_FROM_NAME": "faithnet",
     "EMAIL_ZONES": "faithnet.me",

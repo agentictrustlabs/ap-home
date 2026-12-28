@@ -651,7 +651,10 @@ export function libraryInvoker(deps: LibraryToolDeps, addressee: string | undefi
     const matches = findEntries(entries, { ...(typeof args.id === 'string' ? { id: args.id } : {}), ...(typeof args.name === 'string' ? { name: args.name } : {}), ...(typeof args.folder === 'string' ? { folder: args.folder } : {}) });
     if (!matches.length) {
       if (!st.full) return { read: false, owner, ...limited, refused: `no document named "${String(args.name ?? args.id ?? '')}" is readable by you in this Library — ${PUBLIC_ONLY(st)}`, answer: 'That is not readable by you: only this Library\'s public shelf is open to you.' };
-      return { read: false, owner, refused: `no document named "${String(args.name ?? args.id ?? '')}" in this Library — ${entries.length ? `the Library holds: ${entries.slice(0, 12).map(pathOf).join(', ')}${entries.length > 12 ? ', …' : ''}` : 'it holds no documents'}` };
+      // What the asker is offered instead stays inside the folder they named.
+      const folder = typeof args.folder === 'string' ? args.folder.replace(/^\/+|\/+$/g, '') : '';
+      const near = folder ? entries.filter((e) => (e.folder ?? '') === folder || (e.folder ?? '').startsWith(`${folder}/`)) : entries;
+      return { read: false, owner, refused: `no document named "${String(args.name ?? args.id ?? '')}" in this Library — ${near.length ? `${folder ? `“${folder}”` : 'the Library'} holds: ${near.slice(0, 12).map(pathOf).join(', ')}${near.length > 12 ? ', …' : ''}` : folder ? 'that folder holds no documents' : 'it holds no documents'}` };
     }
     if (matches.length > 1) return { read: false, owner, ...limited, which: matches.slice(0, 8).map(seen), refused: `${matches.length} documents match — which one? ${matches.slice(0, 8).map(pathOf).join(' · ')}` };
     const entry = matches[0]!;

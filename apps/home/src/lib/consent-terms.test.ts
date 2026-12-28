@@ -93,3 +93,15 @@ describe('money', () => {
     expect(mintsPaymentAtSignIn(app({ paymentConfig: {} as never }))).toBe(true);
   });
 });
+
+describe('a vault grant the app itself holds', () => {
+  const grant = (delegate?: string) => ({ allowed_scopes: ['openid'], ask_with_login: false, self_vault_grant: { server: 'm', resources: ['a'], ops: ['read', 'write'] as ('read' | 'write')[], ...(delegate ? { delegate } : {}) } });
+  const key = '0x1118623077cca9a36591e7c2fa3ac6cd8ed3aa91';
+  it('is said on the sheet, and an earlier Allow for a grant the person held does not cover it', () => {
+    const now = termsFor(app(grant(key)), 'site-login'), before = termsFor(app(grant()), 'site-login');
+    expect(covers(before, now)).toBe(false);
+    expect(covers(now, now)).toBe(true);
+    expect(consentLinesFor({ canDo: [], cannotDo: [] }, now).canDo.join()).toMatch(/your own vault/);
+    expect(consentLinesFor({ canDo: [], cannotDo: [] }, before).canDo.join()).not.toMatch(/vault/);
+  });
+});

@@ -8,7 +8,7 @@ import { WorkingBar } from './WorkingBar';
 // (4) deliver the authorization code back to the relying app — popup postMessage or redirect,
 // exactly as the in-page flow would. This is what lets "Continue with Google" return to demo-org.
 import { useEffect, useRef, useState } from 'react';
-import { secureHome, secureHomeNoName, givePermission, activateVaultIfNeeded, publishSocialConnectionKindIfNeeded } from '../../home/onboarding';
+import { secureHome, secureHomeNoName, givePermission, ensureAgentStorage, publishSocialConnectionKindIfNeeded } from '../../home/onboarding';
 import { whitelabel, fmt, isPaymentTemplate } from '../../whitelabel/config';
 import { useSession } from '../../context/session';
 import { nameLabel } from '../../lib/domain';
@@ -229,7 +229,7 @@ export function GoogleEnrollResume() {
       if (!granted.ok) return fail(granted.error);
       // spec 278 — turn on the member's encrypted vault during enroll (Google signs via KMS, no
       // gesture; skipped if already bound). Best-effort — must not block the connect.
-      try { await activateVaultIfNeeded(home.address, 'google', { token }); } catch { /* non-fatal */ }
+      await ensureAgentStorage(home.address, 'google', { token }).catch((e: unknown) => console.warn('[enroll] agent storage skipped:', e));
       // spec 280 carve-out — self-heal the published connection KIND on every successful social
       // connect (idempotent, gasless, kind-only). Without it a named social home is ambiguous
       // on-chain (C_sub looks like an EOA) and re-entry shows the credential chooser instead of

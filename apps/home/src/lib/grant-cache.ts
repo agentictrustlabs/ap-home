@@ -48,7 +48,7 @@ export function loadStandingGrant(person: Address, delegate: Address): Delegatio
  *  split the cache: a client whose self-vault scope widens mints fresh rather than reusing a grant
  *  that no longer covers what the app asks for. */
 export function selfVaultScopeKey(scope: SelfVaultGrantConfig): string {
-  return [scope.server, [...scope.resources].sort().join(','), [...scope.ops].sort().join(',')].join('|');
+  return [scope.server, [...scope.resources].sort().join(','), [...scope.ops].sort().join(','), ...(scope.delegate ? [scope.delegate.toLowerCase()] : [])].join('|');
 }
 const keyWithSelfVault = (person: Address, delegate: Address, scope: SelfVaultGrantConfig) =>
   `${key(person, delegate)}:self-vault:${selfVaultScopeKey(scope)}`;
