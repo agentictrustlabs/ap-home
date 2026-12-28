@@ -186,6 +186,11 @@ export async function deriveSubjectCustodian(
  *  `server/_lib/demo-provenance.ts`): `principal.madeBy === "demo-persona"`, carried in the signed payload. */
 export const DEMO_SESSION_MARK = 'demo-persona';
 
+/** An estate admits demo people only where its declaration says so (`homeSettings.DEMO_PERSONAS_ENABLED`, development stage).
+ * Unset is a refusal. What an admitted demo person may act for is still decided by custody on chain (`demoSessionHolds`). */
+export const demoSessionsRefused = (env: { ESTATE_ID?: string; DEMO_PERSONAS_ENABLED?: string }): boolean =>
+  Boolean(env.ESTATE_ID) && env.DEMO_PERSONAS_ENABLED !== 'true';
+
 export type CustodianCheck = (account: Address, credential: Address) => Promise<boolean>;
 
 /** `isCustodian(credential)` on the account itself, read from the chain this runtime is configured for. */
@@ -243,7 +248,7 @@ export function predatesProvenance(madeBy: unknown, iat: number | undefined, cut
  *  once, for all of them: a demo-marked session is a session exactly for what the persona's key custodies on chain. */
 export async function verifyHomeSession(
   token: string,
-  env: { ESTATE_ID?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string; SESSION_PROVENANCE_CUTOVER?: string },
+  env: { ESTATE_ID?: string; DEMO_PERSONAS_ENABLED?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string; SESSION_PROVENANCE_CUTOVER?: string },
   opts: { isCustodian?: CustodianCheck } = {},
 ): Promise<{ ok: true; sa: Address; caip: string; principal: { kind: string; id: string; madeBy?: string; role?: string } } | { ok: false; status: number; error: string }> {
   if (!env.BROKER_JWKS_URL || !env.BROKER_ISS || !env.DEMO_SSO_AUD) return { ok: false, status: 503, error: 'broker gate not configured' };
@@ -277,8 +282,8 @@ export async function verifyHomeSession(
   const sa = v.session.sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] as Address | undefined;
   if (!sa) return { ok: false, status: 400, error: 'no SA in session sub' };
   const raw = v.session.principal as { kind?: unknown; id?: unknown; madeBy?: unknown; role?: unknown } | undefined;
-  if (env.ESTATE_ID && raw?.madeBy === DEMO_SESSION_MARK)
-    return { ok: false, status: 403, error: 'demo sessions are disabled for deployed estates' };
+  if (demoSessionsRefused(env) && raw?.madeBy === DEMO_SESSION_MARK)
+    return { ok: false, status: 403, error: 'this estate does not admit demo people' };
   if (predatesProvenance(raw?.madeBy, v.session.iat, env.SESSION_PROVENANCE_CUTOVER)) return { ok: false, status: 401, error: 'this session was issued before sessions said how they were made — sign in again' };
   // `role` says whether the principal is a custody credential at all (`custody-grade`); `stands-for.ts` reads it.
   const principal = { kind: String(raw?.kind ?? ''), id: String(raw?.id ?? ''), ...(raw?.madeBy !== undefined ? { madeBy: String(raw.madeBy) } : {}), ...(typeof raw?.role === 'string' ? { role: raw.role } : {}) };
@@ -295,7 +300,7 @@ export async function verifyHomeSession(
  */
 export async function verifyOwnRecordsSession(
   token: string,
-  env: { ESTATE_ID?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
+  env: { ESTATE_ID?: string; DEMO_PERSONAS_ENABLED?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string; DEMO_SSO_AUD?: string; RPC_URL?: string },
   isCustodian: CustodianCheck,
 ): Promise<{ ok: true; sa: Address; caip: string } | { ok: false; status: number; error: string }> {
   const who = await verifyHomeSession(token, env, { isCustodian });
@@ -311,7 +316,7 @@ export async function verifyOwnRecordsSession(
  *  is, and can only ever act as that person). Same registrable-domain issuer rule as sessions. */
 export async function verifyRelyingIdToken(
   token: string,
-  env: { ESTATE_ID?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string },
+  env: { ESTATE_ID?: string; DEMO_PERSONAS_ENABLED?: string; BROKER_JWKS_URL?: string; BROKER_ISS?: string },
   // spec 341 §4.3 — `clientId` is the VERIFIED `aud`: which relying app is calling. It was already
   // verified here (`expectedAud`) and then thrown away, which is why per-app anything was impossible.
   // It is the key a per-app read grant is stored and revoked under; without it every app is
@@ -357,7 +362,7 @@ export async function verifyRelyingIdToken(
   // attention read on faithnet, 2026-11-15 (the Home's twin, person-bearer.ts, fixed in #149).
   const r = await verifyIdToken(token, { keys, expectedIss: iss!, expectedAud: aud, expectedNonce: nonce });
   if (!r.ok) return { ok: false, status: 401, error: `invalid id_token: ${r.reason}` };
-  if (env.ESTATE_ID && madeBy === DEMO_SESSION_MARK) return {ok:false,status:403,error:'demo sessions are disabled for deployed estates'};
+  if (demoSessionsRefused(env) && madeBy === DEMO_SESSION_MARK) return {ok:false,status:403,error:'this estate does not admit demo people'};
   if (aud === 'wanderwell-studio' && madeBy === DEMO_SESSION_MARK)
     return {ok:false,status:403,error:'Studio business custody requires a personal connection.'};
   const sub = (r.claims.canonical_agent_id ?? r.claims.sub ?? '') as string;

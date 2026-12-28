@@ -5,7 +5,7 @@ import { liveBearer, mailboxCall, nameCall } from './federated-holder-runtime.js
 export { NameHolderSession, NameHolderCustody, NameHolderPolicy, NameHolderEnrolment, NameHolderSigning, NameHolderRelease } from './federated-holder-runtime.js';
 export { HolderSession, HolderCustody, HolderMailboxVault, HolderPolicy, HolderSigning, HolderRelease, HolderApprovalReader } from './federated-holder-runtime.js';
 import { FEDERATED_HOME, type JourneyAction } from './federated-credentials.js';
-import { appAskAllowed } from './app-ask-policy.js';
+import { appAskAllowed, appGrantedStep } from './app-ask-policy.js';
 import { queryPairwiseStatus } from './pairwise-status.js';
 import { BaseError as PublicationReadError, ContractFunctionRevertedError as PublicationRevert } from 'viem';
 import {parseFaithCollaboration, faithQuestion, faithPreparationPlan, faithCommitmentDigest, faithCollaborationGuidance, type FaithCollaborationBinding} from './faith-collaboration.js';
@@ -452,6 +452,10 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
   /** Spec 434 §10.2 — the estate's heartbeat to its town: the one token the town holds; the estate's id as the town lists it. */
   TOWN_HEARTBEAT_TOKEN?: string;
   ESTATE_ID?: string;
+  /** From the declaration: whether demo people may act here. */
+  DEMO_PERSONAS_ENABLED?: string;
+  /** JSON: an app's own key → the named steps it may ask of a person's own agent. See `appGrantedStep`. */
+  APP_STEPS?: string;
   INTERACTIONS: DurableObjectNamespace;
   /** Spec 378 — one huddle room per scope key. */
   HUDDLES?: DurableObjectNamespace;
@@ -6098,7 +6102,9 @@ app.post('/harness/ask', async (c) => {
   }
   // Apply the same boundary to direct and forwarded app delegations. Never
   // derive authority from a caller-controlled template, plan or confirmation.
-  if (viaApp?.ok && !appAskAllowed(body)) {
+  // The exception is the estate's own declaration, for a direct ask only: a forwarded one is judged as any other.
+  const appGranted = viaApp?.ok && viaApp.delegate && !forwardedCred ? appGrantedStep(body, { delegate: viaApp.delegate, person: viaApp.sa }, c.env.APP_STEPS) : null;
+  if (viaApp?.ok && !appGranted && !appAskAllowed(body)) {
     return c.json({ ok: false, error: 'Connected clients may ask a question or perform discovery. Review actions at Home.' }, 403);
   }
   let who: {ok:true;sa:Address;caip:string} | {ok:false;status:number;error:string} = viaApp && viaApp.ok ? viaApp : await marks.time('admit:session', () => verifyHomeSession(String(body.session), c.env));
@@ -6500,7 +6506,8 @@ app.post('/harness/ask', async (c) => {
       keepRun: (at) => marks.time('write:keep', () => runTurn.keepRun(at)),
       traceContext: traceContextOf(c.req.raw.headers), marks,
       ...(faithCollaboration ? {faithCollaborationRole: faithCollaboration.role} : {}),
-      appReadOnly: viaApp?.ok === true,
+      appReadOnly: viaApp?.ok === true && !appGranted,
+      ...(appGranted ? { appGranted } : {}),
       intent, presented: turn.presented, person: who.sa as Address, session: body.session, runRefs: { begin: async () => true } /* begun above, by this turn */, ...(appCredential ? { appCredential } : {}), ...(viaHost ? { via: viaHost } : {}), runRef, addressee, onProgress: progress,
       conversation: conversation && conversation.type === 'ap.context.conversation-memory.v1' ? conversation : null,
       ...(memory && memory.entries.length ? { memory } : {}),

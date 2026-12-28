@@ -1,4 +1,4 @@
-import { appMayInvoke } from './app-ask-policy.js';
+import { appMayInvoke, FAITH_COLLABORATION_GRANT } from './app-ask-policy.js';
 import {FAITH_CONTRIBUTIONS_TOOL,faithContributionEvidence,faithCollaborationGuidance,faithCollaborationTools, type FaithCollaborationRole} from './faith-collaboration.js';
 import {FAITH_TOOLS as FAITH_CONTEXT_TOOLS,faithContextInvoker,offersFaithContext} from './faith-context.js';
 // THE HARNESS ON THIS AGENT — spec 350 W2: a treasury payment (scenario 3) and a team's creation
@@ -3482,6 +3482,8 @@ const IS_NONCE_USED_ABI = [{
 export interface HarnessRunInput {
   /** Set exclusively by verified client admission, including a forwarded ask. */
   appReadOnly?: boolean;
+  /** The one declared step this app was registered for (`appGrantedStep`). Nothing else runs in that turn. */
+  appGranted?: string;
   /** aims-w2 H12 (spec 448 §0, N-1 review R2-2) — the run-reference ledger: a NEW run begins its reference once, durably;
    *  a turn that continues a parked run this runtime checkpointed (and claimed) passes a ledger that answers for it.
    *  Absent ⇒ an approval bound only to the run reference (a self-acting step's) cannot be judged and is refused. */
@@ -6955,7 +6957,7 @@ step is then handed to that agent under authority the person grants; leave it ou
   const adapterOffer = applyAdapterPolicy(composedOffer, MISSING_ADAPTER_POLICY);
   // An app message is not evidence of personal intent. Restrict the planner
   // and check the final invocation again after re-planning and handoffs.
-  const appReadOnly = input.appReadOnly || !!input.appCredential;
+  const appReadOnly = (input.appReadOnly || !!input.appCredential) && !input.appGranted;
   const reads = new Set([
     DISCOVERY_FIND_TOOL, DISCOVERY_INSPECT_TOOL, KB_QUESTION_TOOL, KB_RETRIEVE_TOOL,
     PLAYBOOK_ANSWER_TOOL, UNSUPPORTED_TOOL, ASK_CLARIFY_TOOL, PROFILE_READ_TOOL,
@@ -7172,6 +7174,9 @@ step is then handed to that agent under authority the person grants; leave it ou
     // aims-w2 H10 — every act is recorded before its effect; not recorded ⇒ NotPerformed, nothing invoked. A replay
     // invokes nothing (the record answers), so it is not gated.
     invoke: auditedInvoke(async (toolId, args, ctx) => {
+      if (input.appGranted && input.appGranted !== FAITH_COLLABORATION_GRANT && (toolId !== input.appGranted || ctx.step.executor)) {
+        throw new NotPerformed('This app may ask for one named step only.');
+      }
       if (appReadOnly && !appMayInvoke(toolId, appOffer, ctx.step.executor)) {
         throw new NotPerformed('Review this step in your Home. A connected client may only ask questions.');
       }
