@@ -6447,7 +6447,8 @@ app.post('/harness/ask', async (c) => {
   const conversationRaw = isolatedTurn || faithCollaboration ? null : askerRecords[CONVERSATION_RECORD] ?? null;
   const memoryRaw = ownAgent && (!faithCollaboration || ['synthesis', 'validation'].includes(faithCollaboration.role)) ? askerRecords[FACTS_RECORD] ?? null : null;
   const prefsRaw = ownAgent && (!faithCollaboration || ['synthesis', 'validation'].includes(faithCollaboration.role)) ? askerRecords[PREFERENCES_RECORD] ?? null : null;
-  askDeps.addresseeKind = addresseeKind ?? null;
+  // An account with no name has no kind on chain. The person's part of a faith collaboration was judged at admission.
+  askDeps.addresseeKind = addresseeKind ?? (faithCollaboration?.role === 'person' ? 'person' : null);
   let holding: RunTurn | null = null;
   try {
     // Spec 370 P2 — the run narrates itself; each sentence lands on the task DO as it happens, and the
