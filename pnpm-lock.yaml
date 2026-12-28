@@ -55,7 +55,7 @@ importers:
         version: 1.0.0-alpha.54(@agenticprimitives/agent-account@1.0.0-alpha.58(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.53(@agenticprimitives/audit@1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/devkit':
         specifier: 0.0.0-alpha.39
-        version: 0.0.0-alpha.39(me4o2i2ryp4o25t2x2nv6xat6q)
+        version: 0.0.0-alpha.39(mxefv6eobk5ahhw4xm3u5xotue)
       '@agenticprimitives/evaluation':
         specifier: 0.0.0-alpha.13
         version: 0.0.0-alpha.13
@@ -72,8 +72,8 @@ importers:
         specifier: 1.0.0-alpha.50
         version: 1.0.0-alpha.50
       '@agenticprimitives/orchestration':
-        specifier: 0.0.0-alpha.42
-        version: 0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56)
+        specifier: 0.0.0-alpha.43
+        version: 0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56)
       '@agenticprimitives/privacy-credentials':
         specifier: 0.0.0-alpha.26
         version: 0.0.0-alpha.26(@agenticprimitives/types@1.0.0-alpha.56)
@@ -196,7 +196,7 @@ importers:
         version: 1.0.0-alpha.53(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/mcp-runtime':
         specifier: 1.0.0-alpha.50
-        version: 1.0.0-alpha.50(2lsbtv4rxkrcyc3x76hd27ab6m)
+        version: 1.0.0-alpha.50(ebypvejonkdvjiwxyzw5ecu2mq)
       '@agenticprimitives/model-client':
         specifier: 0.0.0-alpha.31
         version: 0.0.0-alpha.31
@@ -207,14 +207,14 @@ importers:
         specifier: 1.0.0-alpha.50
         version: 1.0.0-alpha.50
       '@agenticprimitives/orchestration':
-        specifier: 0.0.0-alpha.42
-        version: 0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56)
+        specifier: 0.0.0-alpha.43
+        version: 0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56)
       '@agenticprimitives/orchestration-anthropic':
         specifier: 0.0.0-alpha.17
-        version: 0.0.0-alpha.17(@agenticprimitives/orchestration@0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56))
+        version: 0.0.0-alpha.17(@agenticprimitives/orchestration@0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56))
       '@agenticprimitives/orchestration-openai-compat':
         specifier: 0.0.0-alpha.18
-        version: 0.0.0-alpha.18(@agenticprimitives/orchestration@0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56))
+        version: 0.0.0-alpha.18(@agenticprimitives/orchestration@0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56))
       '@agenticprimitives/privacy-credentials':
         specifier: 0.0.0-alpha.26
         version: 0.0.0-alpha.26(@agenticprimitives/types@1.0.0-alpha.56)
@@ -1126,6 +1126,9 @@ packages:
   '@agenticprimitives/orchestration@0.0.0-alpha.42':
     resolution: {integrity: sha512-mTmShkglRuR2z5RwVK6RG4u5s/hIspK5U0HIP8AQpPEddlEv25YtJ+Mjx8l3rxQxXmod42XrnMTWqfpb3DQsSA==}
 
+  '@agenticprimitives/orchestration@0.0.0-alpha.43':
+    resolution: {integrity: sha512-SHh+5OoD0Q1cQPDP9F/nVNWduqyGX4O5XZXlzivpC4+FOdOVtFxB6JheM8IH6kRLJi/w5ygcndM+vbu0EeX/ZA==}
+
   '@agenticprimitives/organization@0.0.0-alpha.34':
     resolution: {integrity: sha512-9kVbm/fcXTl/VhRfPDNyIEvWovm+K/koqzNuzEavevg5N9ytRv+J3vRKlmncLrIjDDvn24i7CAhaseEiQFWahg==}
 
@@ -1222,6 +1225,11 @@ packages:
     resolution: {integrity: sha512-7Htfrzs2j13xjdy+lFDfwNK+Gf6KQCzOLeF/pS4sx1es4u/dB9pygOgXWC9h3Vdt/aX1GomOc4kh/K2+SQY6Og==}
     peerDependencies:
       '@agenticprimitives/types': ^1.0.0-alpha.57
+
+  '@agenticprimitives/tool-policy@1.0.0-alpha.58':
+    resolution: {integrity: sha512-wsDipDpTB1FvCFRdm9wTXPBRhGiR5YuEu+qpOmC08q1DBrMaWIJeQP/v9rfBlEmrn6HaA2rcITjg27UkJYFd0Q==}
+    peerDependencies:
+      '@agenticprimitives/types': ^1.0.0-alpha.58
 
   '@agenticprimitives/treasury-service-agent@0.0.0-alpha.37':
     resolution: {integrity: sha512-oUEvIOU3MfESN8VgqBjQnRvdrOT772fBrrVR0hMxUUXwbL1jsUdsOI3bCQ50OHKIVmyIhKUTiBJuERY/v8+vGA==}
@@ -6410,7 +6418,7 @@ snapshots:
       '@noble/hashes': 2.4.0
       viem: 2.52.2(typescript@5.7.3)(zod@4.6.7)
 
-  '@agenticprimitives/devkit@0.0.0-alpha.39(me4o2i2ryp4o25t2x2nv6xat6q)':
+  '@agenticprimitives/devkit@0.0.0-alpha.39(mxefv6eobk5ahhw4xm3u5xotue)':
     dependencies:
       '@agenticprimitives/capability-claims': 0.0.0-alpha.50(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/mcp-protocol': 0.0.0-alpha.5
@@ -6419,7 +6427,7 @@ snapshots:
       '@agenticprimitives/a2a': 0.0.0-alpha.52(@agenticprimitives/agent-account@1.0.0-alpha.58(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.53(@agenticprimitives/audit@1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/evaluation': 0.0.0-alpha.13
       '@agenticprimitives/harness': 0.0.0-alpha.45(@agenticprimitives/agent-account@1.0.0-alpha.58(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.53(@agenticprimitives/audit@1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(typescript@5.7.3)(zod@4.6.7)
-      '@agenticprimitives/orchestration': 0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56)
+      '@agenticprimitives/orchestration': 0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56)
       '@agenticprimitives/provenance-node': 0.0.0-alpha.29(@rdfjs/types@2.0.1)(@types/clownface@2.0.10)(@types/rdf-dataset-ext@1.0.8)(@types/rdfjs__data-model@2.0.9)(@types/rdfjs__dataset@2.0.7)(@types/rdfjs__environment@1.0.0)(@types/rdfjs__fetch-lite@3.0.11)(@types/rdfjs__formats@4.0.1)(@types/rdfjs__namespace@2.0.10)(@types/rdfjs__term-map@2.0.10)(@types/rdfjs__term-set@2.0.9)(@types/rdfjs__traverser@0.1.5)
     transitivePeerDependencies:
       - '@agenticprimitives/ontology'
@@ -6765,13 +6773,13 @@ snapshots:
 
   '@agenticprimitives/mcp-protocol@0.0.0-alpha.5': {}
 
-  '@agenticprimitives/mcp-runtime@1.0.0-alpha.50(2lsbtv4rxkrcyc3x76hd27ab6m)':
+  '@agenticprimitives/mcp-runtime@1.0.0-alpha.50(ebypvejonkdvjiwxyzw5ecu2mq)':
     dependencies:
       '@agenticprimitives/audit': 1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)
       '@agenticprimitives/delegation': 1.0.0-alpha.54(@agenticprimitives/agent-account@1.0.0-alpha.58(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.53(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/key-custody': 1.0.0-alpha.53(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
       '@agenticprimitives/rate-control': 0.0.0-alpha.6
-      '@agenticprimitives/tool-policy': 1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56)
+      '@agenticprimitives/tool-policy': 1.0.0-alpha.58(@agenticprimitives/types@1.0.0-alpha.56)
       '@agenticprimitives/types': 1.0.0-alpha.56
       '@agenticprimitives/verification-receipts': 0.0.0-alpha.24(@agenticprimitives/types@1.0.0-alpha.56)
       '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
@@ -6814,17 +6822,17 @@ snapshots:
     dependencies:
       '@agenticprimitives/orchestration': 0.0.0-alpha.39(@agenticprimitives/types@1.0.0-alpha.56)
 
-  '@agenticprimitives/orchestration-anthropic@0.0.0-alpha.17(@agenticprimitives/orchestration@0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56))':
+  '@agenticprimitives/orchestration-anthropic@0.0.0-alpha.17(@agenticprimitives/orchestration@0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56))':
     dependencies:
-      '@agenticprimitives/orchestration': 0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56)
+      '@agenticprimitives/orchestration': 0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56)
 
   '@agenticprimitives/orchestration-openai-compat@0.0.0-alpha.18(@agenticprimitives/orchestration@0.0.0-alpha.39(@agenticprimitives/types@1.0.0-alpha.56))':
     dependencies:
       '@agenticprimitives/orchestration': 0.0.0-alpha.39(@agenticprimitives/types@1.0.0-alpha.56)
 
-  '@agenticprimitives/orchestration-openai-compat@0.0.0-alpha.18(@agenticprimitives/orchestration@0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56))':
+  '@agenticprimitives/orchestration-openai-compat@0.0.0-alpha.18(@agenticprimitives/orchestration@0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56))':
     dependencies:
-      '@agenticprimitives/orchestration': 0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56)
+      '@agenticprimitives/orchestration': 0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56)
 
   '@agenticprimitives/orchestration@0.0.0-alpha.39(@agenticprimitives/types@1.0.0-alpha.56)':
     dependencies:
@@ -6832,15 +6840,15 @@ snapshots:
     transitivePeerDependencies:
       - '@agenticprimitives/types'
 
-  '@agenticprimitives/orchestration@0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.56)':
-    dependencies:
-      '@agenticprimitives/tool-policy': 1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56)
-    transitivePeerDependencies:
-      - '@agenticprimitives/types'
-
   '@agenticprimitives/orchestration@0.0.0-alpha.42(@agenticprimitives/types@1.0.0-alpha.57)':
     dependencies:
       '@agenticprimitives/tool-policy': 1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.57)
+    transitivePeerDependencies:
+      - '@agenticprimitives/types'
+
+  '@agenticprimitives/orchestration@0.0.0-alpha.43(@agenticprimitives/types@1.0.0-alpha.56)':
+    dependencies:
+      '@agenticprimitives/tool-policy': 1.0.0-alpha.58(@agenticprimitives/types@1.0.0-alpha.56)
     transitivePeerDependencies:
       - '@agenticprimitives/types'
 
@@ -7030,14 +7038,14 @@ snapshots:
       '@agenticprimitives/types': 1.0.0-alpha.56
       '@noble/hashes': 2.4.0
 
-  '@agenticprimitives/tool-policy@1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.56)':
-    dependencies:
-      '@agenticprimitives/types': 1.0.0-alpha.56
-      '@noble/hashes': 2.4.0
-
   '@agenticprimitives/tool-policy@1.0.0-alpha.57(@agenticprimitives/types@1.0.0-alpha.57)':
     dependencies:
       '@agenticprimitives/types': 1.0.0-alpha.57
+      '@noble/hashes': 2.4.0
+
+  '@agenticprimitives/tool-policy@1.0.0-alpha.58(@agenticprimitives/types@1.0.0-alpha.56)':
+    dependencies:
+      '@agenticprimitives/types': 1.0.0-alpha.56
       '@noble/hashes': 2.4.0
 
   '@agenticprimitives/treasury-service-agent@0.0.0-alpha.37(@agenticprimitives/agent-account@1.0.0-alpha.58(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/key-custody@1.0.0-alpha.53(@agenticprimitives/audit@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56))(@agenticprimitives/connect-auth@1.0.0-alpha.50(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/types@1.0.0-alpha.56)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7)))(@agenticprimitives/ontology@1.0.0-alpha.50)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))':

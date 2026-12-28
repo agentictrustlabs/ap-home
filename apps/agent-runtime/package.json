@@ -43,7 +43,7 @@
     "@agenticprimitives/model-client": "0.0.0-alpha.31",
     "@agenticprimitives/model-gateway": "0.0.0-alpha.31",
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
-    "@agenticprimitives/orchestration": "0.0.0-alpha.42",
+    "@agenticprimitives/orchestration": "0.0.0-alpha.43",
     "@agenticprimitives/orchestration-anthropic": "0.0.0-alpha.17",
     "@agenticprimitives/orchestration-openai-compat": "0.0.0-alpha.18",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
