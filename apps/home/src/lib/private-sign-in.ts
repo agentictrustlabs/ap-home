@@ -18,7 +18,8 @@ export function reservedSignIn(result: unknown, ok: boolean, started: number): b
   if (!ok || Object.keys(r).length !== 2 || typeof r.agent !== 'string' || !/^0x(?!0{40}$)[a-f0-9]{40}$/.test(r.agent))
     throw Error('Use private sign-in at /private-agent.');
   try { sessionStorage.setItem(timingKey, String(started)); } catch { /* Timing is optional. */ }
-  window.location.assign(PRIVATE_AGENT_PATH);
+  signalPrivateChange();
+  window.location.replace('/');
   return true;
 }
 
@@ -44,4 +45,12 @@ export function verificationElapsed(start?: number) {
   }
   const elapsed = verificationStart() - start;
   return elapsed >= 0 && elapsed < 900000 ? elapsed : undefined;
+}
+
+export function signalPrivateChange() {
+  try {
+    const channel = new BroadcastChannel('ap:private-session');
+    channel.postMessage('changed');
+    channel.close();
+  } catch { /* Expiry and request checks still apply. */ }
 }

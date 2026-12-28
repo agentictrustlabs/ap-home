@@ -70,5 +70,5 @@ export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']
     const { grant, expires } = released.record;
     return { member, q: { grant, expires, owner, actor } as const, read: () => recipient({ action: 'read', owner, grant }) };
   }
-  return { state, issue, resource: storage.resource };
+  return { state, issue, resource: storage.resource, open, gate, owner, actor };
 }

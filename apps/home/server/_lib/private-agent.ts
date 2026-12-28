@@ -1,6 +1,6 @@
 // Dedicated credential, audience and cookie. A reserved session is never an
 // AgentSession, never reaches the recognition cache and has no signing API.
-import { addr, summary, command, reply, sessionParts } from '@ap-home/shared/private-agent';
+import { addr, summary, command, reply, sessionParts, checkedPrivateRecordReply } from '@ap-home/shared/private-agent';
 import type { PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import { CHAIN_ID } from '../../src/lib/chain';
 import type { FnContext } from './server-broker';
@@ -57,9 +57,9 @@ export async function reservedAgentBarrier(ctx: FnContext, agent: string): Promi
 }
 
 // Bound the stream itself, including requests without a Content-Length.
-async function parseCommand(request: Request) {
-  const limit = 1024;
-  if (!request.body || Number(request.headers.get('content-length')) > limit) throw Error('private_body');
+export async function readPrivateJson(request: Request, limit: number) {
+  const length = Number(request.headers.get('content-length'));
+  if (!request.body || !Number.isSafeInteger(length) || length < 0 || length > limit) throw Error('private_body');
   const reader = request.body.getReader();
   const data = new Uint8Array(limit);
   let offset = 0;
@@ -74,7 +74,17 @@ async function parseCommand(request: Request) {
     offset += value.length;
   }
   const body = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, offset));
-  return command.parse(JSON.parse(body));
+  return { value: JSON.parse(body) as unknown, size: Math.max(length, offset) };
+}
+
+async function parseCommand(request: Request) {
+  // A save may carry 32 KiB of UTF-8, including six-byte JSON escapes.
+  // Keep the small bound for everything else, including padded requests.
+  const limit = request.headers.has('x-home-agent') ? 200 * 1024 : 1024;
+  const { value, size } = await readPrivateJson(request, limit);
+  const parsed = command.parse(value);
+  if (parsed.action !== 'save' && size > 1024) throw Error('private_body');
+  return parsed;
 }
 
 export async function privateAgentAction(ctx: FnContext): Promise<Response> {
@@ -85,9 +95,10 @@ export async function privateAgentAction(ctx: FnContext): Promise<Response> {
     const values = (request.headers.get('cookie') || '').split(';').map(c => c.trim()).filter(c => c.startsWith(cookie + '='));
     if (values.length !== 1) return refused();
     const [agent, session] = sessionParts.parse(values[0]!.slice(cookie.length + 1).split('.'));
-    const action = await parseCommand(request);
     const expected = request.headers.get('x-home-agent');
-    if ((expected !== null || (action.action !== 'summary' && action.action !== 'logout')) && expected !== agent) return refused();
+    if (expected !== null && expected !== agent) return refused();
+    const action = await parseCommand(request);
+    if (action.action !== 'summary' && action.action !== 'logout' && expected !== agent) return refused();
     if ((action.action === 'delegate' && action.delegate === agent) || (action.action === 'read' && action.owner === agent))
       return refused();
 
@@ -105,6 +116,7 @@ export async function privateAgentAction(ctx: FnContext): Promise<Response> {
     const now = seconds();
     const fresh = (expires: number) => expires > now && expires <= now + lifetime;
     if (r.action !== action.action || JSON.stringify(r).toLowerCase().includes(session.slice(2))) return refused();
+    if ('kind' in action && !checkedPrivateRecordReply(action, r)) return refused();
     if (r.action === 'summary' && (r.chainId !== CHAIN_ID || r.agent !== agent || !fresh(r.expires) ||
         (r.method !== 'email' && r.grants.length > 0) ||
         r.grants.some(g => g.delegate === agent || !fresh(g.expires)) ||

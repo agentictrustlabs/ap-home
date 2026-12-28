@@ -15,12 +15,19 @@ async function browserBundle() {
       import { createRoot } from 'react-dom/client';
       import { EmailAuthCard } from './src/components/portal/EmailAuthCard';
       import { PrivateAgentSignIn } from './src/components/PrivateAgentSignIn';
+      import { AgentHome } from './src/components/portal/AgentHome';
       const root = createRoot(document.getElementById('root'));
-      root.render(location.pathname === '/' ? <EmailAuthCard/> : <PrivateAgentSignIn/>);
+      root.render(document.body.hasAttribute('data-reserved') ? <AgentHome/> : location.pathname === '/' ? <EmailAuthCard/> : <PrivateAgentSignIn/>);
     `},
-    platform:'browser',bundle:true,write:false,jsx:'automatic',
+    platform:'browser',bundle:true,write:false,jsx:'automatic',loader:{'.css':'empty'},
     define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
     plugins:[{name:'fixtures',setup(b) {
+      b.onResolve({filter:/^(next\/(link|navigation)|\.\/SidebarFootMenu)$/},()=>({path:'router',namespace:'test-router'}));
+      b.onLoad({filter:/.*/,namespace:'test-router'},()=>({resolveDir:fileURLToPath(home),loader:'tsx',contents:`
+        export default function Link({prefetch,...props}){ return <a {...props}/>; }
+        export const usePathname=()=>location.pathname, useSearchParams=()=>new URLSearchParams(location.search);
+        export function SidebarFootMenu(){ throw Error('ordinary user menu'); }
+      `}));
       b.onResolve({filter:/\/(session|WorkingBar|onboarding|connect-client|chain-ready|domain|profile-store|whitelabel\/config|passkey|chain|wallet|remote-signer)$/},
         x=>x.path.startsWith('.') ? {path:'fixture',namespace:'test'} : undefined);
       b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:`
@@ -33,7 +40,7 @@ async function browserBundle() {
           derivePasskeySa=forbidden,isAgentDeployed=forbidden,passkeyLogin=forbidden,siweLogin=forbidden,
           addPasskeyCredential=forbidden,claimName=forbidden,fetchProfile=async token=>window.profile ? window.profile(token) : forbidden(),chainReady=()=>{},
           CENTRAL_AUTH_DOMAIN='home.example.test', nameLabel=forbidden,seedImpactProfileFields=forbidden,
-          whitelabel={brand:{name:'Home'},onboarding:{credentialMethods:['email']}},
+          whitelabel={brand:{name:'Home'},footer:{credit:'',links:[]},onboarding:{credentialMethods:['email']}},
           loadPasskey=()=>null,registerPasskey=forbidden,signWithPasskey=forbidden,
           CHAIN_ID=34348,connectWallet=forbidden,personalSign=forbidden,remoteSignerActive=()=>false,
           isRemotePersonaSession=()=>false;
@@ -43,7 +50,7 @@ async function browserBundle() {
   return outputFiles[0].text;
 }
 
-test('one verified email opens the private summary without provisioning or a second code', async t => {
+test('one verified email opens Today or the explicit private page without provisioning or a second code', async t => {
   const script = await browserBundle();
   const browser = await chromium.launch();
   t.after(()=>browser.close());
@@ -57,16 +64,25 @@ test('one verified email opens the private summary without provisioning or a sec
     await page.route('**/*',async route=>{
       const r=route.request(), path=new URL(r.url()).pathname;
       if (r.url() !== origin + path) { errors.push('wrong origin or URL parameters'); return route.abort(); }
-      if (path==='/' || path==='/private-agent')
-        return route.fulfill({contentType:'text/html',body:'<div id="root"></div>'});
-      const body=r.postDataJSON(), headers=r.headers();
+      if (r.method()==='GET') {
+        const reserved = path !== '/private-agent' && (await r.allHeaders()).cookie;
+        return route.fulfill({contentType:'text/html', body:'<body'+(reserved?' data-reserved':'')+'><div id="root"></div></body>'});
+      }
+      const body=r.postDataJSON(), headers=await r.allHeaders();
       if (path==='/connect/private-agent') {
         assert.equal(headers['x-home-private'],'reserved-v1');
         if (!headers.cookie) return route.fulfill({status:403,json:{error:'No session'}});
         calls.push(body.action);
         if (body.action==='summary') return route.fulfill({json:{action:'summary',agent,method:'email',
           expires:Math.floor(Date.now()/1000)+60,chainId:34348,grants:[]}});
-        if (body.action==='logout') return route.fulfill({json:{action:'logout'}});
+        if (body.action==='list') {
+          assert.equal(headers['x-home-agent'],agent);
+          assert.ok(['profile','setting'].includes(body.kind));
+          return route.fulfill({json:{action:'list',kind:body.kind,records:[]}});
+        }
+        if (body.action==='logout') return route.fulfill({json:{action:'logout'},headers:{
+          'set-cookie':'__Host-ap-private=; Secure; HttpOnly; Path=/; Max-Age=0; SameSite=Strict'}});
+
       }
       calls.push(path);
       assert.equal(headers['x-home-private'],explicit?'reserved-v1':undefined);
@@ -85,8 +101,8 @@ test('one verified email opens the private summary without provisioning or a sec
       await page.getByTestId('email-auth-input').fill(address);
       await page.getByTestId('email-auth-continue').click();
       await page.getByTestId('email-auth-code').fill(code);
-      await page.getByTestId('email-auth-verify').click();
-      await page.waitForURL(origin+'/private-agent');
+      await Promise.all([page.waitForEvent('domcontentloaded'),page.getByTestId('email-auth-verify').click()]);
+      assert.equal(page.url(),origin+'/');
       await page.addScriptTag({content:script});
     } else {
       await page.getByLabel('Email address').fill(address);
@@ -95,11 +111,24 @@ test('one verified email opens the private summary without provisioning or a sec
       await page.getByRole('button',{name:'Verify and sign in'}).click();
     }
     await expect(page.getByText(/Verified and opened in [0-9.]+ seconds/)).toBeVisible();
-    await expect(page.getByText(agent,{exact:true}).first()).toBeVisible();
+    if (explicit) {
+      await expect(page.getByText(agent,{exact:true}).first()).toBeVisible();
+      await expect(page.getByRole('link',{name:'Open Home'})).toHaveAttribute('href','/');
+    } else {
+      await expect(page.getByTestId('personal-home')).toBeVisible();
+      await expect(page.getByRole('heading',{name:'Today'})).toBeVisible();
+      await expect(page.getByText('Set up profile',{exact:true})).toBeVisible();
+    }
     assert.deepEqual(await page.evaluate(()=>[document.cookie,localStorage.length,sessionStorage.length]),['',0,0]);
-    await page.getByRole('button',{name:'Sign out of private agent'}).click();
-    await expect(page.getByLabel('Email address')).toBeVisible();
-    assert.deepEqual(calls,['/connect/email/start','/connect/email/verify','summary','logout']);
+    if (explicit) {
+      await page.getByRole('button',{name:'Sign out of private agent'}).click();
+      await expect(page.getByLabel('Email address')).toBeVisible();
+    } else {
+      await Promise.all([page.waitForEvent('domcontentloaded'), page.getByRole('button',{name:'Sign out',exact:true}).click()]);
+      await page.addScriptTag({content:script});
+      await expect(page.getByTestId('email-auth-input')).toBeVisible();
+    }
+    assert.deepEqual(calls,['/connect/email/start','/connect/email/verify','summary',...(explicit?[]:['list','list']),'logout']);
     assert.deepEqual(errors,[]);
     await page.close();
   }
@@ -183,4 +212,67 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
     assert.deepEqual(errors,[]);
     await page.close();
   }
+});
+
+test('private Home isolates normal routes and clears data on session changes, expiry and refusal', async t => {
+  const script = await browserBundle();
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  const origin = 'https://home.example.test', agent = '0x'+'a'.repeat(40);
+  const page = await browser.newPage({serviceWorkers:'block', viewport:{width:375,height:812}});
+  const calls=[],errors=[];
+  let accepted=true, seconds=90;
+  page.setDefaultTimeout(5000);
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if (url.origin!==origin) { errors.push('external URL'); return route.abort(); }
+    if (req.method()==='GET') return route.fulfill({contentType:'text/html',
+      body:'<body data-reserved><div id="root"></div></body>'});
+    if (url.pathname!=='/connect/private-agent') {errors.push('wrong path'); return route.abort();}
+    const {action,kind}=req.postDataJSON();
+    calls.push(action);
+    const headers=await req.allHeaders();
+    assert.equal(headers.authorization,undefined);
+    assert.equal(headers['x-home-private'],'reserved-v1');
+    if (!accepted) return route.fulfill({status:403,json:{}});
+    if (action==='summary') return route.fulfill({json:{action,agent,method:'email',
+      expires:Math.floor(Date.now()/1000)+seconds,chainId:34348,grants:[]}});
+    if (action==='list') {
+      assert.equal(headers['x-home-agent'],agent);
+      return route.fulfill({json:{action,kind,records:kind==='profile' ? [
+        {title:'Sample agent',revision:1,id:crypto.randomUUID()},
+      ]:[]}});
+    }
+    errors.push(action);
+    return route.abort();
+  });
+  const open=async path=>{
+    await page.goto(origin+path);
+    await page.addScriptTag({content:script});
+  };
+  await open('/security');
+  await page.getByRole('button',{name:'Review deployment'}).click();
+  await expect(page.getByRole('button',{name:'Send setup code'})).toBeDisabled();
+  await page.getByRole('button',{name:'Keep using private agent'}).click();
+  await open('/you?run=example');
+  await expect(page.getByText(/No approval was sent/)).toBeVisible();
+  await open('/vault-key');
+  await expect(page.getByText('This area needs a deployed account')).toBeVisible();
+  await open('/settings');
+  await expect(page.getByLabel('First shortcut')).toBeVisible();
+  await expect(page.getByText('Sample agent',{exact:true})).toBeVisible();
+  await page.evaluate(()=>{const b=new BroadcastChannel('ap:private-session');b.postMessage('changed');b.close();});
+  await expect(page.getByTestId('personal-home')).toHaveCount(0);
+  await expect(page.getByText('Sample agent',{exact:true})).toHaveCount(0);
+  seconds=2;
+  await open('/');
+  await expect(page.getByText('Today',{exact:true}).first()).toBeVisible();
+  await expect(page.getByTestId('personal-home')).toHaveCount(0);
+  accepted=false;
+  await open('/library');
+  await expect(page.getByText(/Sign in again to continue/)).toBeVisible();
+  await expect(page.getByTestId('personal-home')).toHaveCount(0);
+  assert.deepEqual(errors,[]);
+  assert.ok(calls.every(action=>['summary','list'].includes(action)));
 });

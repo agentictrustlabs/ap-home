@@ -14,7 +14,7 @@ type Env = PrivateAgentStorageEnv & {
 // Do not change the ledger name on a policy update. Existing identities and
 // withdrawals must never appear absent because the deployment pins changed.
 const station = 'private-personal-agents-v1';
-type Query<K extends keyof PrivateAgentGate> = Parameters<PrivateAgentGate[K]>[0];
+type Query<K extends keyof PrivateAgentGate> = Parameters<NonNullable<PrivateAgentGate[K]>>[0];
 
 export class PrivateAgentDO extends DurableObject<Env> {
   #gate: PrivateAgentGate;
@@ -33,10 +33,12 @@ export class PrivateAgentDO extends DurableObject<Env> {
   open(q: Query<'open'>) { return this.#gate.open(q); }
   state(q: Query<'state'>) { return this.#gate.state(q); }
   act(q: Query<'act'>) { return this.#gate.act(q); }
+  archive(q: Query<'archive'>) { return this.#gate.archive!(q); }
 }
 export default class HomePrivateAgent extends WorkerEntrypoint<Env> implements PrivateAgentGate {
   get #station() { return this.env.PRIVATE_AGENTS.getByName(station); }
   open(q: Query<'open'>) { return this.#station.open(q); }
   state(q: Query<'state'>) { return this.#station.state(q); }
   act(q: Query<'act'>) { return this.#station.act(q); }
+  archive(q: Query<'archive'>) { return this.#station.archive(q); }
 }

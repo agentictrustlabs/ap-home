@@ -5,7 +5,7 @@ import { addr, command, reply, privateDisplayName, type PrivateAgentAction, type
 import { PRIVATE_AGENT_PATH, PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER } from '../lib/private-sign-in';
 import { Button, Card, ErrorNote, KeyValue, Section, Toolbar } from '../ui';
 
-type Props = { agent: string; method: PrivateMethod; verifiedInitialGrants?: PrivateGrant[] };
+type Props = { defaultName?: string; agent: string; method: PrivateMethod; verifiedInitialGrants?: PrivateGrant[] };
 const seconds = () => Math.floor(Date.now() / 1000);
 const time = (s: number) => new Date(s * 1000).toLocaleTimeString();
 const clean = (s: string) => s.trim().toLowerCase();
@@ -26,11 +26,11 @@ export function PrivateAgentActions(props: Props) {
   return <GrantActions key={props.agent + props.method} {...props} />;
 }
 
-function GrantActions({ agent, method, verifiedInitialGrants }: Props) {
+function GrantActions({ agent, method, defaultName, verifiedInitialGrants }: Props) {
   const [grants, setGrants] = useState<PrivateGrant[] | undefined>(() =>
     verifiedInitialGrants?.filter(g => g.expires > seconds()));
   const [recipient, setRecipient] = useState(''), [review, setReview] = useState('');
-  const [name, setName] = useState('');
+  const [name, setName] = useState(defaultName ?? '');
   const [owner, setOwner] = useState(''), [grant, setGrant] = useState(''), [remove, setRemove] = useState('');
   const [display, setDisplay] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -122,7 +122,13 @@ function GrantActions({ agent, method, verifiedInitialGrants }: Props) {
       {!!grants?.length && <p>Share these details privately. The recipient can use <a href={PRIVATE_AGENT_PATH}>private sign-in</a>.</p>}
       {grants?.map(g => <Card key={g.grant}>
         <KeyValue rows={[['Recipient', g.delegate], ['Your address', agent], ['Grant ID', g.grant], ['Expires', time(g.expires)]]} />
-        <Button variant="danger" disabled={busy} onClick={() => void withdraw(g.grant)}>Withdraw grant</Button>
+        <Toolbar>
+          <Button disabled={busy} onClick={() => void run(async () => {
+            await navigator.clipboard.writeText(['Owner agent address', agent, 'Grant ID', g.grant].join('\n'));
+            setNotice('Owner address and grant ID copied. Send them only to the recipient.');
+          }, 'Could not copy. Select the address and grant ID above.')}>Copy grant details</Button>
+          <Button variant="danger" disabled={busy} onClick={() => void withdraw(g.grant)}>Withdraw grant</Button>
+        </Toolbar>
       </Card>)}
       <details>
         <summary>Withdraw by grant ID</summary>

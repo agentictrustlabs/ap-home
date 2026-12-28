@@ -53,11 +53,12 @@ export function PrivateAgentSignIn() {
           Verified and opened in {(session.elapsedMs / 1000).toFixed(2)} seconds.
         </p>}
         <KeyValue rows={[['Agent', session.agent], ['Sign-in', session.method === 'siwe-eoa' ? 'SIWE' : session.method]]} />
-        <p>This private session has limited access. Deploying the account requires a separate approval through a protected process and may incur fees.</p>
+        <p>Open Home to manage your profile, notes, tasks, contacts and credentials. Your account can stay undeployed.</p>
         {!setup && <Toolbar>
+          <a className="ui-btn ui-btn--primary" href="/">Open Home</a>
           <Button disabled={busy} onClick={() => setSetup(true)}>Set up full Home</Button>
           <Button disabled={busy} onClick={() => run(async () => {
-            await closePrivateSession();
+            await closePrivateSession(session.agent);
             setSession(undefined);
           })}>Sign out of private agent</Button>
         </Toolbar>}

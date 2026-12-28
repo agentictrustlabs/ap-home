@@ -47,9 +47,10 @@ function Item({ item, active }: { item: NavItem; active: boolean }) {
 }
 
 export function PortalSidebar({
-  groups, panes, workspaceName, personName,
+  groups, panes, workspaceName, personName, footer,
 }: {
   groups: NavGroup[];
+  footer?: React.ReactNode;
   /** Every pane this workspace can show, by id. The OPEN one is whichever holds the current route —
    *  it is where you are, not a preference, so nothing about it is remembered. */
   panes?: Partial<Record<PaneId, SettingsGroup[]>>;
@@ -101,7 +102,7 @@ export function PortalSidebar({
             the scrolling area on purpose: an absolutely-positioned panel inside `overflow-y:auto` is a
             clipped panel. */}
         <div className="portal-sidebar-foot">
-          <SidebarFootMenu />
+          {footer ?? <SidebarFootMenu />}
         </div>
       </nav>
       {openGroups && (

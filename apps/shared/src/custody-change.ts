@@ -1,27 +1,30 @@
 // Spec 470. A read-only precondition for a mutation to an existing account.
 // No credential proof, simulation, enrollment record or earlier read can satisfy it.
-import { encodeFunctionData, parseAbi, type Address } from 'viem';
+import { encodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
 import { jsonRpc } from './verified-chain.js';
 
 const address = /^0x(?!0{40}$)[0-9a-f]{40}$/i;
 const blockHash = /^0x(?!0{64}$)[0-9a-f]{64}$/;
 const quantity = /^0x(?:0|[1-9a-f][0-9a-f]{0,15})$/;
-const abi = parseAbi(['function entryPoint() view returns (address)', 'function isCustodian(address) view returns (bool)']);
+const abi = parseAbi(['function entryPoint() view returns (address)', 'function isCustodian(address) view returns (bool)',
+  'function hasPasskey(bytes32) view returns (bool)']);
 const entryPointData = encodeFunctionData({ abi, functionName: 'entryPoint' });
 const unavailable = { status: 503, error: 'custody_state_unavailable' } as const;
 const needed = { status: 409, error: 'deployed_account_required' } as const;
 const denied = { status: 403, error: 'current_custodian_required' } as const;
 type Refusal = typeof unavailable | typeof needed | typeof denied;
-type Read = { chainId: number; entryPoint?: string; rpcUrl?: string; account: string; custodian?: string };
+type Read = { chainId: number; entryPoint?: string; rpcUrl?: string; account: string; custodian?: string; passkeyDigest?: string };
 
 /** Require the same chain, block hash and estate EntryPoint for the code and
  * account reads. A successful result grants nothing. Keep the method's own
  * session, proof, mandate, trustee or on-chain authorization checks in place. */
 export async function custodyMutationRefusal(input: Read): Promise<Refusal | null> {
-  const { chainId, entryPoint, rpcUrl, account, custodian } = input;
+  const { chainId, entryPoint, rpcUrl, account, custodian, passkeyDigest } = input;
   if (!Number.isSafeInteger(chainId) || chainId < 1 || !entryPoint || !address.test(entryPoint) || !rpcUrl)
     return unavailable;
   if (typeof account !== 'string' || !address.test(account) ||
+      (passkeyDigest !== undefined && (custodian !== undefined || typeof passkeyDigest !== 'string' ||
+        !/^0x(?!0{64}$)[0-9a-f]{64}$/i.test(passkeyDigest))) ||
       (custodian !== undefined && (typeof custodian !== 'string' || !address.test(custodian)))) return denied;
   try {
     const rpc = jsonRpc(rpcUrl);
@@ -46,11 +49,12 @@ export async function custodyMutationRefusal(input: Read): Promise<Refusal | nul
     const call = (data: string) => rpc('eth_call', [{ to: account, data }, block]);
     const [point, held] = await Promise.all([
       call(entryPointData),
-      custodian ? call(encodeFunctionData({ abi, functionName: 'isCustodian', args: [custodian as Address] })) : undefined,
+      custodian ? call(encodeFunctionData({ abi, functionName: 'isCustodian', args: [custodian as Address] })) :
+        passkeyDigest ? call(encodeFunctionData({ abi, functionName: 'hasPasskey', args: [passkeyDigest as Hex] })) : undefined,
     ]);
     if (!fresh() || typeof point !== 'string' || !/^0x0{24}[0-9a-f]{40}$/i.test(point)) return unavailable;
     if (point.slice(-40).toLowerCase() !== entryPoint.slice(2).toLowerCase()) return needed;
-    if (custodian) {
+    if (custodian || passkeyDigest) {
       if (held === '0x' + '0'.repeat(64)) return denied;
       if (held !== '0x' + '0'.repeat(63) + '1') return unavailable;
     }

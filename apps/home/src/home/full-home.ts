@@ -68,7 +68,7 @@ export async function setUpFullHome(session: ReservedSession, email: string, otp
   progress('Confirming your Home…');
   const profile = await fetchProfile(token);
   if (!profile?.deployed || profile.deployedError || profile.agent.toLowerCase() !== 'eip155:'+CHAIN_ID+':'+agent) return fail();
-  await closePrivateSession().catch(()=>undefined); // deployed accounts cannot use the old reservation
+  await closePrivateSession(agent).catch(()=>undefined); // deployed accounts cannot use the old reservation
   forgetActingAsReturn();
   const via = method === 'siwe-eoa' ? 'wallet' : method;
   localStorage.setItem(SESSION_KEY, JSON.stringify({token, via, deploymentEpoch:DEPLOYMENT_EPOCH}));
