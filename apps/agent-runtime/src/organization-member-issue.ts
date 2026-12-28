@@ -20,11 +20,11 @@ const input = z.union([
   z.strictObject({ ...target, requestDigest: digest }),
   z.strictObject({ ...target, credentialType: z.literal('OrganizationMember') }),
 ]);
-const roster = z.object({
+export const roster = z.object({
   type: z.literal('ap.org.membership.v1'), memberAgent: address, organizationAgent: address,
   admittedAt: z.iso.datetime(), endedAt: z.undefined().optional(), status: z.literal('active').optional(),
 });
-const authorization = z.strictObject({
+export const authorization = z.strictObject({
   scopeDigest: digest, agreementDigest: digest, definitionDigest: digest, policyDigest: digest,
   approvalDigest: digest, consentDigest: digest,
   membershipEpoch: seconds, admissionDigest: digest, acceptanceDigest: digest, controlDigest: digest,

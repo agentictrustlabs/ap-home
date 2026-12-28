@@ -1,6 +1,6 @@
 // Spec 470 T17, T19, T21. Exercise a single credential through both Home acts and an independent workshop.
-// Real local PKH accounts, P-256 holder, ERC-1271, signed batches and chain readers. The in-process approvals,
-// vault grants and signing service are test fixtures. SQLite stands in for the durable reservation transaction.
+// Real local PKH accounts, P-256 holder, ERC-1271, private services and fixed-cadence batches.
+// The in-process decision sources, protected key device, alarm clock and session grants are test fixtures.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { buildVaultRecordScopeCaveat, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import {
-  accountCredentialBody, accountDigest, accountSubjectChallenge, encodeAccountObject,
+  accountDigest, accountSubjectChallenge, encodeAccountObject,
   newAccountAnchorSalt, secureAccountBody, verifyAccountCredential,
 } from '@agenticprimitives/verifiable-credentials/account';
 import { harnessInvoker, type HarnessDeps, type HarnessEnv } from '../src/harness-run.js';
@@ -21,6 +21,10 @@ import { membershipRecord, membershipRecordKey } from '../src/org-membership-rec
 import { membershipScope } from '../src/organization-member-profile.js';
 import { organizationMemberProviders, type OrganizationMemberEnv } from '../src/organization-member-providers.js';
 import type { OrganizationMemberConsent } from '../src/organization-member-holder.js';
+import { testMembershipSql } from './organization-member-sql.js';
+import { createOrganizationMemberAuthority, type MembershipOrder } from '../src/organization-member-authority.js';
+import { organizationMemberConsentService } from '../src/organization-member-consent.js';
+import { createOrganizationMemberSigner, type MembershipSigningReceipt } from '../src/organization-member-signing.js';
 import { setupMembershipBatches } from './organization-member-batches.js';
 import { exerciseMembershipWorkshop } from './organization-member-workshop.js';
 
@@ -28,26 +32,24 @@ const core = process.env.AP_ISSUER_CORE;
 const fromCore = (file: string) => import(/* @vite-ignore */ pathToFileURL(resolve(core!, 'packages', file)).href);
 const context = { step: { id: 'membership' }, index: 0, supplied: [], intent: {} } as never;
 
-it.runIf(core)('delivers one church VC, then checks a fresh workshop presentation from the private vault', async () => {
+const samples: Array<Record<string, number>> = [];
+const runs = process.env.AP_MEMBERSHIP_TIMINGS === '20' ? 20 : 1;
+it.runIf(core).each(Array.from({ length: runs }, (_, n) => n + 1))(
+  'delivers one church VC, then checks a fresh workshop presentation from the private vault (trial %i)', async () => {
   const { startLocalChain } = await fromCore('chain-state-viem/test/integration/local-chain.ts');
   const { guardNetwork } = await fromCore('chain-state-viem/test/integration/network-guard.ts');
   const { buildOrganizationMembership, directMembershipClaims } = await fromCore('organization/dist/index.js');
   const chain = await startLocalChain();
   const guard = guardNetwork(chain.pins.rpcUrl);
   const temp = mkdtempSync(join(tmpdir(), 'ap-membership-'));
-  // Each call reopens the file. The reservation never contains a credential, opening, address or roster.
-  const durable = <T>(f: (db: DatabaseSync) => T) => {
-    const db = new DatabaseSync(join(temp, 'reserved.sqlite'));
-    try { return f(db); } finally { db.close(); }
-  };
+  const ledger = (name: string) => testMembershipSql(() => new DatabaseSync(join(temp, name + '.sqlite')), true);
   try {
-    durable(db => db.exec('CREATE TABLE orders (id TEXT PRIMARY KEY, binding TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE, state TEXT NOT NULL) STRICT'));
     const church = await chain.createAgent(), maya = await chain.createAgent('passkey');
     const workshop = await chain.createAgent(), administrator = await chain.createAgent();
-    const batch = await setupMembershipBatches({ chain, org: church, person: maya, partner: workshop });
+    const batch = await setupMembershipBatches({ chain, org: church, person: maya, partner: workshop, sql: ledger('clock') });
     const { agreement, definitionDigest, policyDigest, accounts, issuerTrust, portsForOpening } = batch;
     const { chainId, termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds } = agreement;
-    const now = () => Number(chain.clock.now);
+    const now = batch.now;
     const t = now(), org = church.address.toLowerCase(), member = maya.address.toLowerCase();
     const steward = administrator.address.toLowerCase();
     const wire: Delegation = { delegator: org, delegate: steward, authority: ROOT_AUTHORITY, salt: 1n, caveats: [], signature: '0x' };
@@ -91,73 +93,80 @@ it.runIf(core)('delivers one church VC, then checks a fresh workshop presentatio
     const consent: OrganizationMemberConsent = { ...pins, member, org, chainId, profile, requestDigest,
       termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds, status: 'active', validFrom: t, validUntil: t + 1800, revision: 1 };
     let approved = false, consented = false, deliveryAllowed = false;
-    let signatures = 0, controls = 0, writeAttempts = 0, credential = '', opening = '';
-    let interrupted = true, lostReceipt = true, deposit: string | undefined;
-    const installed: Required<OrganizationMemberEnv> = {
-      ORGANIZATION_MEMBER_PILOT: JSON.stringify(pilot),
-      ORGANIZATION_MEMBER_HOLDER: {
-        async prepare(target, digest) {
-          return consented && accountDigest(target) === accountDigest(scope) && digest === agreementDigest ? { requestDigest } : null;
-        },
-        async consent(id) { return consented && id === requestDigest ? consent : null; },
+    let signatures = 0, controls = 0, writeAttempts = 0;
+    let interrupted = true, lostReceipt = true, lostSignature = true;
+    let sealedOrder: MembershipOrder | undefined;
+    const receipts = new Map<string, MembershipSigningReceipt>();
+    const service = organizationMemberConsentService({
+      sql: ledger('holder'), now, pilot,
+      evidence: {
         readAccountSignature: q => accounts.readAccountSignature(q), issuerTrust,
         async standing(o) { return { anchorSalt: portsForOpening(o).anchorSalt }; },
         issuanceAnchor: (o, q) => portsForOpening(o).ports.issuanceAnchor(q),
         status: (o, q) => portsForOpening(o).ports.status(q),
-        async claimDeposit(i) {
-          if (i.member !== member || i.chainId !== chainId || !consented || i.consentRevision !== consent.revision ||
-              i.requestDigest !== requestDigest || i.deadline <= now()) return false;
-          deposit ??= i.recordDigest;
-          return deposit === i.recordDigest;
-        },
       },
+      async readAuthorization(id) {
+        return consented && id === accountDigest(scope)
+          ? { owner: member, scopeDigest: id, consent, situationDigest: accountDigest(situation) } : null;
+      },
+      async readSituation(target) {
+        return accountDigest(target) === accountDigest(scope)
+          ? { scopeDigest: accountDigest(target), situation, observedAt: now(), freshUntil: now() + 60 } : null;
+      },
+    });
+    const { authority, revalidate } = createOrganizationMemberAuthority({
+      pilot: JSON.stringify(pilot), now, ledger: ledger('authority'), readRecord,
+      async readSituation() { return { organization, subject, situation, observedAt: now(), freshUntil: now() + 60 }; },
+      async readApproval(target) { return approved && accountDigest(target) === scopeDigest ? approval : null; },
+      async readMandate() {
+        return approved ? { capability: 'credential.issue', organization, scopeDigest, mandateDigest: ref, steward,
+          observedAt: now(), freshUntil: now() + 60 } : null;
+      },
+      consent: service.consentForSituation,
+      async readControl() { return { challenge, statement: encodeAccountObject(proof) }; },
+      readAccountSignature: q => accounts.readAccountSignature(q), publication: batch.publication,
+    });
+    batch.checkRelease(async (reservation, bindingDigest) => {
+      if (!sealedOrder || sealedOrder.reservation !== reservation || sealedOrder.bindingDigest !== bindingDigest) return false;
+      return !!await revalidate(sealedOrder);
+    });
+    const installed: Required<OrganizationMemberEnv> = {
+      ORGANIZATION_MEMBER_PILOT: JSON.stringify(pilot),
+      ORGANIZATION_MEMBER_HOLDER: service,
       ORGANIZATION_MEMBER_AUTHORITY: {
-        async observe(input) {
-          return approved && accountDigest(input) === scopeDigest
-            ? { scopeDigest, situation, approval, observedAt: now(), freshUntil: now() + 60 } : null;
-        },
-        async control() { controls++; return { challenge, statement: encodeAccountObject(proof) }; },
-        readAccountSignature: q => accounts.readAccountSignature(q),
-        async lookup(order) {
-          const { reservation, bindingDigest } = order;
-          const row = durable(db => db.prepare('SELECT binding,state FROM orders WHERE id=?').get(reservation));
-          if (!row) return { reservation, bindingDigest, state: 'absent' };
-          if (row.binding !== bindingDigest) return null;
-          if (row.state === 'published') return { reservation, bindingDigest, state: 'published', credential, opening };
-          if (row.state === 'signed') return { reservation, bindingDigest, state: 'signed' };
-          return row.state === 'reserved' || row.state === 'signing' ? { reservation, bindingDigest, state: 'reserved' } : null;
-        },
+        ...authority,
+        async control(order) { controls++; return authority.control(order); },
         async reserve(order, nonce) {
-          if (!approved || !consented || nonce !== challenge.nonce || order.scopeDigest !== scopeDigest ||
-              order.controlDigest !== controlDigest || now() >= Math.min(order.freshUntil, challenge.expires)) return 'refused';
-          const changed = durable(db => db.prepare("INSERT OR IGNORE INTO orders VALUES(?,?,?,'reserved')")
-            .run(order.reservation, order.bindingDigest, nonce).changes);
-          if (changed && interrupted) { interrupted = false; throw Error('simulated restart after atomic consume'); }
-          return changed ? 'reserved' : 'conflict';
+          const result = await authority.reserve(order, nonce);
+          if (result === 'reserved' && interrupted) { interrupted = false; throw Error('simulated restart after atomic consume'); }
+          return result;
         },
       },
-      ORGANIZATION_MEMBER_SIGNER: {
-        async signOnce(order) {
-          if (!approved || !consented || now() >= order.freshUntil || order.scopeDigest !== scopeDigest) return 'refused';
+      ORGANIZATION_MEMBER_SIGNER: createOrganizationMemberSigner({
+        sql: ledger('signer'), now, agreement, issuer, definitionDigest, accounts, revalidate,
+        allocation: batch.allocation, save: batch.save, enqueue: batch.enqueue,
+        async claims(order) {
           const direct = { organization, issuer: organization, issuerRole: 'organization', member: memberId };
-          const claims = directMembershipClaims({ ...admission, scope: direct, profile, membership, agreementDigest,
-            credentialValidUntil: order.credentialValidUntil, observedAt: now(), now: now(), maxAgeSeconds: 60,
-            approval: { ...direct, ...admission, ...approval, profile, credentialType } });
-          if (!claims) return 'refused';
-          const taken = durable(db => db.prepare("UPDATE orders SET state='signing' WHERE id=? AND binding=? AND state='reserved'")
-            .run(order.reservation, order.bindingDigest).changes);
-          if (!taken) return 'pending';
-          const body = accountCredentialBody({ issuer, subject, definitionDigest, agreement, claims,
-            validFrom: order.credentialValidFrom, validUntil: order.credentialValidUntil });
-          const handles = batch.allocate();
-          for (const entry of body.credentialStatus) entry.handle = handles[entry.statusPurpose];
-          credential = encodeAccountObject(await secureAccountBody('ApCredentialV1', body, agreementDigest, await chain.signer(church)));
-          signatures++;
-          batch.stage(credential);
-          durable(db => db.prepare("UPDATE orders SET state='signed' WHERE id=?").run(order.reservation));
-          return 'signed';
+          return directMembershipClaims({ ...admission, scope: direct, profile, membership, agreementDigest,
+            credentialValidFrom: order.credentialValidFrom, credentialValidUntil: order.credentialValidUntil,
+            observedAt: now(), now: now(), maxAgeSeconds: 60,
+            approval: approved ? { ...direct, ...admission, ...approval, profile, credentialType } : null });
         },
-      },
+        custody: {
+          async epoch(did) { return did === issuer ? (await chain.signer(church)).custodyEpoch : null; },
+          async lookup(operation) { return receipts.get(operation) ?? { state: 'absent' }; },
+          async submit({ operation, order, digest, typed }) {
+            if (receipts.has(operation) || !approved || !consented || !await revalidate(order)) return { state: 'refused' };
+            sealedOrder = order;
+            const signature = await (await chain.signer(church)).signTypedData(typed);
+            signatures++;
+            const receipt = { state: 'signed', digest, signature } as const;
+            receipts.set(operation, receipt);
+            if (lostSignature) { lostSignature = false; throw Error('simulated lost custody reply'); }
+            return receipt;
+          },
+        },
+      }),
     };
     // The actual in-Worker grant, single-writer and vault response checks. Only the storage transport
     // and session grant fixture are simulated. Advance this object's clock with the local chain.
@@ -230,14 +239,19 @@ it.runIf(core)('delivers one church VC, then checks a fresh workshop presentatio
     const signing = performance.now();
     expect(await issue()).toHaveProperty('refused');
     expect(signatures).toBe(0);
+    // Move beyond the approval second without changing the exact credential start.
+    await chain.later(1);
+    expect(now()).toBeGreaterThan(t);
+    expect(await issue()).toHaveProperty('refused');
+    expect([lostSignature, signatures]).toEqual([false, 1]);
     // Two concurrent resumes race the same reserved order with implicit and explicit PKH.
     for (const answer of await Promise.all([issue(true), issue()])) expect(answer).toHaveProperty('pending', true);
     expect(await issue()).toHaveProperty('pending', true);
     const signed = performance.now();
     expect(count(member)).toBe(0);
-    opening = await batch.publish();
+    const { credential, opening } = await batch.publish();
     const published = performance.now();
-    durable(db => db.exec("UPDATE orders SET state='published' WHERE state='signed'"));
+
     expect(await issue()).toHaveProperty('code', 'account_delivery_refused');
     expect(writeAttempts).toBe(0);
     deliveryAllowed = true;
@@ -278,6 +292,11 @@ it.runIf(core)('delivers one church VC, then checks a fresh workshop presentatio
     const elapsed = now() - t;
     Object.assign(church, await chain.rotateCustodian(church));
     expect((await check()).result).toBe('valid');
+    // Outlive the 15-second head limit before the next publication. Bulk reads alone restore freshness.
+    await chain.later(16);
+    expect((await check()).result).not.toBe('valid');
+    await batch.refresh();
+    expect((await check()).result).toBe('valid');
     await batch.change('suspend');
     expect((await check()).checks.suspension.outcome).toBe('failed');
     expect(await issue()).toHaveProperty('code', 'account_verification_failed');
@@ -294,12 +313,27 @@ it.runIf(core)('delivers one church VC, then checks a fresh workshop presentatio
     expect(await issue()).toHaveProperty('code', 'account_verification_failed');
     expect([controls, signatures, count(member), count(org)]).toEqual([1, 1, 1, 3]);
     expect((await store.read(member, key))?.record?.credential === credential).toBe(true);
+    batch.close();
     sqlite.close();
     expect(writeAttempts).toBe(2);
     expect(audit.rows().length).toBeGreaterThan(0);
     for (const secret of [opening, credential, requestDigest]) expect(JSON.stringify(audit.rows()).includes(secret)).toBe(false);
     audit.d.sqlite.close();
-    console.info('Synthetic Home membership pilot, milliseconds except simulated chain time', {
+    expect(guard.allowed).toBeGreaterThan(0);
+    samples.push({
+      request: requested - began, approvalToQueue: signed - signing, publicationWork: published - signed,
+      confirmedToVerifiedSaveWithRetries: delivered - published, approvalToVerifiedSaveWithRetries: delivered - signing,
+      presentation: timings.presentMs, verification: timings.verifyMs,
+    });
+    if (runs > 1 && samples.length === runs) {
+      const report = Object.fromEntries(Object.keys(samples[0]!).map(key => {
+        const values = samples.map(v => v[key]!).sort((a, b) => a - b);
+        const quantile = (q: number) => Number(values[Math.ceil(q * values.length) - 1]!.toFixed(1));
+        return [key, { p50: quantile(0.50), p95: quantile(0.95) }];
+      }));
+      console.info('Membership trial percentiles', JSON.stringify({ trials: runs, unit: 'ms', simulatedIntervalSeconds: elapsed, report }));
+    }
+    if (runs === 1) console.info('Synthetic Home membership pilot, milliseconds except simulated chain time', {
       request: requested - began, signIncludingRestart: signed - signing, publication: published - signed,
       simulatedPublicationSeconds: elapsed, deliveryRetry: delivered - retrieving, first: timings, repeat: warm,
     });
@@ -308,6 +342,5 @@ it.runIf(core)('delivers one church VC, then checks a fresh workshop presentatio
     await chain.stop();
     rmSync(temp, { recursive: true, force: true });
     expect(guard.refused).toEqual([]);
-    expect(guard.allowed).toBeGreaterThan(0);
   }
 }, 180000);

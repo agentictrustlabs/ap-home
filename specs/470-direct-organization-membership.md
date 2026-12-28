@@ -29,6 +29,28 @@ The steward approves exact `credentialValidFrom` and `credentialValidUntil` valu
 
 The observation window from `observedAt` through the instant before `freshUntil` lasts at most 60 seconds. A delayed private publication may require a fresh observation while retaining the exact same request, approval, credential lifetime and signed bytes. Once the credential or membership expires, do not deliver even when the observation is still fresh.
 
+## Private service boundaries and scheduled publication
+
+Split the three private bindings into separate execution contexts. The authority authenticates the organization and admission decisions. The holder authenticates the private request, the consent revision and the destination. An independently authorized signing service reconciles each operation with the protected key service. Use the same approved credential start across a restart. Require membership to cover that instant and require current authorization, current consent and active membership at release.
+
+Each service may keep an isolated SQLite index of digests, replay markers, allocated positions and execution receipts under its own grant. Use synchronous transactions for comparisons and state transitions. Keep the originals, status pages, salts, signed credentials, openings and batch drafts behind protected issuer or member storage. Restore operational state against that storage and chain history before resuming after data loss. No app-local row confers authority.
+
+The issuer station stores immutable artifacts under its reserved `credential.publication:organization:<agreement>:` namespace. A scoped internal grant and required audit must cover each access. Permit only a private allocation or signed artifact by reservation and a sealed draft by slot. Require an atomic create and compare on a lost acknowledgment. Refuse different bytes, a deleted record or an unauthorized read. Keep the ordinary vault tools and the steward inventory excluded.
+
+### Publication clock
+
+The operator arms a dedicated issuer and agreement clock before enrollment. A private queue pins the reservation, binding and salted commitment. Accept a job once, with enough remaining time and capacity for the next scheduled slot. Refuse an unserviceable job without changing the public schedule. The scheduler seals the ordered set once, including an empty set. New enqueues cannot alter a sealed batch. A running clock continues through suspension, reinstatement and revocation, independently of the issuance switch.
+
+Before submission, durably stage the exact padded, signed batch, private witnesses and status pages under the operation reference. The private builder must return the same artifact on repeat. Check the agreement, previous digest, slot, operation and staged digest. Require a fresh, pinned finalized read before releasing any witness. Reconcile a lost submission with that read and a durable idempotency key. A fork, missed interval or delayed finality cannot silently skip a slot, replace evidence or substitute another agreement. Never advance a stalled clock by creating a member-specific public event. Recover an already finalized slot even if a local acknowledgement was lost. A late timer may reconcile an existing transaction but cannot submit a new one past the bound.
+
+Exercise empty and full slots, private queue overflow, concurrent calls, interrupted staging and confirmation, deadlines, wrong histories, freshness and explicit rejection of replayed or altered evidence. Compare time waiting for an eligible batch with actual signing and verification work. Use local disposable accounts and test storage before connecting approved production bindings.
+
+### Isolated worker
+
+The private service Worker has no HTTP handler or public route. Bind only the three named runtime entrypoints to Home. Derive Durable Object names from the operator's chain and organization pins. Never accept an instance name from a caller. Keep the reservation and signature ledgers stable across agreement changes. A clock belongs to one agreement. An independently authorized maintenance binding alone arms that clock or fences a withdrawn request. Only the private signer can request an operation from custody.
+
+The station revalidates each signed job when sealing a slot. Persist any withheld reservations privately alongside the prepared batch. Never post a count or an explanation of a withheld job. Keep confirming an already posted slot before the following deadline. Refresh observers in bulk between batches when the head's freshness interval is shorter than the publication interval. Verify the local Worker alarm on a real clock separately from the accelerated account test.
+
 ## Configuration and tests
 
 ### Direct pilot
@@ -56,23 +78,64 @@ All three services must be independently authorized. The runtime validates the a
 
 For the optional private Home build follow [the private routing runbook](../docs/runbooks/private-home-routing.md). Existing Home builds preserve automatic estate issuance. In the trial a user can still explicitly request the earlier estate credentials. The membership badge reports **Stored** from the private inventory. It makes no live verification claim.
 
+### Private service wiring
+
+The implementation lives in `apps/agent-runtime/src/organization-member-worker.ts`. It is a separate module with no HTTP listener. No production deployment manifest enables it. Keep each named entrypoint available only to its intended caller.
+
+| Caller | Private binding | Responsibility |
+| --- | --- | --- |
+| Home | `MembershipAuthority` | Reconcile the church request and current mandate, independently verify subject control and reserve the exact approval. See [authority](470-membership-authority.md). |
+| Home | `MembershipHolder` | Authenticate the holder decision, check the same situation and authorize one exact deposit. See [consent](470-membership-consent.md). |
+| Home | `MembershipSigner` | Sign or reconcile one reserved order. See [signing](470-membership-signing.md). |
+| Authorized decision and clock operators | `MembershipMaintenance` | Arm the approved schedule before enrollment and fence withdrawals before acknowledging cancellation. Never give this binding to Home. |
+
+The Worker uses four SQLite Durable Object namespaces. Bind `APPROVALS`, `DECISIONS`, `SIGNATURES` and `SCHEDULE` to `MembershipApprovalDO`, `MembershipDecisionDO`, `MembershipSigningDO` and `MembershipClockDO` respectively. These objects are private to the service. A separate deployment per church and agreement keeps the clock and observer pins together. Preserve the original approval and signing ledgers when configuration changes. Keep earlier publication obligations alive.
+
+| Protected source | Production connection required |
+| --- | --- |
+| `CHURCH_READS` | Authenticated, uncached organization vault and situation reads, decision and acceptance, independent mandate and control evidence, approved account reader |
+| `HOLDER_READS`, `HOLDER_OBSERVER` | Owner-authorized decision, independent membership and account evidence, bulk standing history and trust pins |
+| `SIGNER_READS`, `ISSUER_CUSTODY` | Independently derived claims and chain observation, operation-bound signing and durable key-service receipts. No general signing key in Home. |
+| `ISSUER_STATION`, `PRIVATE_BATCHES` | Bind the private station in `apps/vault/src/organization-member-station.ts` under issuer authorization and required audit. Supply native status handles, current release for the exact signed item, private batch builder, independent finalized history and idempotent submission. Keep the signed bytes, paths and list positions in encrypted issuer storage. |
+
+Pin `ORGANIZATION_MEMBER_SCHEDULE` to the same approved agreement, first slot, interval, tree depth, publication delay and credential anchor limit. Never expose the test driver, issue simulated authorization or install the local test wrapping key. Require a deployed source of current evidence and a tested recovery plan. Grant withdrawal and delivery are separate decisions. The existing Home harness resumes a pending request on a fresh authorized invocation. The publication alarm does not impersonate a steward, create consent or deliver into an unattended vault.
+
 ### Run the comparison locally
 
 Build the Spec 470 checkout including `organization`, `verifiable-credentials`, `chain-state-viem` and their dependencies. Use Node with `node:sqlite`, Forge and Anvil. From the Home repository root run the following command.
 
 ```sh
 AP_ISSUER_CORE=/absolute/path/to/agenticprimitives pnpm --filter @ap-home/agent-runtime exec vitest run \
-  test/organization-member-issue.test.ts test/organization-member-providers.test.ts \
-  test/organization-member-holder.test.ts test/organization-member-vault.test.ts \
-  test/organization-member-workshop.test.ts test/organization-member-pilot.test.ts \
-  test/credential-issue.test.ts test/credential-request.test.ts --disableConsoleIntercept
+  test/organization-member- test/credential-issue.test.ts test/credential-request.test.ts --disableConsoleIntercept
+pnpm --filter @ap-home/vault exec vitest run test/organization-member-store.test.ts test/organization-member-station.test.ts
 ```
 
 The ordinary tests use the installed PKH library. The opt-in cases load the built core for the SA comparison, signed private batches, local account contracts and workshop exchange. The path has no effect on Worker builds.
 
-In the integrated PKH pilot a local church, person, steward and workshop have distinct accounts. An empty batch precedes the first enrollment. The harness runs both credential actions. It loses the reservation acknowledgment and retries concurrently. A missing holder grant, throttled write and lost vault acknowledgment each require a new attempt. The test checks the encrypted SQLite vault adapter, the member’s actual InteractionsDO access checks and a local audit chain. It then reads the stored bytes through the same protected path for a private introduction, signed workshop request, single-use release and presentation. Independent observers enforce suspension, reinstatement and permanent revocation. Replacing the church custodian preserves the credential. A socket guard permits only the disposable chain.
+The local church, person, steward and workshop have distinct accounts. An empty slot precedes the first enrollment. The harness loses a reservation acknowledgment, recovers the original signature after a lost custody reply and retries concurrently. A lost publication acknowledgment is reconciled from finalized chain history before delivery. A missing holder grant, throttled write and lost vault acknowledgment each require a new attempt. The encrypted vault, member’s InteractionsDO checks and local audit chain are exercised. The workshop checks a fresh, consented presentation. A stale observer withholds verification until it refreshes the shared head, without any new publication. The original credential survives a church custodian change. Suspension, reinstatement and permanent revocation are enforced.
 
-This is a local integration test. It starts after mandate verification. Admission records, approvals, private service bindings, authorization for the signing key, the session grant and the MCP transport are fixtures. SQLite simulates the reservation store, audit database and vault with a fixed test wrapping key. The batch clock advances manually by 30 seconds per slot. The test reports elapsed work separately from chain time. It does not measure AP1, operate an unattended publisher or prove that a live network observer cannot infer membership.
+The test starts after mandate verification. Admission, approval sources, grant transport and the protected device are fixtures. Local disposable accounts execute on Anvil. A fixed test wrapping key protects test storage. SQLite reopens per transaction and the chain advances manually by 30 seconds per publication. A separate Miniflare test loads the actual Worker, calls the private bindings and runs two real alarms four seconds apart against a simulated station. Neither trial measures AP1 or proves network privacy with real users.
+
+### Timing the local trial
+
+```sh
+AP_ISSUER_CORE=/absolute/path/to/agenticprimitives AP_MEMBERSHIP_TIMINGS=20 \
+  pnpm --filter @ap-home/agent-runtime exec vitest run test/organization-member-pilot.test.ts --disableConsoleIntercept
+```
+
+On 28 December 2026 the following elapsed times came from 20 sequential trials with fresh accounts. Percentiles use nearest ranks 10 and 19. The total is measured independently. Each run deliberately interrupts the operation, advances chain time, exercises refusals and recovers. These are local recovery measurements. They exclude login, human approval, real custody and network delays and the actual wait for a slot.
+
+| Phase | p50 | p95 |
+| --- | ---: | ---: |
+| Member request | 7.9 ms | 14.1 ms |
+| Approval to queue, including retry | 120.6 ms | 194.1 ms |
+| Publication work, including reconciliation | 65.3 ms | 83.6 ms |
+| Confirmed publication to verified storage, including retries | 114.6 ms | 176.7 ms |
+| **Approval through verified storage** | **303.8 ms** | **448.9 ms** |
+| Make first presentation | 6.1 ms | 10.7 ms |
+| Verify first presentation | 9.7 ms | 16.1 ms |
+
+A fixed 30-second cadence can consume almost 30 seconds before a transaction even starts. With uniformly distributed arrivals the theoretical median slot wait is 15 seconds and p95 is 28.5 seconds, before finality. The equivalent waits on a four-second clock are 2 and 3.8 seconds. The shorter clock requires 7.5 times as many submissions, including idle periods. It needs its own cost, capacity, finality and privacy trial. Keep Home usable and label the request pending until the holder verifies and saves the credential. Never claim verified status based on a signature alone.
 
 ## Reference: smart-agent patterns to port
 

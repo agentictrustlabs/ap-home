@@ -99,6 +99,15 @@ it('requires the exact stored request and a fresh observation of the original ad
   expect(await f.issuer.authorize(f.scope)).toBeNull();
 });
 
+it('refuses a credential starting before the approval even when the admission predates both', async () => {
+  const f = await fixture();
+  const { approval } = f.observation;
+  approval.credentialValidFrom = approval.validFrom - 1;
+  expect(await f.issuer.authorize(f.scope)).toBeNull();
+  approval.credentialValidFrom = approval.validFrom;
+  expect(await f.issuer.authorize(f.scope)).toMatchObject({ credentialValidFrom: approval.validFrom });
+});
+
 it.each(['admission', 'release', 'consent revision', 'approval window', 'control', 'expired control', 'reservation', 'conflict'])(
   'prevents signing after a changed or invalid %s', async cause => {
     const f = await fixture(cause === 'expired control');

@@ -20,7 +20,7 @@ type ReadRecord = (owner: string, key: string) => Promise<unknown>;
 const seconds = z.int().nonnegative();
 const digest = membershipDigest.transform(v => v as `0x${string}`);
 const pins = { definitionDigest: digest, policyDigest: digest, agreementDigest: digest };
-const pilot = z.strictObject({
+export const pilot = z.strictObject({
   type: z.literal('ap.organization-member-pilot.v1'), profile: z.literal('ap-account-v1'),
   chainId: z.int().positive(), org: membershipAddress, ...pins,
   termsContext: z.string().min(1).max(256), maxHeadAgeSeconds: seconds.positive(), maxAnchorDelaySeconds: seconds.positive(),
@@ -30,11 +30,11 @@ type Pilot = z.output<typeof pilot>;
 
 // A protected service independently resolves the signed approval and the current organization
 // situation under its own grant. The roster note read by the harness cannot establish either one.
-const membership = z.strictObject({
+export const membership = z.strictObject({
   status: z.literal('active'), membershipEpoch: seconds, membershipUntil: seconds,
   admissionDigest: digest, acceptanceDigest: digest, admittedAt: z.iso.datetime(),
 });
-const observation = z.strictObject({
+export const observation = z.strictObject({
   scopeDigest: digest, observedAt: seconds, freshUntil: seconds, situation: membership,
   approval: membership.extend({
     ...pins, scopeDigest: digest, controlDigest: digest,
@@ -60,7 +60,7 @@ export interface OrganizationMemberAuthority {
    * binding and only one private status allocation. A losing caller may only reread the winning row. */
   reserve(order: Order, nonce: string): Promise<'reserved' | 'conflict' | 'refused'>;
 }
-interface MemberHolder extends Omit<OrganizationMemberHolderPorts, 'now' | 'verifySa' | 'read' | 'create'> {
+export interface MemberHolder extends Omit<OrganizationMemberHolderPorts, 'now' | 'verifySa' | 'read' | 'create'> {
   claimDeposit: ClaimDeposit;
   /** Authenticates the issuer and collects holder consent. Stable for an identical, active request. */
   prepare(scope: Scope, agreementDigest: string): Promise<{ requestDigest: string } | null>;
@@ -74,7 +74,7 @@ export interface OrganizationMemberEnv {
   ORGANIZATION_MEMBER_SIGNER?: { signOnce(order: Order): Promise<'signed' | 'pending' | 'refused'> };
 }
 
-function agreement(s: Pilot, organization: string): AccountAgreementPins {
+export function agreement(s: Pilot, organization: string): AccountAgreementPins {
   return {
     digest: s.agreementDigest, chainId: s.chainId, termsContext: s.termsContext,
     maxSubjectControlSeconds: 60, clockSkewSeconds: 0,
@@ -148,7 +148,7 @@ export function organizationMemberProviders(
         Object.entries(situation).some(([k, v]) => approval[k as keyof typeof situation] !== v) ||
         agreementDigest !== s.agreementDigest || definitionDigest !== s.definitionDigest || policyDigest !== s.policyDigest ||
         t < granted.validFrom || t >= granted.validUntil || t < credentialValidFrom || t >= credentialValidUntil ||
-        credentialValidUntil > membershipUntil) return null;
+        credentialValidFrom < approval.validFrom || credentialValidUntil > membershipUntil) return null;
     return { membershipEpoch, membershipUntil, admissionDigest, acceptanceDigest, scopeDigest,
       approvalDigest: accountDigest(approval), consentDigest: accountDigest(granted),
       controlDigest, agreementDigest, definitionDigest, policyDigest, credentialValidFrom, credentialValidUntil,

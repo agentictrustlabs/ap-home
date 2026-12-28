@@ -1,0 +1,233 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, expect, it, vi } from 'vitest';
+import {
+  accountDigest, encodeAccountObject, newAccountAnchorSalt as digest, secureAccountBody,
+} from '@agenticprimitives/verifiable-credentials/account';
+import {
+  createOrganizationMemberAuthority, parseMembershipOrder, type MembershipOrder, type OrganizationMemberAuthorityPorts,
+} from '../src/organization-member-authority.js';
+import { membershipRecord, membershipRecordKey } from '../src/org-membership-record.js';
+import { membershipScope } from '../src/organization-member-profile.js';
+import { organizationRequestKey } from '../src/organization-member-request.js';
+import { testMembershipSql } from './organization-member-sql.js';
+
+const org = '0x' + 'a'.repeat(40), member = '0x' + 'b'.repeat(40), steward = '0x' + 'c'.repeat(40);
+const start = 1800000000, chainId = 31337, profile = 'ap-account-v1' as const;
+const identity = membershipScope(chainId, org, member, profile);
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); });
+
+async function fixture(cold = false) {
+  const dir = mkdtempSync(join(tmpdir(), 'ap-authority-'));
+  const open = () => new DatabaseSync(join(dir, 'ledger.sqlite'));
+  const db = open();
+  cleanups.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const ledger = cold ? testMembershipSql(open, true) : testMembershipSql(() => db);
+  const now = { t: start };
+  const requestDigest = digest(), mandateDigest = digest();
+  const pins = { agreementDigest: digest(), definitionDigest: digest(), policyDigest: digest() };
+  const settings = { org, chainId, profile, ...pins, termsContext: 'urn:test:membership',
+    maxHeadAgeSeconds: 20, maxAnchorDelaySeconds: 40, validFrom: start - 100, validUntil: start + 1800 };
+  const pilot = { ...settings, participants: [accountDigest(identity)], type: 'ap.organization-member-pilot.v1' };
+  const scope = { ...identity, steward, mandateDigest, requestDigest, admittedAt: new Date((start - 80) * 1000).toISOString() };
+  const { issuer, subject, organization, admittedAt } = scope;
+  const scopeDigest = accountDigest(scope);
+  const mandate = { scopeDigest, mandateDigest, organization, steward, capability: 'credential.issue' as const };
+  const note = membershipRecord({ org, member, now: () => admittedAt });
+  const request = { type: 'ap.organization-member-request.v1', org, member, accountProfile: profile, requestDigest };
+  const situation = { admittedAt, membershipEpoch: 1, membershipUntil: start + 2000, status: 'active' as const,
+    admissionDigest: digest(), acceptanceDigest: digest() };
+  const challenge = { issuer, subject, agreementDigest: pins.agreementDigest, definitionDigest: pins.definitionDigest,
+    nonce: digest(), created: start, expires: start + 60 };
+  const proof = await secureAccountBody('ApSubjectControlV1', challenge, pins.agreementDigest,
+    { did: subject, custodyEpoch: 0, signTypedData: async () => '0x' + 'ab'.repeat(65) as `0x${string}` });
+  const control = { challenge, statement: encodeAccountObject(proof) };
+  const approval = { ...situation, ...pins, scopeDigest, controlDigest: accountDigest(proof),
+    validFrom: start - 5, validUntil: start + 300, credentialValidFrom: start, credentialValidUntil: start + 600 };
+  const consent = { ...settings, member, requestDigest, revision: 1, status: 'active' as const };
+  const interval = () => ({ observedAt: now.t, freshUntil: now.t + 60 });
+  const consentRead = vi.fn(async (id: string, decision: string) =>
+    id === requestDigest && decision === accountDigest(situation) ? consent : null);
+  const p: OrganizationMemberAuthorityPorts = {
+    pilot: JSON.stringify(pilot), now: () => now.t, ledger,
+    async readRecord(owner, key) {
+      if (owner !== org) return null;
+      if (key === membershipRecordKey(member)) return note;
+      return key === organizationRequestKey(profile, member) ? request : null;
+    },
+    readApproval: async () => approval,
+    readMandate: async () => ({ ...mandate, ...interval() }),
+    readSituation: async () => ({ organization, subject, situation, ...interval() }),
+    consent: consentRead,
+    readControl: async () => control,
+    readAccountSignature: async () => ({ kind: 'smart-agent', signatureValid: true, custodyEpoch: 0,
+      block: { hash: digest(), number: 23n, timestamp: now.t } }),
+    publication: async () => ({ state: 'reserved' }),
+  };
+  const build = () => createOrganizationMemberAuthority(p);
+  const order = (overrides: Partial<MembershipOrder> = {}): MembershipOrder => {
+    const { status, admittedAt: _ts, validFrom, validUntil, ...claims } = approval;
+    const evidence = { ...claims, approvalDigest: accountDigest(approval), consentDigest: accountDigest(consent), ...overrides };
+    const reservation = accountDigest({ organization, member, membershipEpoch: evidence.membershipEpoch, profile, type: identity.credentialType });
+    return { ...scope, ...evidence, ...interval(), reservation, bindingDigest: accountDigest({ reservation, evidence }) };
+  };
+  const rows = () => ledger.exec('SELECT * FROM membership_reservations');
+  return { p, build, now, scope, note, request, approval, consent, consentRead, control, mandate, situation, order, rows,
+    nonce: challenge.nonce, scopeDigest, ...build() };
+}
+
+it('requires an independent issuer situation and consent for the very same decisions', async () => {
+  const f = await fixture();
+  expect(await f.authority.observe(f.scope)).toMatchObject({ situation: f.situation, approval: f.approval });
+  expect(f.consentRead).toHaveBeenCalledWith(f.scope.requestDigest, accountDigest(f.situation));
+  const original = f.order();
+  expect(await f.authority.lookup(original)).toMatchObject({ state: 'absent' });
+  expect(await f.authority.control(original)).toEqual(f.control);
+  expect(await f.revalidate(original)).toBeNull();
+  f.consent.revision++;
+  expect(await f.authority.lookup(original)).toBeNull();
+  expect(await f.authority.reserve(original, f.nonce)).toBe('refused');
+  expect(f.rows()).toEqual([]);
+});
+
+it('rejects a start before the steward release without consuming the nonce or reserving the epoch', async () => {
+  const f = await fixture();
+  f.approval.credentialValidFrom = f.approval.validFrom - 1;
+  expect(await f.authority.observe(f.scope)).toBeNull();
+  expect(await f.authority.reserve(f.order(), f.nonce)).toBe('refused');
+  expect(f.rows()).toEqual([]);
+  f.approval.credentialValidFrom = f.approval.validFrom;
+  expect(await f.authority.observe(f.scope)).toMatchObject({ approval: f.approval });
+});
+
+it.each(['expired roster', 'wrong request', 'wrong decision', 'missing approval', 'mandate substitution',
+  'same decision twice', 'late admission', 'stale mandate', 'future situation', 'withdrawn consent', 'expired agreement'])(
+  'withholds observation, reservation and delivery after %s', async reason => {
+    const f = await fixture();
+    const order = f.order();
+    if (reason === 'expired roster') f.note.endedAt = f.scope.admittedAt;
+    if (reason === 'wrong request') f.request.member = steward;
+    if (reason === 'wrong decision') f.situation.admissionDigest = digest();
+    if (reason === 'missing approval') f.p.readApproval = async () => null;
+    if (reason === 'mandate substitution') f.mandate.steward = member;
+    if (reason === 'same decision twice') f.situation.admissionDigest = f.approval.admissionDigest = f.situation.acceptanceDigest;
+    if (reason === 'late admission') f.approval.credentialValidFrom = start - 100;
+    if (reason === 'stale mandate') f.p.readMandate = async () => ({ ...f.mandate, observedAt: start - 59, freshUntil: start });
+    if (reason === 'future situation') f.p.readSituation = async () =>
+      ({ organization: identity.organization, subject: identity.subject, situation: f.situation, observedAt: start + 1, freshUntil: start + 61 });
+    if (reason === 'withdrawn consent') f.p.consent = async () => null;
+    if (reason === 'expired agreement') f.now.t += 1800;
+    expect(await f.authority.observe(f.scope)).toBeNull();
+    expect(await f.authority.lookup(order)).toBeNull();
+    expect(await f.authority.reserve(order, f.nonce)).toBe('refused');
+    expect(f.rows()).toEqual([]);
+  });
+
+it('checks the pinned cohort before evidence reads and enforces exact mechanical and signed bindings separately', async () => {
+  const f = await fixture();
+  const readSituation = vi.spyOn(f.p, 'readSituation');
+  expect(await f.authority.observe({ ...f.scope, subject: membershipScope(chainId, org, steward, profile).subject })).toBeNull();
+  expect(readSituation).not.toHaveBeenCalled();
+  for (const patch of [{ credentialType: 'EstateMember' }, { organization: 'elsewhere' }, { profile: 'ap-sa-v1' },
+    { subject: identity.issuer }, { steward: org }, { unknown: false }, { mandateDigest: digest() }, { freshUntil: start + 61 },
+    { observedAt: start + 1 }, { bindingDigest: digest() }, { reservation: digest() }, { credentialValidUntil: start }]) {
+    expect(parseMembershipOrder({ ...f.order(), ...patch }, chainId, org, start)).toBeNull();
+  }
+  for (const override of [{ credentialValidUntil: start + 15 }, { acceptanceDigest: digest() }, { membershipEpoch: 2 },
+    { policyDigest: digest() }, { controlDigest: digest() }]) {
+    const unapproved = f.order(override);
+    expect(parseMembershipOrder(unapproved, chainId, org, start)).toEqual(unapproved);
+    expect(await f.authority.reserve(unapproved, f.nonce)).toBe('refused');
+  }
+  expect(f.rows()).toEqual([]);
+});
+
+it.each(['wrong nonce', 'wrong statement', 'bad proof', 'wrong challenge', 'future head', 'late reply',
+  'revised consent', 'withdrawn control', 'withdrawal', 'stale head at commit'])('does not consume control on %s', async reason => {
+  const f = await fixture();
+  const read = f.p.readAccountSignature;
+  const order = f.order();
+  if (reason === 'wrong statement') f.control.statement += ' ';
+  if (reason === 'wrong challenge') f.control.challenge.definitionDigest = digest();
+  f.p.readAccountSignature = async query => {
+    if (reason === 'bad proof') return { kind: 'unread', reason: 'missing' };
+    const answer = await read(query);
+    if (reason === 'future head' && answer.kind === 'smart-agent') answer.block.timestamp++;
+    if (reason === 'late reply') f.now.t += 60;
+    if (reason === 'revised consent') f.consent.revision++;
+    if (reason === 'withdrawn control') f.p.readControl = async () => null;
+    if (reason === 'withdrawal') f.withdraw(f.scopeDigest);
+    if (reason === 'stale head at commit') {
+      const previous = f.p.readSituation;
+      f.p.readSituation = async scope => { f.now.t += 21; return previous(scope); };
+    }
+    return answer;
+  };
+  expect(await f.authority.reserve(order, reason === 'wrong nonce' ? digest() : f.nonce)).toBe('refused');
+  expect(f.rows()).toEqual([]);
+});
+
+it('atomically consumes once, resumes across a restart, and prevents nonce replay in a later epoch', async () => {
+  const f = await fixture(true);
+  const order = f.order();
+  const results = await Promise.all([f.authority.reserve(order, f.nonce), f.build().authority.reserve(order, f.nonce)]);
+  expect(results.sort()).toEqual(['conflict', 'reserved']);
+  expect(f.rows()).toHaveLength(1);
+  const receipt = await f.build().revalidate(order);
+  expect(receipt).toMatchObject({ reservation: order.reservation, bindingDigest: order.bindingDigest });
+  for (const slot of Object.values(receipt!.slots)) expect(slot >= 0 && slot < 131072).toBe(true);
+  for (const privateValue of [f.nonce, f.scope.steward, member, org, f.scope.requestDigest, f.control.statement])
+    expect(JSON.stringify(f.rows())).not.toContain(privateValue);
+  f.approval.membershipEpoch = ++f.situation.membershipEpoch;
+  expect(await f.authority.reserve(f.order(), f.nonce)).toBe('conflict');
+  expect(f.rows()).toHaveLength(1);
+  expect(await f.revalidate(order)).toBeNull();
+});
+
+it('pins the original authorization across signed and published retries after the challenge expires', async () => {
+  const f = await fixture(true);
+  expect(await f.authority.reserve(f.order(), f.nonce)).toBe('reserved');
+  const receipt = await f.revalidate(f.order());
+  f.now.t += 70;
+  f.p.readControl = async () => null;
+  const retry = f.order();
+  expect(await f.build().revalidate(retry)).toEqual({ ...receipt, freshUntil: retry.freshUntil });
+  f.p.publication = async () => null;
+  expect(await f.authority.lookup(retry)).toBeNull();
+  f.p.publication = async () => ({ state: 'signed' });
+  expect(await f.authority.lookup(retry)).toMatchObject({ state: 'signed' });
+  f.p.publication = async () => ({ state: 'published', credential: 'private bytes', opening: 'private opening' });
+  expect(await f.authority.lookup(retry)).toMatchObject({ state: 'published', credential: 'private bytes' });
+  f.approval.validUntil--;
+  expect(await f.authority.lookup(f.order())).toBeNull();
+  expect(await f.revalidate(retry)).toBeNull();
+});
+
+it('persists withdrawal during a protected artifact read and stops all future releases', async () => {
+  const f = await fixture(true);
+  const order = f.order();
+  expect(await f.authority.reserve(order, f.nonce)).toBe('reserved');
+  f.p.publication = async () => {
+    f.build().withdraw(f.scopeDigest);
+    return { state: 'published', credential: 'private bytes', opening: 'private opening' };
+  };
+  expect(await f.authority.lookup(order)).toBeNull();
+  const restarted = f.build();
+  expect(await restarted.authority.observe(f.scope)).toBeNull();
+  expect(await restarted.revalidate(order)).toBeNull();
+  expect(f.rows()).toHaveLength(1);
+});
+
+it('refuses to sign or return an artifact when the persisted allocation no longer matches the nonce receipt', async () => {
+  const f = await fixture(true);
+  const order = f.order();
+  expect(await f.authority.reserve(order, f.nonce)).toBe('reserved');
+  f.p.ledger.exec('UPDATE membership_reservations SET suspension = (suspension + 1) % 131072');
+  const service = f.build();
+  expect(await service.revalidate(order)).toBeNull();
+  expect(await service.authority.lookup(order)).toBeNull();
+  expect(await service.authority.reserve(order, f.nonce)).toBe('refused');
+});

@@ -1,12 +1,18 @@
 // Spec 470 §7. Disposable PKH pilot. One private record, one empty batch before
 // issuance, independent holder and workshop observers of the same public clock.
 // Only this test imports the built Spec 470 packages from another checkout.
+import type { MembershipSql } from '../src/organization-member-sql.js';
+import { createMembershipPublisher, type MembershipPublisherPorts } from '../src/organization-member-publication.js';
+import type { MembershipSigningPorts } from '../src/organization-member-signing.js';
+import { organizationMemberStation } from '../../vault/src/organization-member-station.js';
+import { organizationMemberStore } from '../../vault/src/organization-member-store.js';
+import { sqliteVault } from '../../vault/test/support/sqlite-vault.js';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { encodeFunctionData, type Address, type Hex } from 'viem';
 import {
-  accountAnchorCommitment, accountDigest, decodeAccountObject, encodeAccountObject,
-  newAccountAnchorSalt, parseDidPkhEip155, pinnedIssuerTrust,
+  accountDigest, decodeAccountObject,
+  parseDidPkhEip155, pinnedIssuerTrust,
   type AccountAgreementPins, type AccountBlock, type AccountExchangePorts, type AccountSigner,
 } from '@agenticprimitives/verifiable-credentials/account';
 
@@ -24,7 +30,7 @@ interface Chain {
 type Observation = { digest: Hex; block: AccountBlock };
 type Party = 'holder' | 'workshop';
 
-export async function setupMembershipBatches(input: { chain: Chain; org: Agent; person: Agent; partner: Agent }) {
+export async function setupMembershipBatches(input: { chain: Chain; org: Agent; person: Agent; partner: Agent; sql: MembershipSql }) {
   const root = process.env.AP_ISSUER_CORE;
   if (!root) throw Error('Set AP_ISSUER_CORE to the built Spec 470 checkout');
   const built = (name: string) => import(/* @vite-ignore */ pathToFileURL(resolve(root, 'packages', name, 'dist/index.js')).href);
@@ -79,6 +85,12 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
         const decision = await view.append(publication);
         if (decision.result !== 'valid') throw Error('Unverified standing publication');
       },
+      async refresh() {
+        const latest = await reader('head');
+        if (!current || latest.kind !== 'observed' || latest.digest !== current.digest ||
+            history.get(latest.slot)?.block.hash !== latest.inclusion.hash) throw Error('Bulk refresh requires history');
+        current = { digest: latest.digest, block: latest.observedAt };
+      },
       open(opening: string) {
         const data = decodeAccountObject(opening);
         if (!data || Object.keys(data).sort().join() !== 'salt,slots,witness' ||
@@ -90,63 +102,118 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
   };
   const views = { holder: observer(), workshop: observer() };
   const pages = { revocation: vc.createStatusBitstring(), suspension: vc.createStatusBitstring() };
-  // This synthetic inventory starts empty. Reserve each index only once, on a separate page.
-  const index = () => vc.allocateStatusListIndex({ isAllocated: () => false });
-  const slots = { revocation: await index(), suspension: await index() };
-  const salt = newAccountAnchorSalt();
-  const handles: { revocation: Hex; suspension: Hex } = vc.privateStatusHandles({ salt, slots });
-  let previous: { signed: { body: { slot: number } } } | undefined;
-  async function tick(commitments: Hex[]) {
-    const slot = previous ? previous.signed.body.slot + clock.intervalSeconds : clock.firstSlot;
-    const batch = await vc.buildPrivateStandingBatch({
-      policy, slot, previous, commitments, pages, signer: await chain.signer(input.org),
-    });
-    const { publication, anchorDigest } = batch;
-    const data = encodeFunctionData({
-      abi: readers.privateStandingAbi, functionName: 'publish',
-      args: [agreementDigest, BigInt(slot), clock.intervalSeconds, clock.maxAnchorDelaySeconds,
-        publication.signed.body.previousDigest, anchorDigest],
-    });
-    await chain.test.setNextBlockTimestamp({ timestamp: BigInt(slot) });
-    await chain.actAs(input.org, { to: registry.address, data });
-    await Promise.all(Object.values(views).map(v => v.observe(slot, anchorDigest, publication)));
-    previous = publication;
-    return batch.witnesses[0];
+  const monitor = readers.createPrivateStandingReader({ ...network, registry, issuer: org.address, agreementDigest,
+    now, maxHeadAgeSeconds: clock.maxHeadAgeSeconds });
+  // A separate encrypted test vault models the issuer station's privileged, serialized store.
+  // The runtime and stewards have no API for retrieving these artifacts.
+  const store = sqliteVault();
+  const artifacts = organizationMemberStore({ owner: org.address.toLowerCase(), agreementDigest,
+    vault: store.vault, allow: async owner => owner === org.address.toLowerCase() });
+  const read = <T>(key: string) => artifacts.read(key) as Promise<T | null>;
+  type PrivateMaterial = { salt: Hex; slots: { revocation: number; suspension: number }; bindingDigest: string };
+  type Saved = Parameters<MembershipSigningPorts['save']>[0];
+  type Prepared = { publication: object; anchorDigest: Hex };
+  const allocationKey = (id: string) => 'allocation:' + id;
+  const batchKey = (slot: number) => 'batch:' + slot;
+  let reference: Pick<Saved, 'reservation' | 'bindingDigest'> | undefined;
+  let triggerAt = 0, due = 0, posts = 0, lostAnchor = false;
+  const sizes: number[] = [];
+  let release: ((reservation: string, bindingDigest: string) => Promise<boolean>) | undefined;
+  const logicalClock = () => Math.max(triggerAt, now());
+  const schedule = { agreementDigest, firstSlot: clock.firstSlot, intervalSeconds: clock.intervalSeconds,
+    maxAnchorDelaySeconds: clock.maxAnchorDelaySeconds, maxCredentialDelaySeconds: agreement.maxAnchorDelaySeconds, treeDepth: clock.treeDepth };
+  const station = organizationMemberStation({
+    store: artifacts, issuer, definitionDigest, policyDigest, schedule, handles: vc.privateStatusHandles,
+    async released(item) {
+      const vc = decodeAccountObject(item.credential);
+      return !!release && (vc?.credentialSubject as { id?: string })?.id === person.did &&
+        await release(item.reservation, item.bindingDigest);
+    },
+    async build({ slot, previous, commitments }) {
+      return vc.buildPrivateStandingBatch({ policy, slot, previous, commitments, pages, signer: await chain.signer(org) });
+    },
+    async confirmed(slot, digest) {
+      const observed = await monitor(slot);
+      return observed.kind === 'observed' && observed.digest === digest && observed.slot === slot;
+    },
+  });
+  const publisherPorts: MembershipPublisherPorts = {
+    sql: input.sql, schedule, now: logicalClock, stage: station.stage,
+    async setAlarm(at) { due = at / 1000; },
+    async observe(slot) {
+      const result = await monitor(slot);
+      if (result.kind === 'absent') return 'absent';
+      if (result.kind !== 'observed') return null;
+      return { slot: result.slot, agreementDigest, anchorDigest: result.digest, includedAt: result.inclusion.timestamp };
+    },
+    async submitOnce({ slot, previousDigest, anchorDigest }) {
+      const data = encodeFunctionData({
+        abi: readers.privateStandingAbi, functionName: 'publish',
+        args: [agreementDigest, BigInt(slot), clock.intervalSeconds, clock.maxAnchorDelaySeconds,
+          previousDigest, anchorDigest],
+      });
+      await chain.test.setNextBlockTimestamp({ timestamp: BigInt(slot) });
+      await chain.actAs(input.org, { to: registry.address, data });
+      sizes.push(data.length);
+      posts++;
+      if (lostAnchor) { lostAnchor = false; throw Error('simulated lost publication reply'); }
+    },
+  };
+  const reopen = () => createMembershipPublisher(publisherPorts);
+  await reopen().arm();
+  async function tick(interrupt = false) {
+    const slot = triggerAt = due;
+    lostAnchor = interrupt;
+    try { await reopen().alarm(); }
+    catch (error) {
+      if (!interrupt || !(error instanceof Error) || error.message !== 'simulated lost publication reply') throw error;
+      if (!reference || reopen().receipt(reference)?.state !== 'queued') throw Error('Released before finality');
+      await reopen().alarm();
+    }
+    const batch = await read<Prepared>(batchKey(slot));
+    if (!batch || due !== slot + clock.intervalSeconds || posts !== 1 + (slot - clock.firstSlot) / clock.intervalSeconds ||
+        new Set(sizes).size !== 1) throw Error('Unexpected membership publication schedule');
+    await Promise.all(Object.values(views).map(v => v.observe(slot, batch.anchorDigest, batch.publication)));
   }
-  await tick([]);
-  let commitment: Hex | undefined, opening: string | undefined;
+  await tick();
+  const publication = async (id: Pick<Saved, 'reservation' | 'bindingDigest'>) => {
+    const receipt = reopen().receipt(id);
+    if (!receipt) return null;
+    if (receipt.state === 'absent') return { state: 'reserved' } as const;
+    if (receipt.state === 'queued') return { state: 'signed' } as const;
+    const delivered = await station.open(id, receipt);
+    return delivered && { state: 'published', ...delivered } as const;
+  };
   return {
     agreement, definitionDigest, policyDigest, issuerTrust, accounts: views.holder.accounts,
-    allocate: () => ({ ...handles }),
-    stage(credential: string) {
-      const signed = decodeAccountObject(credential);
-      if (!signed || signed.issuer !== issuer || signed.agreementDigest !== agreementDigest ||
-          signed.definitionDigest !== definitionDigest || signed.policyDigest !== policyDigest) throw Error('Wrong issuer or policy');
-      const subject = signed.credentialSubject as Record<string, unknown>;
-      const entries = signed.credentialStatus as { handle: Hex }[];
-      if (subject.id !== person.did || subject.organization !== organization || subject.member !== true ||
-          Object.keys(subject).length !== 3 || entries[0]?.handle !== handles.revocation ||
-          entries[1]?.handle !== handles.suspension) throw Error('Wrong subject or standing allocation');
-      const next = accountAnchorCommitment({ agreementDigest, issuer, salt, securedDigest: accountDigest(signed) });
-      if (commitment && commitment !== next) throw Error('Credential already staged');
-      commitment = next;
+    allocation: station.allocation, publication,
+    checkRelease(authorize: NonNullable<typeof release>) { release = authorize; },
+    async save(item: Saved) {
+      if (!await station.save(item)) return false;
+      reference = { reservation: item.reservation, bindingDigest: item.bindingDigest };
+      return true;
     },
+    enqueue: (async job => reopen().enqueue(job)) satisfies MembershipSigningPorts['enqueue'],
+    now: logicalClock,
+    async refresh() { await Promise.all(Object.values(views).map(v => v.refresh())); },
     async publish() {
-      if (!commitment) throw Error('Nothing staged');
-      if (!opening) {
-        const witness = await tick([commitment]);
-        if (!witness) throw Error('Missing private inclusion witness');
-        opening = encodeAccountObject({ salt, slots, witness });
-      }
-      return opening;
+      if (!reference) throw Error('Nothing staged');
+      await tick(true);
+      const result = await publication(reference);
+      if (result?.state !== 'published') throw Error('Missing private inclusion witness');
+      return result;
     },
     portsForOpening(opening: string, party: Party = 'holder') { return views[party].open(opening); },
     async change(action: 'suspend' | 'reinstate' | 'revoke') {
-      if (!opening) throw Error('No published credential');
+      if (!reference) throw Error('No published credential');
+      const item = await read<PrivateMaterial>(allocationKey(reference.reservation));
+      if (!item) throw Error('No private allocation');
+      const { slots } = item;
       if (action === 'revoke') vc.setStatusBit(pages.revocation, slots.revocation, true);
       else if (action === 'suspend' || action === 'reinstate') vc.setStatusBit(pages.suspension, slots.suspension, action === 'suspend');
       else throw Error('Unknown status change');
-      await tick([]);
+      await tick();
     },
+    close() { store.sqlite.close(); },
   };
 }
