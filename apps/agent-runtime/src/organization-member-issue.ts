@@ -11,6 +11,8 @@ import type { HarnessDeps, HarnessEnv } from './harness-run.js';
 const digest = z.string().regex(/^0x(?!0{64}$)[0-9a-f]{64}$/);
 const address = z.string().toLowerCase().regex(/^0x(?!0{40}$)[0-9a-f]{40}$/);
 const seconds = z.int().nonnegative();
+const credentialTime = seconds.max(253402300799); // Last UTC second with a four-digit year.
+const utc = (at: number) => new Date(at * 1000).toISOString().replace('.000Z', 'Z');
 const input = z.strictObject({
   org: address, member: address, accountProfile: z.enum(['ap-account-v1', 'ap-sa-v1']), requestDigest: digest,
 });
@@ -22,6 +24,7 @@ const authorization = z.strictObject({
   scopeDigest: digest, agreementDigest: digest, definitionDigest: digest, policyDigest: digest,
   membershipEpoch: seconds, admissionDigest: digest, acceptanceDigest: digest, controlDigest: digest,
   observedAt: seconds, freshUntil: seconds, membershipUntil: seconds,
+  credentialValidFrom: credentialTime, credentialValidUntil: credentialTime,
 });
 interface Scope {
   profile: 'ap-account-v1' | 'ap-sa-v1';
@@ -46,7 +49,7 @@ type Delivery = Readonly<{
 export interface OrganizationMemberIssuer {
   now(): number;
   /** Authenticate the exact scoped request, issuer policy, mandate, active situation, admission and
-   * acceptance. Require the holder's verified one-use control proof or its receipt on the same reservation.
+   * acceptance and the steward's exact credential lifetime. Require the holder's verified one-use control proof or its receipt on the same reservation.
    * Bind the result to accountDigest(scope). A missing or ambiguous answer returns null. */
   authorize(scope: Readonly<Scope>): Promise<z.infer<typeof authorization> | null>;
   /** Atomically reserve once. Recheck live authority and the bound control receipt before signing.
@@ -97,9 +100,13 @@ export async function issueOrganizationMember(
     });
     const a = authorization.safeParse(await p.authorize(scope));
     if (!a.success || a.data.scopeDigest !== accountDigest(scope)) return refused('account_approval_refused');
-    const { membershipEpoch, observedAt, freshUntil, membershipUntil } = a.data;
-    const current = (now: number) => Number.isSafeInteger(now) && observedAt <= now && now < freshUntil && now < membershipUntil;
-    if (!current(p.now()) || freshUntil - observedAt > 60 || Date.parse(scope.admittedAt) > observedAt * 1000) {
+    const { membershipEpoch, observedAt, freshUntil, membershipUntil, credentialValidFrom, credentialValidUntil } = a.data;
+    const admittedAt = Date.parse(scope.admittedAt);
+    if (!Number.isFinite(admittedAt) || credentialValidFrom * 1000 < admittedAt ||
+        credentialValidFrom >= credentialValidUntil || credentialValidUntil > membershipUntil) return refused('account_lifetime_refused');
+    const deadline = Math.min(freshUntil, credentialValidUntil);
+    const current = (now: number) => Number.isSafeInteger(now) && observedAt <= now && credentialValidFrom <= now && now < deadline;
+    if (!current(p.now()) || freshUntil - observedAt > 60 || admittedAt > observedAt * 1000) {
       return refused('account_approval_stale');
     }
     // A new request, mandate or deployment cannot change the reservation for the same membership.
@@ -118,13 +125,13 @@ export async function issueOrganizationMember(
     if (!vc || !claims.success || claims.data.organization !== organization || claims.data.id !== scope.subject ||
         !Array.isArray(vc.type) || vc.type.length !== 2 || vc.type[0] !== 'VerifiableCredential' || vc.type[1] !== scope.credentialType ||
         vc.issuer !== scope.issuer || vc.agreementDigest !== order.agreementDigest || vc.policyDigest !== order.policyDigest ||
-        vc.definitionDigest !== order.definitionDigest || typeof vc.validUntil !== 'string' || typeof vc.validFrom !== 'string' ||
-        !(Date.parse(vc.validFrom) >= Date.parse(scope.admittedAt) && Date.parse(vc.validUntil) <= membershipUntil * 1000)) {
+        vc.definitionDigest !== order.definitionDigest || vc.validFrom !== utc(credentialValidFrom) ||
+        vc.validUntil !== utc(credentialValidUntil)) {
       return refused('account_credential_mismatch');
     }
     if (!current(p.now())) return refused('account_approval_stale');
     const request: HolderRequest = Object.freeze({
-      profile, issuer: scope.issuer, subject: scope.subject, requestDigest, freshUntil: Math.min(freshUntil, membershipUntil),
+      profile, issuer: scope.issuer, subject: scope.subject, requestDigest, freshUntil: deadline,
       agreementDigest: order.agreementDigest, definitionDigest: order.definitionDigest, policyDigest: order.policyDigest,
     });
     const verified = await p.verifyForHolder(request, delivery);

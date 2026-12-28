@@ -84,14 +84,15 @@ async function world(suite = published, accountProfile = 'ap-account-v1') {
       state.approvals++;
       return { scopeDigest: accountDigest(scope), agreementDigest: agreement.digest, definitionDigest, policyDigest,
         membershipEpoch: 1, admissionDigest: accountDigest({ approval: 1 }), acceptanceDigest: accountDigest({ consent: 1 }),
-        controlDigest: requestDigest, observedAt: now, freshUntil: now + 60, membershipUntil: now + 3600, ...state.evidence };
+        controlDigest: requestDigest, observedAt: now, freshUntil: now + 60, membershipUntil: now + 3600,
+        credentialValidFrom: now, credentialValidUntil: now + 1800, ...state.evidence };
     },
     async issueOrResume(order) {
       delivery ??= (async () => {
         const control = await verifyAccountSubjectControl({ statement: encodeAccountObject(proof), challenge, agreement, ports: verification });
         if (control.result !== 'valid') throw Error('control missing');
         const body = accountCredentialBody({ issuer, subject, agreement, definitionDigest,
-          claims: { organization, member: true }, validFrom: now, validUntil: order.membershipUntil });
+          claims: { organization, member: true }, validFrom: order.credentialValidFrom, validUntil: order.credentialValidUntil });
         const credential = await secureAccountBody('ApCredentialV1', body, agreement.digest, {
           did: issuer, custodyEpoch: 0, signTypedData: t => orgKey.signTypedData(t),
         });
@@ -170,6 +171,72 @@ describe('organization agent issues a direct account membership', () => {
       expect(w.state.signatures).toBe(1);
       expect(w.vault.size).toBe(0);
     });
+
+  it.each([
+    { credentialValidFrom: now - 11 }, { credentialValidFrom: now + 1 }, { credentialValidFrom: undefined },
+    { credentialValidUntil: now + 3601 }, { credentialValidUntil: now }, { credentialValidUntil: now - 1 },
+    { credentialValidUntil: now + 10.5 }, { credentialValidUntil: undefined },
+  ])('refuses an unauthorized lifetime before signing %j', async change => {
+    const w = await world();
+    w.state.evidence = change;
+    expect(await w.run()).toHaveProperty('refused');
+    expect(w.state.signatures).toBe(0);
+    expect(w.vault.size).toBe(0);
+  });
+
+  it.each([{ credentialValidFrom: now - 1 }, { credentialValidUntil: now + 1799 }])(
+    'preserves the original approved times on a pending reservation %j', async change => {
+      const w = await world();
+      w.state.pending = true;
+      expect(await w.run()).toMatchObject({ pending: true });
+      w.state.evidence = change;
+      w.state.pending = false;
+      expect(await w.run()).toMatchObject({ code: 'account_issue_refused' });
+      expect(w.state.signatures).toBe(1);
+      expect(w.vault.size).toBe(0);
+    });
+
+  it.each([
+    ['validFrom', now - 1], ['validUntil', now + 1799], ['validUntil', now + 1801], ['validUntil', now + 3601],
+  ] as const)('rejects substituted %s at %d before forwarding signed bytes', async (field, at) => {
+    const w = await world();
+    const verify = vi.spyOn(w.provider, 'verifyForHolder');
+    const replacement = new Date(at * 1000).toISOString().replace('.000Z', 'Z');
+    w.state.tamper = original => encodeAccountObject({ ...JSON.parse(original), [field]: replacement });
+    expect(await w.run()).toMatchObject({ code: 'account_credential_mismatch' });
+    expect(verify).not.toHaveBeenCalled();
+    expect(w.vault.size).toBe(0);
+  });
+
+  it('refreshes the observation after publication without extending or replacing the approved credential', async () => {
+    const w = await world();
+    w.state.pending = true;
+    expect(await w.run()).toMatchObject({ pending: true });
+    w.state.pending = false;
+    w.state.time = now + 65;
+    expect(await w.run()).toMatchObject({ code: 'account_approval_stale' });
+    w.state.evidence = { observedAt: now + 65, freshUntil: now + 125 };
+    expect(await w.run()).toMatchObject({ delivered: true });
+    expect(w.state.signatures).toBe(1);
+    const stored = JSON.parse([...w.vault.values()][0]!);
+    expect(JSON.parse(stored.credential)).toMatchObject({
+      validFrom: new Date(now * 1000).toISOString().replace('.000Z', 'Z'),
+      validUntil: new Date((now + 1800) * 1000).toISOString().replace('.000Z', 'Z'),
+    });
+  });
+
+  it('ends delivery at the credential expiry while the issuer observation remains fresh', async () => {
+    const w = await world();
+    w.state.evidence = { credentialValidUntil: now + 10 };
+    const verify = w.provider.verifyForHolder;
+    w.provider.verifyForHolder = async (...args) => {
+      const result = await verify(...args);
+      w.state.time += 10;
+      return result;
+    };
+    expect(await w.run()).toMatchObject({ code: 'account_approval_stale' });
+    expect(w.vault.size).toBe(0);
+  });
 
   it('keeps the signed bytes and opening private across concurrent requests and retries', async () => {
     const w = await world();
