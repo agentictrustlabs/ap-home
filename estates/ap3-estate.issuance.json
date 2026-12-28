@@ -7,5 +7,15 @@
     "keyName": "ap3-estate-issuance-approver",
     "purpose": "issuance-approver:ap3-estate",
     "caller": "ap3-estate-issuance-approver"
+  },
+  "mailbox": {
+    "publicKeyJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "JBPXDxeoqloVmuT5Fi3fZ5k-kLjQNjpdj7vfcjE8Iwg",
+      "y": "8Btn0Hx6FqpRMOuXyh5U32uPEHIAbm8uZQflXjF63Zc"
+    },
+    "audience": "urn:ap:estate-issuance:ap3-estate",
+    "signer": "worker-key"
   }
 }

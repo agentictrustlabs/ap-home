@@ -40,7 +40,11 @@
   "extras": {
     "ORCHESTRATION_LLM": "gemini",
     "EMAIL_FROM": "invites@faithnet.ai",
-    "EMAIL_FROM_NAME": "hopenet.me"
+    "EMAIL_FROM_NAME": "hopenet.me",
+    "MAILBOX_RECEIPT_JWK": "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"JBPXDxeoqloVmuT5Fi3fZ5k-kLjQNjpdj7vfcjE8Iwg\",\"y\":\"8Btn0Hx6FqpRMOuXyh5U32uPEHIAbm8uZQflXjF63Zc\"}",
+    "MAILBOX_RECEIPT_ESTATE": "ap3-estate",
+    "MAILBOX_RECEIPT_ORIGIN": "https://ap3.agenticprimitives.net",
+    "MAILBOX_RECEIPT_AUDIENCE": "urn:ap:estate-issuance:ap3-estate"
   },
   "_auditArchive": "The vault archives audit_events older than 30 days to this R2 bucket (created with a lock rule on prefix audit_events/ by the cloud-resources step), verifies by reading back, then prunes.",
   "auditArchive": {
@@ -152,7 +156,8 @@
     },
     "home": {
       "vars": {
-        "AP_PRIVATE_AGENT_REQUIRED": "1"
+        "AP_PRIVATE_AGENT_REQUIRED": "1",
+        "ESTATE_EMAIL_CREDENTIAL": "true"
       },
       "services": {
         "PRIVATE_AGENT_GATE": "ap3-estate-private-agent"
