@@ -234,10 +234,21 @@ export async function readRotation(kv: KvLike, iss: string, sub: string): Promis
 
 /** Bump the rotation → the next Google sign-in derives a FRESH home ("use Google for a new home").
  *  Returns the new rotation. The old home is left behind (still server-custodied), per spec 235 §5b. */
-export async function bumpRotation(kv: KvLike, iss: string, sub: string): Promise<number> {
-  const next = (await readRotation(kv, iss, sub)) + 1;
-  await kv.put(rotationKey(iss, sub), String(next));
-  return next;
+export async function bumpRotation(kv: KvLike & {
+  createIfAbsent?(key: string, value: string): Promise<boolean>;
+  compareAndSet?(key: string, expected: string, replacement: string | null): Promise<boolean>;
+}, iss: string, sub: string, expected: number): Promise<number | null> {
+  // A repeated old session must never advance the next, possibly undeployed
+  // account. Compare the exact stored counter and only write this session's successor.
+  if (!Number.isSafeInteger(expected) || expected < 0 || expected >= Number.MAX_SAFE_INTEGER) return null;
+  const key = rotationKey(iss, sub);
+  const raw = await kv.get(key);
+  if ((raw ?? '0') !== String(expected)) return null;
+  const next = expected + 1;
+  const changed = raw === null
+    ? await kv.createIfAbsent?.(key, String(next))
+    : await kv.compareAndSet?.(key, raw, String(next));
+  return changed === true ? next : null;
 }
 
 /** Record a credential->agent link the indexer PROPOSES (the on-chain port confirms).

@@ -9,6 +9,7 @@
 // Verification is delegated to Twilio Verify when configured; otherwise a self-stored dev OTP (deploy-safe).
 // SMS is a CONTACT-CONTROL signal (SIM-swap-prone) — the intended durable path is: bootstrap here, then the
 // client prompts a passkey (see PhoneAuthCard). This route does not itself gate high-trust authority.
+import { custodyChangeGuard } from '../_lib/custody-change';
 import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { mintAgentSession, importJwks } from '@agenticprimitives/connect';
@@ -98,6 +99,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   // LINK: a signed-in user is adding phone as a login/recovery method → record the facet for THEIR agent.
   const signedIn = await sessionAgent(request, env);
   if (signedIn) {
+    const refused = await custodyChangeGuard(env, signedIn);
+    if (refused) return refused;
     await recordPhoneFacet(env.AUTH_CODES, phone, signedIn);
     return json({ status: 'linked', via: 'phone' });
   }

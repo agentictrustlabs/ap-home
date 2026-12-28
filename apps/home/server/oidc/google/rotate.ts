@@ -5,6 +5,9 @@
 // Google → the next session derives `C_sub(iss,sub,rotation+1)` → a FRESH agent (named via
 // GoogleSecureHome). The old home is left behind (still server-custodied at the old rotation).
 import { importJwks } from '@agenticprimitives/connect';
+import type { Address } from 'viem';
+import { custodyChangeGuard } from '../../_lib/custody-change';
+import { sessionCustodies } from '../../_lib/session-custody';
 import { verifySession } from '../../_lib/home-session';
 import { bumpRotation } from '../../../src/lib/kv-indexer';
 import { CONNECT_DOMAIN } from '../../../src/lib/domain';
@@ -61,6 +64,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const oidc = parseOidcId(s.principal.id);
   if (!oidc) return json({ error: 'malformed principal id' }, 400);
 
-  const rotation = await bumpRotation(env.AUTH_CODES, oidc.iss, oidc.sub);
+  const refused = await custodyChangeGuard(env, s.sub);
+  if (refused) return refused;
+  const account = s.sub.split(':')[2] as Address;
+  if (!await sessionCustodies(env, s, token, reqOrigin, account))
+    return json({ error: 'current_custodian_required' }, 403);
+  const rotation = await bumpRotation(env.AUTH_CODES, oidc.iss, oidc.sub, s.rotation ?? 0);
+  if (rotation === null) return json({ error: 'stale_custody_rotation' }, 409);
   return json({ ok: true, rotation });
 };

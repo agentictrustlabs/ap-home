@@ -1,0 +1,231 @@
+// Spec 470 T24/T25. Only a trusted broker on the configured Home can
+// attest a completed email ceremony. No public handler or arbitrary signer.
+import { hashMessage, keccak256, serializeErc6492Signature, sha256, stringToHex, toHex, type Hex } from 'viem';
+import { z } from 'zod';
+import { buildMessage, verify as verifySiwe } from '@agenticprimitives/connect-auth/siwe';
+import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
+import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
+import { addr, command, type PrivateAgentGate, type PrivateMethod, type PrivateGrant } from '@ap-home/shared/private-agent';
+import { privateAgentLedger } from './private-agent-ledger.js';
+import { verifyPrivatePasskey } from './private-agent-passkey.js';
+import type { MembershipSql } from './organization-member-sql.js';
+
+const hash = z.string().regex(/^0x(?!0{64}$)[a-f0-9]{64}$/).transform(v => v as Hex);
+const bytes = z.string().max(16386).regex(/^0x(?:[a-f0-9]{2})+$/).transform(v => v as Hex);
+const email = z.strictObject({ hash: z.string().regex(/^[a-f0-9]{64}$/), rotation: z.literal(0) });
+const proof = z.discriminatedUnion('kind', [
+  email.extend({ kind: z.literal('email'), nonce: hash }),
+  z.strictObject({ kind: z.literal('passkey'), credentialIdDigest: hash, x: hash, y: hash, challenge: hash, signature: bytes }),
+  z.strictObject({ kind: z.literal('siwe-eoa'), nonce: z.string().regex(/^[a-zA-Z0-9]{8,128}$/),
+    eoa: addr, message: z.string().max(4096), signature: bytes }),
+]);
+const descriptor = z.strictObject({ chainId: z.int().positive(), address: addr, factory: addr,
+  factoryCalldata: bytes, initializationDigest: hash });
+type Plan = z.infer<typeof descriptor>;
+type Controller = { kind: 'key'; signer: Hex } |
+  { kind: 'passkey'; credentialIdDigest: Hex; x: Hex; y: Hex; rpIdHash: Hex };
+const enrolled = z.strictObject({
+  plan: descriptor, subject: hash, method: z.enum(['email','passkey','siwe-eoa']),
+  custody: email.extend({ signer: addr }).optional(),
+});
+type Enrollment = z.infer<typeof enrolled>;
+const signedGrant = z.strictObject({ delegate: addr, grant: hash, created: z.int().positive(), expires: z.int().positive(),
+  salt: hash, signature: bytes, entitlement: bytes });
+type Grant = z.infer<typeof signedGrant>;
+const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
+const method = 'agent.profile.displayName.read';
+const ttl = 900;
+
+export interface PrivateAgentReader {
+  state(address: Hex): Promise<'deployed' | 'undeployed' | 'unavailable'>;
+  describe(input: { address: Hex; controller: Controller }): Promise<Plan | null>;
+  verify(input: { plan: Plan; purpose: 'account-signature' | 'delegation-grant'; digest: Hex; wrapper: Hex }): Promise<boolean>;
+}
+export interface PrivateAgentPorts {
+  issuer: string; audience: string; chainId: number; factory: Hex; agreementDigest: Hex; manager: Hex;
+  enforcers: Parameters<typeof buildMethodAuthorityCaveats>[0]['enforcers'];
+  sql: MembershipSql; now(): number;
+  reader: PrivateAgentReader;
+  custodian(subject: { hash: string; rotation: number }): Promise<{ cSub: Hex; sign(digest: Hex): Promise<Hex> }>;
+  // Private owner-scoped records. A creation is immutable and idempotent for
+  // identical content. A missing or replaced record never enables a session.
+  vault: {
+    put(owner: Hex, id: Hex, data: object): Promise<boolean>;
+    read(owner: Hex, id: Hex): Promise<unknown>;
+  };
+  /** The resource independently enforces its own active consent and entitlement. */
+  resource: { displayName(input: { owner: Hex; actor: Hex; grant: Hex; expires: number }): Promise<string | null> };
+}
+export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
+  const { issuer: iss, audience: aud, chainId, factory, agreementDigest, manager, reader, vault } = p;
+  const enforcers = Object.freeze({ ...p.enforcers });
+  const now = () => z.int().positive().parse(p.now());
+  if (!Number.isSafeInteger(chainId) || chainId < 1 || new URL(iss).origin !== iss || !iss.startsWith('https://') ||
+      !aud || !hash.safeParse(agreementDigest).success || ![factory, manager, enforcers.timestamp,
+        enforcers.allowedTargets, enforcers.allowedMethods].every(a => addr.safeParse(a).success) ||
+      new Set([factory,manager,enforcers.timestamp,enforcers.allowedTargets,enforcers.allowedMethods]).size !== 5)
+    throw Error('private_agent_configuration');
+  const scope = { iss, aud, chainId };
+  const ledger = privateAgentLedger(p.sql, now, digest({ ...scope, factory, manager, agreementDigest, enforcers }));
+  const account = (agent: Hex) => digest({ ...scope, agent });
+  const sessionId = (agent: Hex, session: Hex) => digest({ ...scope, agent, session });
+  const wrap = (plan: Plan, signature: Hex) => serializeErc6492Signature({
+    address: plan.factory, data: plan.factoryCalldata, signature,
+  });
+  const check = async (plan: Plan, id: Hex, wrapper: Hex, purpose: 'account-signature' | 'delegation-grant' = 'account-signature') =>
+    await reader.verify({ plan, purpose, digest: id, wrapper }) === true;
+  async function load(agent: Hex) {
+    const id = account(agent), pin = ledger.pin(id);
+    if (!pin || pin.frozen !== 0) return null;
+    const ref = hash.parse(pin.plan);
+    const data = enrolled.parse(await vault.read(agent, ref));
+    if (digest(data) !== ref || data.subject !== pin.subject || data.plan.address !== agent ||
+        data.plan.chainId !== chainId || data.plan.factory !== factory ||
+        data.plan.initializationDigest !== keccak256(data.plan.factoryCalldata) ||
+        await reader.state(agent) !== 'undeployed' || !ledger.same(id, ref)) return null;
+    return { ...data, id, ref };
+  }
+  const wire = (owner: Hex, g: Pick<Grant,'delegate'|'salt'|'created'|'expires'>): Delegation => ({
+    delegator: owner, delegate: g.delegate, authority: ROOT_AUTHORITY, salt: BigInt(g.salt), signature: '0x',
+    caveats: buildMethodAuthorityCaveats({ target: owner, method, enforcers,
+      window: { validAfter: g.created, validUntil: g.expires - 1 } }),
+  });
+  const permission = (owner: Hex, g: PrivateGrant) => digest({
+    profile: 'ap-private-profile-field-v1', ...scope, agreementDigest, manager, owner, actor: g.delegate,
+    grant: g.grant, method, resource: 'agent.profile', field: 'displayName', uses: 1, expires: g.expires,
+  });
+  const checkGrant = async (plan: Plan, g: Grant) => g.created <= now() && g.expires === g.created + ttl &&
+    now() < g.expires && hashDelegation(wire(plan.address, g), chainId, manager) === g.grant &&
+    (await Promise.all([check(plan, g.grant, g.signature, 'delegation-grant'),
+      check(plan, permission(plan.address, g), g.entitlement)])).every(Boolean) && now() < g.expires;
+  const inScope = (q: { iss: string; chainId: number; agent: Hex }) =>
+    q.iss === iss && q.chainId === chainId && addr.safeParse(q.agent).success;
+  return {
+    async state(q) {
+      try {
+        if (!inScope(q)) return 'unavailable';
+        const status = await reader.state(q.agent);
+        if (status !== 'undeployed') return status === 'deployed' ? 'deployed' : 'unavailable';
+        const pin = ledger.pin(account(q.agent));
+        return !pin ? 'absent' : pin.frozen ? 'unavailable' : 'reserved';
+      } catch { return 'unavailable'; }
+    },
+    async open(raw) {
+      try {
+        const q = structuredClone(raw);
+        if (!inScope(q) || q.aud !== aud) return null;
+        const { agent } = q;
+        const identity = proof.parse(q.proof), method: PrivateMethod = identity.kind;
+        const nonce = identity.kind === 'passkey' ? identity.challenge : identity.nonce;
+        const start = now(), id = account(agent);
+        if (!ledger.take(digest({ ...scope, method, nonce }))) return null;
+        let controller: Controller, custody: Enrollment['custody'];
+        let signature: Hex, signed: Hex, subject: Hex;
+        if (identity.kind === 'email') {
+          const { hash, rotation } = identity;
+          const key = await p.custodian({ hash, rotation });
+          const signer = addr.parse(key.cSub.toLowerCase());
+          controller = { kind: 'key', signer };
+          custody = { hash, rotation, signer };
+          subject = digest({ ...scope, method, hash });
+          signed = digest({ ...scope, profile: 'ap-home-email-sign-in-v1', agent, agreementDigest, nonce, start, subject });
+          signature = await key.sign(signed);
+        } else if (identity.kind === 'passkey') {
+          if (!await verifyPrivatePasskey(identity, iss)) return null;
+          const { x, y, credentialIdDigest } = identity;
+          controller = { kind: 'passkey', x, y, credentialIdDigest, rpIdHash: sha256(stringToHex(new URL(iss).hostname)) };
+          subject = digest({ ...scope, method, credentialIdDigest });
+          signed = identity.challenge;
+          signature = identity.signature;
+        } else {
+          const { eoa, message } = identity;
+          const domain = new URL(iss).host;
+          const v = verifySiwe(message, identity.signature, { allowedDomains: [domain], allowedUris: [iss, iss + '/private-agent'],
+            expectedChainId: chainId, expectedNonce: nonce, maxAgeMs: 300000 });
+          if (!v.ok || v.address.toLowerCase() !== eoa) return null;
+          const allowed = [{ uri: iss, statement: 'Sign in to Agentic Connect — proving you control this wallet.' },
+            { uri: iss + '/private-agent', statement: 'Sign in to your private agent without deployment.' }];
+          if (!allowed.some(a => message === buildMessage({ ...a, domain, chainId, address: v.parsed.address,
+            nonce, issuedAt: v.parsed.issuedAt }))) return null;
+          controller = { kind: 'key', signer: eoa };
+          subject = digest({ ...scope, method, eoa });
+          signed = hashMessage(message);
+          signature = identity.signature;
+        }
+        const plan = descriptor.parse(await reader.describe({ address: agent, controller }));
+        if (plan.address !== agent || plan.chainId !== chainId || plan.factory !== factory ||
+            keccak256(plan.factoryCalldata) !== plan.initializationDigest) return null;
+        const record = enrolled.parse({ plan, subject, method, ...(custody && { custody }) });
+        const ref = digest(record);
+        const previous = ledger.pin(id);
+        if ((previous && !ledger.same(id, ref)) || !await check(plan, signed, wrap(plan, signature))) return null;
+        if (previous ? digest(enrolled.parse(await vault.read(agent, ref))) !== ref : await vault.put(agent, ref, record) !== true)
+          return null;
+        const session = random(), expires = start + ttl;
+        if (await reader.state(agent) !== 'undeployed' || now() < start || now() >= start + 60 ||
+            !ledger.enroll(subject, id, ref, sessionId(agent, session), expires)) return null;
+        return { session, agent, method, expires };
+      } catch { return null; }
+    },
+    async act(q) {
+      try {
+        if (!inScope(q) || !hash.safeParse(q.session).success) return null;
+        const { agent, session } = q;
+        const id = sessionId(agent, session), cmd = command.parse(q.command);
+        if (cmd.action === 'logout') { ledger.logout(id); return { action: 'logout' }; }
+        const me = account(agent);
+        const pin = ledger.pin(me);
+        if (!pin || !ledger.session(id, me, hash.parse(pin.plan))) return null;
+        // Allow protective withdrawal even if chain observations are down.
+        if (cmd.action === 'withdraw') return ledger.withdraw(cmd.grant, me) ? { action: 'withdraw' } : null;
+        const active = await load(agent);
+        if (!active) return null;
+        const current = () => ledger.session(id, me, active.ref);
+        if (!current()) return null;
+        if (cmd.action === 'summary') {
+          const grants: PrivateGrant[] = [];
+          for (const row of ledger.grants(me)) {
+            const g = signedGrant.parse(await vault.read(agent, hash.parse(row.id)));
+            if (g.grant !== row.id || g.expires !== row.expires || account(g.delegate) !== row.recipient ||
+                !ledger.active(g.grant, me, account(g.delegate))) return null;
+            grants.push({ delegate: g.delegate, grant: g.grant, expires: g.expires });
+          }
+          return current() ? { action: 'summary', agent, chainId, method: active.method, expires: ledger.expiry(id), grants } : null;
+        }
+        if (cmd.action === 'delegate') {
+          if (active.method !== 'email' || !active.custody || cmd.delegate === agent) return null;
+          const recipient = await load(cmd.delegate);
+          if (!recipient || !current()) return null;
+          const { hash, rotation, signer } = active.custody;
+          const key = await p.custodian({ hash, rotation });
+          if (key.cSub.toLowerCase() !== signer || !current()) return null;
+          const created = now(), expires = created + ttl;
+          const input = { delegate: cmd.delegate, salt: random(), created, expires };
+          const grant = hashDelegation(wire(agent, input), chainId, manager);
+          const record = { grant, delegate: cmd.delegate, expires };
+          const signature = wrap(active.plan, await key.sign(grant));
+          if (!current()) return null;
+          const entitlement = wrap(active.plan, await key.sign(permission(agent, record)));
+          const g = { ...input, grant, signature, entitlement };
+          if (!await checkGrant(active.plan, g) || !current() || !await vault.put(agent, grant, g) ||
+              !(await Promise.all([reader.state(agent), reader.state(cmd.delegate)])).every(s => s === 'undeployed') ||
+              !ledger.issue(id, me, active.ref, grant, recipient.id, expires)) return null;
+          return { action: 'delegate', record };
+        }
+        if (cmd.action !== 'read' || cmd.owner === agent) return null;
+        const owner = account(cmd.owner);
+        if (!ledger.active(cmd.grant, owner, me)) return null;
+        const source = await load(cmd.owner);
+        if (!source) return null;
+        const g = signedGrant.parse(await vault.read(cmd.owner, cmd.grant));
+        if (g.delegate !== agent || g.grant !== cmd.grant || !await checkGrant(source.plan, g) || !current() ||
+            !ledger.active(cmd.grant, owner, me)) return null;
+        const displayName = await p.resource.displayName({ owner: cmd.owner, actor: agent, grant: g.grant, expires: g.expires });
+        if (typeof displayName !== 'string' || !displayName.trim() || displayName.length > 160 ||
+            !await checkGrant(source.plan, g) || await reader.state(agent) !== 'undeployed' ||
+            !ledger.consume(id, me, active.ref, owner, source.ref, g.grant)) return null;
+        return { action: 'read', displayName };
+      } catch { return null; }
+    },
+  };
+}

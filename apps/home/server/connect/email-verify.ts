@@ -4,6 +4,9 @@
 //   • email facet exists      → ISSUE a login-grade session (asserted; email is never custody-grade).
 //   • no facet                → BOOTSTRAP (a new person home needs to be created; client onboards).
 // The OTP record is keyed by SHA-256(email); the code is checked with bounded attempts (anti-brute-force).
+import { openPrivateAgent, reservedAgentBarrier } from '../_lib/private-agent';
+import { custodyChangeGuard } from '../_lib/custody-change';
+import { privateChoice, privateMail, privateFailure, reservationState, privateFacetMatches, privateScope, type PrivateMail } from '../_lib/private-sign-in';
 import { CHAIN_ID } from '../../src/lib/chain';
 import { isHomeAgent } from '../../src/lib/home-locator';
 import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
@@ -51,6 +54,8 @@ async function sessionAgent(request: Request, env: FnContext['env']): Promise<Ca
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
   // Existing-only return is a restriction. No field here can authenticate
   // the caller or select an account other than the one the OTP already opens.
+  const reserved = privateChoice(request);
+  if (reserved && (!privateScope({ request, env }) || !env.AUTH_CODES.compareAndSet)) return privateFailure();
   const returning = request.headers.get('x-home-return');
   if (returning !== null && (request.headers.has('authorization') ||
       returning !== 'existing' && !isHomeAgent(returning, CHAIN_ID))) return json({ error: 'invalid_return' }, 400);
@@ -82,17 +87,32 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
   const raw = await env.AUTH_CODES.get(key);
   if (!raw) return json({ error: 'code expired — request a new one' }, 400);
-  const rec = JSON.parse(raw) as { code: string; aud: string; attempts: number };
+  const rec = JSON.parse(raw) as { code: string; aud: string; attempts: number; reserved?: PrivateMail; automatic?: PrivateMail };
+  const mail = privateMail({ request, env }, rec);
+  if ((!mail && (reserved || Object.hasOwn(rec, 'reserved') || Object.hasOwn(rec, 'automatic'))) ||
+      (mail && (!env.AUTH_CODES.incr || !env.AUTH_CODES.compareAndSet))) return privateFailure();
 
   // Audit H-05: count this try atomically BEFORE comparing; past the limit nothing is compared.
-  const admit = await admitOtpTry(env.AUTH_CODES, key);
+  // A spent code can only clear its own counter, even during a concurrent resend.
+  const attemptsKey = mail ? key + ':' + mail.nonce : key;
+  const admit = await admitOtpTry(env.AUTH_CODES, attemptsKey);
+  if (mail && !admit) return privateFailure();
   if (admit && !admit.allowed) {
-    await env.AUTH_CODES.delete(key);
+    if (mail) await env.AUTH_CODES.compareAndSet!(key, raw, null);
+    else await env.AUTH_CODES.delete(key);
     return json({ error: 'too many attempts — request a new code' }, 429);
   }
   if (rec.code !== otp) {
     await countSignin(env.AUTH_CODES, env_, 'failPerAddressHour', hash);
     await countSignin(env.AUTH_CODES, env_, 'failPerAddressDay', hash);
+    // The private branch uses the atomic counter only. Never resurrect a spent code.
+    if (mail) {
+      if (admit!.tries >= MAX_ATTEMPTS) {
+        await env.AUTH_CODES.compareAndSet!(key, raw, null);
+        return json({ error: 'too many attempts — request a new code' }, 429);
+      }
+      return json({ error: 'incorrect code' }, 400);
+    }
     const attempts = (rec.attempts ?? 0) + 1;
     if (attempts >= MAX_ATTEMPTS) {
       await env.AUTH_CODES.delete(key);
@@ -101,13 +121,43 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     await env.AUTH_CODES.put(key, JSON.stringify({ ...rec, attempts }), { expirationTtl: 600 });
     return json({ error: 'incorrect code' }, 400);
   }
+  if (mail) {
+    if (!await env.AUTH_CODES.compareAndSet?.(key, raw, null)) return privateFailure();
+    await clearOtpTries(env.AUTH_CODES, attemptsKey);
+    return reserved ? openReservedEmail({ request, env }, hash, mail)
+      : openSession({ request, env }, email, hash, rec.aud, undefined, mail);
+  }
   await env.AUTH_CODES.delete(key); // single-use — consumed on the first correct code
   await clearOtpTries(env.AUTH_CODES, key);
   return openSession({ request, env }, email, hash, rec.aud);
 };
 
 /** Asked once the agent is known and BEFORE anything is written. A Response refuses; null lets the session open. */
-type Confirm = (agent: CanonicalAgentId | null) => Promise<Response | null>;
+type Confirm = (agent: CanonicalAgentId | null, privateOnly?: boolean) => Promise<Response | null>;
+
+/** Only the account derived for this verified address and current KMS rotation.
+ * A linked device, old generation, malformed rotation or gate failure ends this choice. */
+async function openReservedEmail(ctx: FnContext, hash: string, mail: PrivateMail, confirm?: Confirm, automatic?: { agentId: CanonicalAgentId; rotation: number }) {
+  try {
+    const { env } = ctx;
+    const rotationKey = 'rotation:email#' + hash;
+    const raw = await env.AUTH_CODES.get(rotationKey);
+    if (raw !== null && !/^(0|[1-9][0-9]*)$/.test(raw)) return privateFailure();
+    const rotation = raw === null ? 0 : Number(raw);
+    if (!Number.isSafeInteger(rotation)) return privateFailure();
+    if (automatic && automatic.rotation !== rotation) return privateFailure();
+    const kms = automatic ? { ok: true, agentId: automatic.agentId } : await resolveKmsAgent(env, EMAIL_ISS, hash, rotation);
+    const target = kms.ok && isHomeAgent(kms.agentId, CHAIN_ID) ? kms.agentId : null;
+    const refused = await confirm?.(target, true);
+    if (refused) return refused;
+    if (!target || !await privateFacetMatches(env, 'email', hash, target) ||
+        await env.AUTH_CODES.get(rotationKey) !== raw) return privateFailure();
+    const { iss, aud, nonce } = mail;
+    return await openPrivateAgent(ctx, { iss, aud, chainId: CHAIN_ID, agent: target.split(':')[2] as `0x${string}`,
+      proof: { kind: 'email', hash, rotation, nonce } }, automatic ? 'automatic' : undefined);
+  } catch { return privateFailure(); }
+}
+
 
 /**
  * What a correct code opens: a link for a signed-in person, a session, or the bootstrap answer.
@@ -116,12 +166,14 @@ type Confirm = (agent: CanonicalAgentId | null) => Promise<Response | null>;
  * anything yet: its `confirm` asks the challenge service, naming the agent this function resolved, so the receipt
  * binds that agent. Everything before `confirm` only reads. Every write comes after it, in the order it always had.
  */
-async function openSession({ request, env }: FnContext, email: string, hash: string, aud: string, confirm?: Confirm): Promise<Response> {
+async function openSession({ request, env }: FnContext, email: string, hash: string, aud: string, confirm?: Confirm, automatic?: PrivateMail): Promise<Response> {
   // LINK: a signed-in user is adding email as a login method → record the facet for THEIR agent.
   const signedIn = await sessionAgent(request, env);
   if (signedIn) {
     const refused = await confirm?.(signedIn);
     if (refused) return refused;
+    const blocked = await custodyChangeGuard(env, signedIn);
+    if (blocked) return blocked;
     await recordEmailFacet(env.AUTH_CODES, email, signedIn);
     await recordEmailOwner(env.AUTH_CODES, email, signedIn);
     return json({ status: 'linked', via: 'email' });
@@ -134,7 +186,7 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
   // The email FACET stays login-grade/asserted (enroll still rejects `kind:'email'`); it's the KMS custodian
   // C_sub — not the email — that confers on-chain authority, so this is not "email as a custodian".
   const iss = resolveOrigin(request, env);
-  const { signer } = await getServer(env);
+  if (automatic && request.headers.has('authorization')) return privateFailure();
   const custodyAud = env.DEMO_SSO_AUD ?? 'demo-sso';
 
   // Read beside the custody service's answer (Ring 0 spec 466): neither depends on the other, and both only read.
@@ -178,14 +230,37 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
   const expected = request.headers.get('x-home-return');
   const mismatch = expected !== null && (!facet || !opens || opens.toLowerCase() !== facet.toLowerCase() ||
     expected !== 'existing' && expected !== opens.toLowerCase());
-  // Consume a valid code before disclosing a mismatch. Do not create an agent-bound
-  // email receipt, repair a facet, or bootstrap a new account on that path.
-  const refused = await confirm?.(mismatch ? null : opens);
-  if (refused) return refused;
-  if (mismatch) {
-    return json({ error: 'Cannot confirm this agent here. Check your Home and email before trying again.' }, 409);
+  const conflict = () => json({ error: 'Cannot confirm this agent here. Check your Home and email before trying again.' }, 409);
+  const own = kms.ok && (!facet || facet.toLowerCase() === kms.agentId.toLowerCase());
+  if (automatic && own && kms.ok) {
+    // A private account intentionally has no ordinary login facet. Returning by
+    // email or a signed locator can open it only when its reservation exists.
+    const target = kms.agentId;
+    const matches = isHomeAgent(target, CHAIN_ID) && (!expected || expected === 'existing' || expected === target);
+    const refused = await confirm?.(matches ? target : null, true);
+    if (refused) return refused;
+    if (!matches) return expected ? conflict() : privateFailure();
+    try {
+      const state = await reservationState({ request, env }, automatic, target.split(':')[2]!);
+      if (state !== 'deployed') {
+        if (expected && state !== 'reserved') return conflict();
+        return openReservedEmail({ request, env }, hash, automatic, undefined, { agentId: target, rotation });
+      }
+    } catch { return privateFailure(); }
+  } else {
+    // Consume a valid code before disclosing a mismatch. A broken custody
+    // service must never turn a private login into a bootstrap instruction.
+    const refused = await confirm?.(mismatch ? null : opens);
+    if (refused) return refused;
+    if (env.PRIVATE_AGENT_GATE !== undefined && custodyEligible && !kms.ok) return privateFailure();
   }
+  if (mismatch) return conflict();
 
+  if (env.PRIVATE_AGENT_GATE !== undefined && kms.ok && (!facet || facet.toLowerCase() === kms.agentId.toLowerCase())) {
+    const blocked = await reservedAgentBarrier({ request, env }, kms.agentId);
+    if (blocked) return blocked;
+  }
+  const { signer } = await getServer(env);
   if (staleFacet) {
     console.warn('[email-verify] facet names a home from an earlier contract generation — unlinking it', { facet: staleFacet });
     await unlinkEmailFacet(env.AUTH_CODES, email, staleFacet);
@@ -258,12 +333,16 @@ async function verifyByChallenge(ctx: FnContext, email: string, otp: string, has
   const pending = pendingChallengeKey(hash);
   const raw = await env.AUTH_CODES.get(pending);
   if (!raw) return json({ error: 'code expired — request a new one' }, 400);
-  let aud: unknown;
-  try { aud = (JSON.parse(raw) as { aud?: unknown }).aud; } catch { aud = undefined; }
-  if (typeof aud !== 'string' || !aud) return unavailable();
+  let intent: { aud?: unknown; reserved?: PrivateMail; automatic?: PrivateMail };
+  try { intent = JSON.parse(raw); } catch { return unavailable(); }
+  if (typeof intent?.aud !== 'string' || !intent.aud) return unavailable();
+  const reserved = privateChoice(ctx.request);
+  const mail = privateMail(ctx, intent);
+  if (!mail && (reserved || Object.hasOwn(intent, 'reserved') || Object.hasOwn(intent, 'automatic'))) return privateFailure();
 
   let confirmed: { address: string; confirmation: string; checkedAt: number } | null = null;
-  const answer = await openSession(ctx, email, hash, aud, async (agent) => {
+  const receipt: { save?: () => Promise<void> } = {};
+  const confirm: Confirm = async (agent, privateOnly) => {
     const result = await challenge.check({ address: email, code: otp, agent, audience: pins.audience }).catch(() => null);
     if (!result) {
       console.error('[signin] mailbox challenge did not answer');
@@ -284,7 +363,9 @@ async function verifyByChallenge(ctx: FnContext, email: string, otp: string, has
       console.error(`[signin] mailbox challenge refused: ${result.reason}`);
       return unavailable();
     }
-    await env.AUTH_CODES.delete(pending); // the code is spent at the service; this is single use here too
+    if (mail) {
+      if (!await env.AUTH_CODES.compareAndSet?.(pending, raw, null)) return privateFailure();
+    } else await env.AUTH_CODES.delete(pending); // the code is spent at the service; this is single use here too
     // No Home yet: the code is confirmed and nothing was signed. The handle is kept server-side and bound when the
     // agent exists (recognition.ts); the client goes on to onboard.
     if (agent === null) {
@@ -301,9 +382,17 @@ async function verifyByChallenge(ctx: FnContext, email: string, otp: string, has
       console.error(`[signin] mailbox receipt refused: ${verdict.reason}`);
       return unavailable();
     }
-    await keepMailboxReceipt(env.AUTH_CODES, verdict.receipt, result.receipt);
+    if (privateOnly) {
+      const jws = result.receipt;
+      receipt.save = () => keepMailboxReceipt(env.AUTH_CODES, verdict.receipt, jws);
+    } else await keepMailboxReceipt(env.AUTH_CODES, verdict.receipt, result.receipt);
     return null;
-  });
+  };
+  if (reserved && mail) return openReservedEmail(ctx, hash, mail, confirm);
+  const answer = await openSession(ctx, email, hash, intent.aud, confirm, mail ?? undefined);
+  // Only a deployed Home session can use a mailbox receipt for automatic issuance.
+  if (receipt.save && answer.ok && (await answer.clone().json() as { status?: string }).status === 'issued')
+    await receipt.save();
   const waiting = confirmed as { address: string; confirmation: string; checkedAt: number } | null;
   if (!waiting || !answer.ok) return answer;
   // Best-effort: without it the person onboards and simply has no receipt from this code.

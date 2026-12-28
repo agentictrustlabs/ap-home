@@ -134,6 +134,7 @@ import {
   timingSafeEqual,
   caip10,
 } from './custody-oidc';
+import { existingAccountRefusal } from './custody-change.js';
 import { credentialCustodies, mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
 import { credentialHomeOrigin, originAllowed, hostnameAllowed } from './origins';
 import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, withMountedSkills, withRecordMountedSkills, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
@@ -5385,6 +5386,8 @@ app.post('/harness/authorize', async (c) => {
   // that account's op.
   if (!(await sessionStandsFor(c.env, who, delegator, body.session))) return c.json({ ok: false, error: 'this session is not for the delegator named: only its own session, a custodian or a steward asks for its sponsorship' }, 403);
   if (body.userOp && String(body.userOp.sender ?? '').toLowerCase() !== delegator) return c.json({ ok: false, error: 'the userOp is not the delegator\'s' }, 400);
+  const refused = await existingAccountRefusal(c.env, delegator);
+  if (refused) return c.json({ ok: false, error: refused.error }, refused.status);
 
   let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
   if (c.env.PAYMASTER_VERIFYING_SIGNER) {
@@ -9122,7 +9125,7 @@ app.post('/auth/siwe-verify', async (c) => {
 async function sessionStandsFor(env: Env, who: { sa: string; principal: { kind: string; id: string; role?: string } }, account: string, token: string): Promise<boolean> {
   return (await mayActFor(mayActForDeps(env), await actorOfSession(env, who, token), account).catch(() => ({ ok: false }))).ok;
 }
-type SponsorRefusal = { status: 401 | 403 | 503 | 400; error: string };
+type SponsorRefusal = { status: 401 | 403 | 409 | 503 | 400; error: string };
 /**
  * POST /session/may-act-for  { session, account } → { ok, may, by?, because }
  *
@@ -9148,7 +9151,10 @@ async function sponsoredSessionRefusal(env: Env, session: unknown, account: stri
   const who = await verifyHomeSession(session, env);
   if (!who.ok) return { status: (who.status === 403 ? 403 : who.status === 503 ? 503 : who.status === 400 ? 400 : 401), error: who.error };
   const stands = typeof account === 'string' ? (/^0x[0-9a-fA-F]{40}$/.test(account) && (await sessionStandsFor(env, who, account, session))) : await account(who, session);
-  return stands ? null : { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
+  if (!stands) return { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
+  // Existing-account calls and trustee changes target a deployed account. The
+  // separate direct deploy ceremony above proves the initial credential instead.
+  return typeof account === 'string' ? existingAccountRefusal(env, account) : null;
 }
 
 /** The per-estate cap on sign-up sponsorship (spec 448 §0). It counts ONE thing: a sign-up deploy actually SUBMITTED
@@ -10470,6 +10476,8 @@ async function recoverCustodian(
   if (derived.toLowerCase() !== args.targetSA.toLowerCase()) {
     return { ok: false, error: 'descriptor_does_not_reconstruct_target', status: 403 };
   }
+  const refused = await existingAccountRefusal(env, derived, cSub);
+  if (refused) return { ok: false, ...refused };
   return { ok: true, custodian: cSub, sign, salt: descriptor.salt };
 }
 
@@ -11054,14 +11062,10 @@ app.post('/custody/oidc/sign', async (c) => {
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), sa).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch' }, 403);
     }
-    // spec 235 §5.4 (relaxed, ON-CHAIN VERIFIED): sign for the person SA, OR for any SA this session's
-    // C_sub provably CUSTODIES on-chain — a managed agent / treasury the member controls (e.g. their
-    // lbsb-treasury, for owner-side subscription collection). The isCustodian check (same gate used by
-    // /name-agent-as-the-agent) means a session still can't sign for SAs it doesn't control.
-    const isPersonSa = (body.sender as string).toLowerCase() === sa.toLowerCase();
-    if (!isPersonSa && !(await accountClient(c.env).isCustodian(body.sender as Address, cSub))) {
-      return c.json({ ok: false, error: 'sender_mismatch', detail: 'requested sender is neither the session SA nor an SA custodied by this session' }, 403);
-    }
+    // Require present custody even for the original person account. A valid
+    // login from before a controller change cannot restore a retired signer.
+    const refused = await existingAccountRefusal(c.env, body.sender, cSub);
+    if (refused) return c.json({ ok: false, error: refused.error }, refused.status);
     const signature = await sign(body.hash);
     return c.json({ ok: true, signature, custodian: cSub });
   } catch (e) {
@@ -11311,6 +11315,8 @@ app.post('/custody/oidc/sign-site-delegation', async (c) => {
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), person).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch' }, 403);
     }
+    const refused = await existingAccountRefusal(c.env, person, cSub);
+    if (refused) return c.json({ ok: false, error: refused.error }, refused.status);
     // Build the delegation server-side (constrained), then C_sub signs the canonical digest.
     const { d, digest } = buildUnsignedSiteGrant(c.env, person, body.delegate);
     d.signature = await sign(digest); // real EIP-712 sig; the person SA's ERC-1271 validates it
@@ -11399,6 +11405,8 @@ app.post('/custody/oidc/activate-vault', async (c) => {
       return c.json({ ok: false, error: 'sa_mismatch' }, 403);
     }
 
+    const refused = await existingAccountRefusal(c.env, person, cSub);
+    if (refused) return c.json({ ok: false, error: refused.error }, refused.status);
     // demo-mcp's vault-key endpoints — prefer the MCP service binding (sibling worker; avoids same-account
     // loopback), fall back to MCP_URL for local dev. No edge assertion needed: vault-key routes aren't behind
     // the gateway gate (only `/mcp*` is). Host placeholder for the binding; only the path matters.

@@ -4,6 +4,8 @@
 // Stored data is all public (pubkey x/y + digest + agent); the code is just a
 // lookup capability — approving still requires the ROOT passkey on the other
 // device, so a leaked code cannot enroll anything.
+import { custodyChangeGuard } from '../_lib/custody-change';
+import { CHAIN_ID } from '../../src/lib/chain';
 import { json, type FnContext } from '../_lib/server-broker';
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
@@ -28,6 +30,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!credentialIdDigest || !B32.test(credentialIdDigest)) return json({ error: 'valid credentialIdDigest required' }, 400);
   if (!x || !UINT.test(x) || !y || !UINT.test(y)) return json({ error: 'valid pubkey x,y required' }, 400);
 
+  const refused = await custodyChangeGuard(env, 'eip155:' + CHAIN_ID + ':' + agent);
+  if (refused) return refused;
   const code = genCode();
   const label = typeof body.label === 'string' ? body.label.slice(0, 64) : 'New device';
   await env.AUTH_CODES.put(

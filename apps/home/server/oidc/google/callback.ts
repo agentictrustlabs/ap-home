@@ -11,6 +11,7 @@
 import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
 import { completeLogin, oidcFacetId } from '@agenticprimitives/connect-auth/google';
 import { newAuthCode, validateRedirectUri, importJwks, mintAgentSession } from '@agenticprimitives/connect';
+import { custodyChangeGuard } from '../../_lib/custody-change';
 import { verifySession } from '../../_lib/home-session';
 import type { CanonicalAgentId, CredentialPrincipal } from '@agenticprimitives/types';
 import { recordOidcFacet, readOidcFacet, readRotation, recordEmailOwner } from '../../../src/lib/kv-indexer';
@@ -171,6 +172,10 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     if (v.session.assurance !== 'onchain-confirmed') {
       return back('link_failed', { reason: 'a custody-grade session is required to link Google' });
     }
+    const refused = await custodyChangeGuard(env, v.session.sub);
+    if (refused) return back('link_failed', {
+      reason: refused.status === 503 ? 'account could not be checked' : 'a current deployed account is required',
+    });
     await recordOidcFacet(env.AUTH_CODES, result.principal.iss, result.principal.sub, v.session.sub);
     if (result.principal.email) await recordEmailOwner(env.AUTH_CODES, result.principal.email, v.session.sub);
     return back('linked', { email: result.principal.email ?? '' });

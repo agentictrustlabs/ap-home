@@ -26,6 +26,15 @@ function authStore() {
 // the registered Google redirect URI (Google rejects it as invalid_request / secure-response-handling).
 const t = (v: string | undefined): string | undefined => (v == null ? v : v.trim());
 
+// A configured installation must retain the private account barrier even if
+// a release accidentally drops the service binding. Leave legacy Homes alone.
+function privateGate() {
+  const gate = process.env.AP_HOME_STORAGE === 'd1'
+    ? (getCloudflareContext().env as unknown as Pick<Env, 'PRIVATE_AGENT_GATE'>).PRIVATE_AGENT_GATE : undefined;
+  if (!gate && process.env.AP_PRIVATE_AGENT_REQUIRED) throw Error('private_agent_binding_required');
+  return gate;
+}
+
 export function makeEnv(): Env {
   // Don't throw here — only routes that actually mint/verify tokens need the key,
   // and `getServer()` throws on an empty key on demand (matching the original
@@ -63,6 +72,7 @@ export function makeEnv(): Env {
     FEDERATED_PROTECTED_NAMING: process.env.FEDERATED_PROTECTED_NAMING,
     ESTATE_BADGE_GATE: process.env.AP_HOME_STORAGE === 'd1'
       ? (getCloudflareContext().env as unknown as Pick<Env, 'ESTATE_BADGE_GATE'>).ESTATE_BADGE_GATE : undefined,
+    PRIVATE_AGENT_GATE: privateGate(),
     // Spec 465 §6.3 rule 2: the private mailbox challenge Worker and the pins its receipts are verified against.
     // A binding exists only on the Worker runtime; where it is absent, sign-in's code stays in this server's store.
     MAILBOX_CHALLENGE: process.env.AP_HOME_STORAGE === 'd1'
