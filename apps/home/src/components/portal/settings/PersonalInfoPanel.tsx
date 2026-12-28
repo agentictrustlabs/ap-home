@@ -81,7 +81,7 @@ export function PersonalInfoPanel({
     catch { return false; }
   }, [agentAddress, reservedAgent, homeProfile?.credential, session?.via, session?.token]);
 
-  const load = useCallback(async (autoEnable: boolean): Promise<void> => {
+  const load = useCallback(async (autoEnable: boolean, justApproved = false): Promise<void> => {
     if (!agentAddress || invalidSession) return;
     setLoading(true); setNeedsVaultKey(false); setNeedsInteractions(false); setLoadError(null);
     setSavedNotice(null); setReloadRequired(false);
@@ -91,7 +91,9 @@ export function PersonalInfoPanel({
       setRevision(null);
       setApprovalNeeded(false);
       try {
-        const enabled = await personProfileEnabled(reservedAgent);
+        // The enable reply already confirmed the permission. record.get always
+        // checks it independently, including expiry and withdrawal.
+        const enabled = justApproved || await personProfileEnabled(reservedAgent);
         if (!current()) return;
         if (!enabled) {
           setApprovalNeeded(true);
@@ -102,6 +104,7 @@ export function PersonalInfoPanel({
         setStored(result.profile);
         setContact(result.profile.contact ?? {});
         setRevision(result.revision);
+        void refreshPersonName(result.profile.contact ?? null);
       } catch {
         if (current()) setLoadError('Home could not read this profile. Check your session and try again.');
       } finally {
@@ -145,7 +148,7 @@ export function PersonalInfoPanel({
     try {
       const generation = readGeneration.current;
       await enablePersonProfile(reserved);
-      if (generation === readGeneration.current) await load(false);
+      if (generation === readGeneration.current) await load(false, true);
     } catch {
       setLoadError('Access was not confirmed. You can try again or leave Profile closed.');
     } finally {
@@ -167,7 +170,7 @@ export function PersonalInfoPanel({
       setApprovalNeeded(true);
       setConfirmOff(false);
       setReloadRequired(false);
-      void refreshPersonName();
+      void refreshPersonName(null);
     } catch {
       setLoadError('Home could not confirm that access ended. Try again or sign out.');
     } finally {
@@ -229,7 +232,7 @@ export function PersonalInfoPanel({
       setContact(current => current === contact ? savedContact : current);
       setSavedNotice('Saved to your encrypted vault');
       if (!reserved) onSaved?.(savedContact);
-      void refreshPersonName();
+      void refreshPersonName(reserved ? savedContact : undefined);
     } catch (err) {
       if (reserved) {
         setReloadRequired(true);

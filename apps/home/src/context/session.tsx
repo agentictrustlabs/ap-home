@@ -8,7 +8,7 @@ import type { Address } from '@agenticprimitives/types';
 import { AUD, cacheConnectionCustodian, fetchProfile, type BasicProfile, declareEstate, listManagedAgents } from '../connect-client';
 import type { ReservedSession } from '../home/private-sign-in';
 import { personProfileEnabled } from '../home/person-interactions';
-import { loadReservedImpactProfile, loadImpactProfile, isProfilePhoto } from '../profile-store';
+import { loadReservedImpactProfile, loadImpactProfile, isProfilePhoto, type ImpactContactProfile } from '../profile-store';
 import { setPersonAvatar } from '../lib/avatar-store';
 import { exchangeCode } from '../server-client';
 import { estateCredentialsBegun, finishEstateCredentials, requestEstateCredentials } from '../home/estate-credentials-client';
@@ -54,8 +54,8 @@ interface SessionCtx {
   signOut(): void;
   /** Re-read `/me/profile`; resolves to what was read (null when it could not be read). */
   refreshProfile(): Promise<BasicProfile | null>;
-  /** Re-read the profile name after the person edits their profile. */
-  refreshPersonName(): Promise<void>;
+  /** The reserved editor can reuse its confirmed read or save for the header. */
+  refreshPersonName(confirmed?: ImpactContactProfile | null): Promise<void>;
 }
 
 // Spec 311 — the authority deployment epoch. Mirrors @agenticprimitives/connect-client's
@@ -135,19 +135,22 @@ export function ReservedSessionProvider({ reserved, signOut, children }: {
 }) {
   const [personName, setPersonName] = useState<string | null>(null);
   const generation = useRef(0);
-  const refreshPersonName = useCallback(async () => {
+  const refreshPersonName = useCallback(async (confirmed?: ImpactContactProfile | null) => {
     const current = ++generation.current;
-    let name = '';
-    try {
-      if (await personProfileEnabled(reserved.agent)) {
-        const { profile } = await loadReservedImpactProfile(reserved.agent);
-        name = [profile.contact?.firstName, profile.contact?.lastName].map(s => s?.trim()).filter(Boolean).join(' ');
-      }
-    } catch { /* The name is optional. Never read a different account or fall back to an earlier record. */ }
+    let contact = confirmed;
+    if (confirmed === undefined) {
+      try {
+        if (await personProfileEnabled(reserved.agent)) {
+          contact = (await loadReservedImpactProfile(reserved.agent)).profile.contact;
+        }
+      } catch { /* The name is optional. Never fall back to a different record. */ }
+    }
+    const name = [contact?.firstName, contact?.lastName].map(s => s?.trim()).filter(Boolean).join(' ');
     if (current === generation.current) setPersonName(name || null);
   }, [reserved.agent]);
   useEffect(() => {
-    void refreshPersonName();
+    // Direct Profile loads have an authoritative editor read already in flight.
+    if (window.location.pathname !== '/profile') void refreshPersonName();
     return () => { ++generation.current; };
   }, [refreshPersonName]);
   return <Ctx.Provider value={{

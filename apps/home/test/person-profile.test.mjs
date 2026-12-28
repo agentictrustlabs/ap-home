@@ -154,7 +154,7 @@ test('the current owner approves profile access before reading, edits the same f
   const photo=await page.evaluate(()=>document.createElement('canvas').toDataURL().split(',')[1]);
   await page.getByTestId('profile-photo-input').setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from(photo,'base64')});
   await expect(button('Change photo')).toBeVisible();
-  assert.deepEqual((await trace()).map(a=>a[0]),['enabled','allow','allow','enabled','record.get']);
+  assert.deepEqual((await trace()).map(a=>a[0]),['enabled','allow','allow','record.get','refresh']);
   await button('Save').click();
   await expect(page.getByRole('status').filter({hasText:'Saved to your encrypted vault'})).toBeVisible();
   const saved=(await trace()).find(a=>a[0]==='record.put');
@@ -253,13 +253,13 @@ test('real personal A2A client rejects mismatched consent terms and sends exact 
   await allow.click();
   await expect(page.getByLabel('First name')).toBeVisible();
   assert.deepEqual(calls[3],{op:'profile.enable',body:{nonce:plan.grant.nonce,confirm:true}});
-  assert.deepEqual(calls[5],{op:'record.get',body:{recordType:'impact-profile'}});
+  assert.deepEqual(calls[4],{op:'record.get',body:{recordType:'impact-profile'}});
   await page.getByLabel('First name').fill('Ada');
   await button('Save').click();
   await expect(page.getByRole('status').filter({hasText:'Saved to your encrypted vault'})).toBeVisible();
-  assert.deepEqual(calls[6],{op:'record.put',body:{recordType:'impact-profile',revision:0,record:{v:1,contact:{firstName:'Ada'}}}});
+  assert.deepEqual(calls[5],{op:'record.put',body:{recordType:'impact-profile',revision:0,record:{v:1,contact:{firstName:'Ada'}}}});
   await button('Turn off profile access').click();
   await button('Confirm turn off').click();
   await expect(allow).toBeVisible();
-  assert.deepEqual(calls.slice(7),[{op:'profile.disable',body:{}}]);
+  assert.deepEqual(calls.slice(6),[{op:'profile.disable',body:{}}]);
 });
