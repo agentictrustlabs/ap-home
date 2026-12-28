@@ -2612,8 +2612,21 @@ export class InteractionsDO {
     } catch { return true; }
   }
 
+  /**
+   * WAS THIS SIGNED FOR THE CONTRACTS THIS ESTATE RAN BEFORE? Every permission a Home issues has a time window, and names
+   * the contract that enforces it. On an estate that moved to new contracts in place (`PREVIOUS_ACCOUNT_FACTORIES`), a
+   * permission without a window on the CURRENT enforcer was signed for the old ones and verifies nowhere, so it is
+   * reported stale and the owner's next visit renews it.
+   */
+  private fromEarlierContracts(grant: IncomingDelegation): boolean {
+    if (!this.env.PREVIOUS_ACCOUNT_FACTORIES) return false;
+    const current = String(this.env.TIMESTAMP_ENFORCER ?? '').toLowerCase();
+    return !(grant.caveats ?? []).some((c) => (c.enforcer ?? '').toLowerCase() === current);
+  }
+
   /** Does the stored grant cover the CURRENT wave's scope set? Stale ⇒ steward re-enables. */
   private grantIsCurrent(grant: IncomingDelegation): boolean {
+    if (this.fromEarlierContracts(grant)) return false;
     const cav = (grant.caveats ?? []).find((c) => (c.enforcer ?? '').toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
     if (!cav?.terms) return false;
     try {
@@ -2712,6 +2725,7 @@ export class InteractionsDO {
    * refuses a session leaf presented to it) and the grant's own window.
    */
   private deliveryGrantStale(wire: IncomingDelegation): string | null {
+    if (this.fromEarlierContracts(wire)) return 'contracts-changed';
     const expected = (this.env.DELIVERY_SERVICE_SA ?? this.env.INTERACTIONS_SERVICE_SA ?? '').toLowerCase();
     if (/^0x[0-9a-f]{40}$/.test(expected) && wire.delegate.toLowerCase() !== expected) return 'delivery-agent-changed';
     const ts = (this.env.TIMESTAMP_ENFORCER ?? '').toLowerCase();

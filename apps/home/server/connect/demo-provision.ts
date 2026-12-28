@@ -17,7 +17,7 @@
 // `target` lets one call provision an ORG the demo person custodies (a hotspot org's discussion board
 // needs the org's own planes); it must be in that person's `custodies` list, so this can never be
 // pointed at someone else's agent.
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { getServer, resolveOrigin, type FnContext } from '../_lib/server-broker';
 import { mintAgentSession } from '@agenticprimitives/connect';
@@ -62,7 +62,7 @@ export const onRequestPut = async ({ request, env }: FnContext): Promise<Respons
     let owns = target === persona.sa.toLowerCase();
     if (!owns) {
       try {
-        const accounts = new AgentAccountClient({
+        const accounts = new HomeAccountClient({
           rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL), chainId: CHAIN_ID,
           entryPoint: CONTRACTS.entryPoint, factory: CONTRACTS.agentAccountFactory,
         });

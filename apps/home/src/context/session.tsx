@@ -63,7 +63,7 @@ import { DEPLOYMENT_EPOCH } from '../lib/chain';
 import { partnerReviewRequest } from '../lib/partner-review';
 import { restoreSavedSession, shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
-import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, personPlanesComing, personPlanesInPlace, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
+import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, personPlanesComing, personPlanesInPlace, moveStewardedAgents, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
@@ -253,6 +253,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       await inPlace; // her agents are listed from her vault
       const r = await refreshStewardedGrantCoverage({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
       for (const f of r.failed) console.warn(`[interactions] ${f.agent}: grant coverage not refreshed:`, f.error);
+      const m = await moveStewardedAgents({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
+      for (const f of m.failed) console.warn(`[contracts] ${f.agent}: not updated to the current contracts yet:`, f.error);
     })().catch(() => undefined);
     // Legacy routing only. Spec 470 keeps the choice independent of login, repair and recovery.
     // WHOSE ESTATE THIS AGENT IS ON, said on chain (`atl:estate` = this Home's estate agent name). Every

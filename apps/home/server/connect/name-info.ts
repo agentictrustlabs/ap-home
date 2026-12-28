@@ -2,8 +2,8 @@
 // custody credentials does it have? Drives the connect UI: show "passkey" and/or
 // "wallet" based on the agent's ACTUAL on-chain custodian set.
 //   { exists: false, name } | { exists: true, name, agent, hasEoa, hasPasskey }
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { AgentNamingClient } from '../../src/lib/rooted-naming';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { jsonCors, preflight, type FnContext } from '../_lib/server-broker';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { qualifiedAgentName as fullName } from '../../src/lib/domain';
@@ -26,7 +26,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const agent = await naming.resolveName(name);
   if (!agent) return jsonCors({ exists: false, name }, request);
 
-  const accounts = new AgentAccountClient({
+  const accounts = new HomeAccountClient({
     rpcUrl,
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,

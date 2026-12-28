@@ -8,6 +8,7 @@
 // exists (possibly created via another demo) → RECONNECT (issue a custody-grade
 // session + record the facet). If not → bootstrap. This is one mechanism (derive +
 // on-chain confirm), and it fixes the AA25 "re-deploy an existing SA" failure.
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { deviceSetup, setupRequested } from '../_lib/full-home';
 import { openPrivateAgent, reservedAgentBarrier } from '../_lib/private-agent';
@@ -96,7 +97,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
 
   // Derive the deterministic SA for this EOA (mode 0, salt 0, custodian = eoa) and
   // confirm on-chain. Already deployed + custodian → reconnect; else → bootstrap.
-  const accounts = new AgentAccountClient({
+  const accounts = new HomeAccountClient({
     rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL),
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,

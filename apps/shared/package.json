@@ -113,6 +113,10 @@
       "types": "./src/account-email.ts",
       "import": "./src/account-email.ts"
     },
+    "./estate-accounts": {
+      "types": "./src/estate-accounts.ts",
+      "import": "./src/estate-accounts.ts"
+    },
     "./estate-membership": {
       "types": "./src/estate-membership.ts",
       "import": "./src/estate-membership.ts"

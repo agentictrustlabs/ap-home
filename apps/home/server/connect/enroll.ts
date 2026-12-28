@@ -6,7 +6,7 @@
 // (OIDC links — not on-chain-verifiable — are out of scope here; they require a
 // custody-grade AgentSession of the agent, a later endpoint.)
 import { custodyChangeGuard } from '../_lib/custody-change';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import type { Address, CredentialPrincipal, Hex } from '@agenticprimitives/types';
 import { json, type FnContext } from '../_lib/server-broker';
@@ -22,7 +22,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const agent = toCanonicalAgentId(CHAIN_ID, body.agent as Address);
   const refused = await custodyChangeGuard(env, agent);
   if (refused) return refused;
-  const accounts = new AgentAccountClient({
+  const accounts = new HomeAccountClient({
     rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL),
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,
