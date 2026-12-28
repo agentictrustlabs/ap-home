@@ -132,7 +132,7 @@ export const APP_STEWARD_RECORD_SCOPES = [
  *  person and no other organization is asked for them, and without them in the grant the vault refuses the write. */
 export const APP_CHURCH_RECORD_SCOPES = [
   'church', 'campus', 'service', 'event', 'sermon', 'sermon-insight', 'podcast', 'community', 'group', 'serve', 'strategy', 'resource', 'room', 'processing',
-].map((name) => `vault:church.${name}:*`);
+].map((name) => `vault:church.${name}:*`).concat('vault:faith.church-profile:*'); // …and its public profile, which `church.describe` answers from
 export const CHURCH_GRANT_SCOPES: ReadonlyArray<RecordScopeSpec> = [{ resources: APP_CHURCH_RECORD_SCOPES, ops: ['read', 'write', 'delete'] }];
 export const ENTITLEMENT_ADMIN_SCOPE = 'vault:entitlements.admin' as const;
 
