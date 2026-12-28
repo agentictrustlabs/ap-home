@@ -90,7 +90,9 @@ const rpc = (url: string): Batch => async queries => {
   requireValid(queries.length > 0 && queries.length <= 50);
   // Batches bypass the gateway's short cache of tag reads. The probe always
   // has its own request and the RPC never receives a token from a proof.
-  const r = await fetch(url, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
+  // AP1's runtime uses manual redirects like the shared verified-chain port.
+  // A 3xx must be refused before reading a body or following a location.
+  const r = await fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json' },
     signal: AbortSignal.timeout(6000),
     body: JSON.stringify(queries.map((q, id) => ({ jsonrpc: '2.0', id, ...q }))) });
   requireValid(r.status === 200 && !r.redirected);

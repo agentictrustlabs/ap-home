@@ -62,10 +62,12 @@ it('treats malformed replies and a split verified and latest head as unavailable
     send.mockResolvedValueOnce(Response.json(rows));
     expect(await reader.state(scope.factory)).toBe('unavailable');
   }
-  expect(send).toHaveBeenCalledTimes(6);
+  send.mockResolvedValueOnce(Response.redirect('https://example.invalid/', 307));
+  expect(await reader.state(scope.factory)).toBe('unavailable');
+  expect(send).toHaveBeenCalledTimes(7);
   const [url, init] = send.mock.calls[0]!;
   expect(url).toBe(rpc);
-  expect(init.redirect).toBe('error');
+  expect(init.redirect).toBe('manual');
   expect(JSON.parse(init.body)[4].params).toEqual([scope.factory, at]);
 });
 
