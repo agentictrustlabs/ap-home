@@ -46,7 +46,7 @@
   },
   "devDependencies": {
     "@agenticprimitives/a2a": "0.0.0-alpha.52",
-    "@agenticprimitives/agent-account": "1.0.0-alpha.56",
+    "@agenticprimitives/agent-account": "1.0.0-alpha.58",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.50",
     "@agenticprimitives/agent-profile": "1.0.0-alpha.56",
     "@agenticprimitives/agent-relationships": "1.0.0-alpha.50",
