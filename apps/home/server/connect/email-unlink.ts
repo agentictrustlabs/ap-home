@@ -1,9 +1,10 @@
 // POST /connect/email/unlink { value }  (Bearer session) — spec 422 §3.3.
 //
 // A channel OPENS the home and signs nothing, so unlinking it needs the session (login-grade is enough) and
-// nothing on chain. The facet is TOMBSTONED, never deleted (SEC-009: the index stays append-only and auditable);
+// a current deployed account. The facet is TOMBSTONED, never deleted (SEC-009: the index stays append-only and auditable);
 // the Home records the unlink in the person's vault (`security.channels`) after this returns.
 // The agent is the SESSION's subject — a client never names which agent to unlink from.
+import { custodyChangeGuard } from '../_lib/custody-change';
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import type { CanonicalAgentId } from '@agenticprimitives/types';
@@ -29,6 +30,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const body = (await request.json().catch(() => null)) as { value?: string } | null;
   const value = (body?.value ?? '').trim().toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value)) return json({ error: 'email required' }, 400);
+  const refused = await custodyChangeGuard(env, agent);
+  if (refused) return refused;
   const was = await unlinkEmailFacet(env.AUTH_CODES, value, agent);
   return json({ ok: true, unlinked: was });
 };

@@ -108,12 +108,13 @@ export type EstateDeclaration = {
  *   runtime.vars       plain variables of `[env.<id>.vars]`
  *   runtime.services   `[[env.<id>.services]]` bindings, binding name to Worker name (no entrypoint)
  *   home.vars          plain variables of the Cloudflare Home's generated config
+ *   home.services      private Workers for that Home (default export only)
  * The names are a closed list: this is not a second `extras`.
  */
-export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string> } };
+export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string>; services?: Record<string, string> } };
 export const RELEASE_RUNTIME_VAR = /^FEDERATED_(HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/;
 export const RELEASE_RUNTIME_SERVICE = /^(FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|NAME_HOLDER|NAME_ISSUERS)|HOLDER_HOME_AUTH)$/;
-export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL|ESTATE_ACCOUNT_EMAIL)$/;
+export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL|ESTATE_ACCOUNT_EMAIL|AP_PRIVATE_AGENT_REQUIRED)$/;
 const secretShaped = (text: string) => /"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
 /** What is wrong with a declaration's release bindings. Empty when it declares none. */
 export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): { what: string; detail: string }[] => {
@@ -122,7 +123,7 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
   if (r === undefined) return out;
   const bad = (what: string, detail: string) => out.push({ what: `releaseBindings.${what}`, detail });
   if (!r || typeof r !== 'object' || Object.keys(r).some((k) => k !== 'runtime' && k !== 'home')) { bad('', 'takes runtime and home, nothing else'); return out; }
-  if (Object.keys(r.runtime ?? {}).some((k) => k !== 'vars' && k !== 'services') || Object.keys(r.home ?? {}).some((k) => k !== 'vars')) bad('', 'runtime takes vars and services; home takes vars');
+  if (Object.keys(r.runtime ?? {}).some((k) => k !== 'vars' && k !== 'services') || Object.keys(r.home ?? {}).some((k) => k !== 'vars' && k !== 'services')) bad('', 'runtime and home take vars and services');
   const text = (where: string, k: string, v: unknown) => {
     if (typeof v !== 'string' || !v || /[\n\r]/.test(v) || (v.includes("'") && v.includes('"')) || /\s#/.test(v)) bad(`${where}.${k}`, 'must be one line of text that a TOML string can hold (no line break, not both quote kinds, no " #")');
     else if (secretShaped(v)) bad(`${where}.${k}`, 'holds something shaped like a secret: a declaration is public');
@@ -133,7 +134,10 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
     else text('runtime.vars', k, v);
   }
   for (const [k, v] of Object.entries(r.runtime?.services ?? {})) {
-    if (!RELEASE_RUNTIME_SERVICE.test(k)) bad(`runtime.services.${k}`, 'is not a release service binding of the runtime');
+    if (k === 'TOWN_FINALITY') {
+      if (d.id !== 'ap3-estate' || d.homeHost !== 'ap3.agenticprimitives.net' || v !== 'hn-town-finality')
+        bad('runtime.services.TOWN_FINALITY', 'must match the pinned AP3 private account reader');
+    } else if (!RELEASE_RUNTIME_SERVICE.test(k)) bad(`runtime.services.${k}`, 'is not a release service binding of the runtime');
     else if (typeof v !== 'string' || !/^[a-z0-9-]{1,63}$/.test(v) || v === `${d.id}-runtime`) bad(`runtime.services.${k}`, 'must name a Worker other than this estate\'s runtime');
   }
   for (const [k, v] of Object.entries(r.home?.vars ?? {})) {
@@ -141,6 +145,15 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
     else if (d.homeProvider !== 'cloudflare') bad(`home.vars.${k}`, 'only a Cloudflare Home has a generated config to carry it');
     else text('home.vars', k, v);
   }
+  const services = r.home?.services;
+  if (services !== undefined && (!services || typeof services !== 'object' || Array.isArray(services))) bad('home.services', 'must be a map of binding names to Workers');
+  for (const [key, service] of Object.entries(services ?? {})) {
+    if (key !== 'PRIVATE_AGENT_GATE') bad(`home.services.${key}`, 'is not a release service binding of the Home');
+    else if (d.homeProvider !== 'cloudflare' || service !== `${d.id}-private-agent`) bad('home.services.PRIVATE_AGENT_GATE', 'must name the private agent service of this Cloudflare estate');
+  }
+  const required = r.home?.vars?.AP_PRIVATE_AGENT_REQUIRED;
+  if ((required !== undefined || services?.PRIVATE_AGENT_GATE !== undefined) && (required !== '1' || !services?.PRIVATE_AGENT_GATE))
+    bad('home.vars.AP_PRIVATE_AGENT_REQUIRED', 'declare 1 together with PRIVATE_AGENT_GATE');
   for (const [where, vars] of [['runtime', r.runtime?.vars], ['home', r.home?.vars]] as const) {
     const v = vars?.FEDERATED_PROTECTED_NAMING;
     if (v !== undefined && v !== 'true' && v !== 'false') bad(`${where}.vars.FEDERATED_PROTECTED_NAMING`, 'is true or false');
@@ -623,6 +636,9 @@ export const townVarsFromDeployment = (dep: Deployment): { vars: Record<string, 
     if (v && typeof v === 'object') vars[name] = JSON.stringify(v);
     else missing.push(`${name} (${key})`);
   }
+  // The account core this deployment replaced in place (Ring 0 spec 447): accounts its factory made keep their addresses.
+  const before = (dep.previousGeneration as Record<string, unknown> | undefined)?.agentAccountFactory;
+  if (typeof before === 'string' && /^0x[0-9a-fA-F]{40}$/.test(before)) vars.PREVIOUS_ACCOUNT_FACTORIES = before;
   // Present only when the town's paymaster verifies signatures; absent is a setting too (no service), never "missing".
   const pm = paymasterServiceForDeployment(dep);
   if (pm) vars.PAYMASTER_SERVICE = pm;
@@ -741,7 +757,7 @@ const TOWN_EXACT = new Set([
   'AP_RUNTIME_AGENT', 'ARD_REGISTRY_ORIGIN', 'CHAIN_ID', 'COMPOSER_MAX_TOKENS', 'CONTRACTS_GENERATION',
   'CUSTODY_POLICY', 'DELEGATION_MANAGER', 'DEMO_SSO_AUD', 'DIGEST_BINDING_ENFORCER', 'ENTRY_POINT',
   'FEDERATION_DOORS', 'INFERENCE_URL', 'KB_RETRIEVAL', 'MOCK_USDC', 'ONTOLOGY_TERM_REGISTRY', 'PAYLOAD_CLASSES_ENFORCER', 'TREASURY_SPEND_POLICY',
-  'OPS_RECORDS_DEFAULT', 'PAYMASTER', 'PAYMASTER_SERVICE', 'PAYMASTER_VERIFYING_SIGNER', 'PAYMENT_ENFORCER',
+  'OPS_RECORDS_DEFAULT', 'PAYMASTER', 'PREVIOUS_ACCOUNT_FACTORIES', 'PAYMASTER_SERVICE', 'PAYMASTER_VERIFYING_SIGNER', 'PAYMENT_ENFORCER',
   'PERMISSIONLESS_SUBREGISTRIES', 'PERMISSIONLESS_SUBREGISTRY', 'PRICED_SUBREGISTRIES', 'PROFILE_RESOLVER',
   'PUBLIC_GRAPH_URL', 'QUORUM_ENFORCER', 'RECEIPT_ANCHOR_REGISTRY', 'RESOLVE_CONTEXT_DEFAULT',
   'SA_BUDGET_LIMIT_UNITS', 'TIMESTAMP_ENFORCER', 'UNIVERSAL_SIGNATURE_VALIDATOR', 'VALUE_ENFORCER',

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { badgeFromVaultRecord, revokedDigests, jwtIssuer, accountAddress, humanCredentialType, w3cBadge, isCredentialRecordType } from './credential-badges';
+import { badgeFromVaultRecord, revokedDigests, jwtIssuer, accountAddress, humanCredentialType, w3cBadge, isCredentialRecordType, organizationMembershipBadge } from './credential-badges';
 
 const MEMBER = '0x1111111111111111111111111111111111111111';
 const ORG = '0x2222222222222222222222222222222222222222';
@@ -47,6 +47,22 @@ describe('a validated registration', () => {
     claims: { name: 'First Responders', registrationNumber: '19871088654', validator: MEMBER, validatorName: 'Vera Vetter', validatedBy: 'Salt Exchange' } };
   const claim = (number: string) => w3cBadge({ hash: '0xc1', type: 'StateRegistrationCredential',
     document: { issuer: `did:pkh:eip155:34348:${ORG}`, validFrom: '2026-12-01T00:00:00Z', credentialSubject: { statement: 'Registered.', claims: { registrationNumber: number } } } });
+  it('keeps account memberships out of full reads and web registration checks, even for unsupported profiles', () => {
+    const prefix = 'credential.received:organization:';
+    for (const profile of ['ap-account-v1', 'ap-sa-v1']) {
+      const t = prefix + profile + ':' + D;
+      expect(isCredentialRecordType(t)).toBe(false);
+      expect(receivedBadge(t, draft, true)).toBeNull();
+      expect(organizationMembershipBadge(t)).toEqual({
+        id: t, kind: 'account', title: 'Organization membership record', status: 'stored', basis: expect.stringContaining('has not opened'),
+      });
+    }
+    for (const suffix of ['web:' + D, 'ap-account-v1:' + D + ':extra', 'ap-sa-v1:', 'ap-sa-v1:0x' + '0'.repeat(64)]) {
+      expect(isCredentialRecordType(prefix + suffix)).toBe(false);
+      expect(receivedBadge(prefix + suffix, draft, true)).toBeNull();
+      expect(organizationMembershipBadge(prefix + suffix)).toBeNull();
+    }
+  });
   it('is read as a credential family and names its validator', () => {
     const t = `credential.received:${D}`;
     expect(isCredentialRecordType(t)).toBe(true);

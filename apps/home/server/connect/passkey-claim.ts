@@ -9,7 +9,8 @@
 // re-verifies `hasPasskey` and the ERC-1271 proof of possession before issuing anything.
 //
 // Not yet mined ⇒ 409, and the page asks again; never recorded on a promise.
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
+import { custodyChangeGuard } from '../_lib/custody-change';
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import type { Address, Hex, CredentialPrincipal } from '@agenticprimitives/types';
 import type { FnContext } from '../_lib/server-broker';
@@ -26,7 +27,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const digest = (body?.credentialIdDigest ?? '') as Hex;
   const agent = (body?.agent ?? '') as Address;
   if (!/^0x[0-9a-fA-F]{64}$/.test(digest) || !/^0x[0-9a-fA-F]{40}$/.test(agent)) return json({ error: 'credentialIdDigest (32-byte) + agent (address) required' }, 400);
-  const accounts = new AgentAccountClient({ rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL), chainId: CHAIN_ID, entryPoint: CONTRACTS.entryPoint, factory: CONTRACTS.agentAccountFactory });
+  const refused = await custodyChangeGuard(env, toCanonicalAgentId(CHAIN_ID, agent));
+  if (refused) return refused;
+  const accounts = new HomeAccountClient({ rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL), chainId: CHAIN_ID, entryPoint: CONTRACTS.entryPoint, factory: CONTRACTS.agentAccountFactory });
   let holds = false;
   try { holds = await accounts.hasPasskey(agent, digest); } catch (e) { return json({ error: `the chain could not be read: ${e instanceof Error ? e.message : String(e)}` }, 502); }
   if (!holds) return json({ error: 'the agent does not hold this passkey on chain yet — finish the move at your old Home, then try again' }, 409);

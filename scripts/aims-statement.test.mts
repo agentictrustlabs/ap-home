@@ -1,6 +1,6 @@
 // aims-w2 H13 — the AIMS conformance statement is generated from the estate declaration, the pinned deployment record and
 // the chain, by Ring 0's generator. Run: pnpm exec tsx --test scripts/aims-statement.test.mts
-// Real: the generator (registry-kit/conformance), the estate declarations, the pinned generation-4 records, the standards
+// Real: the generator (registry-kit/conformance), the estate declarations, the pinned deployment records, the standards
 // lock, the estate-shape checks. Stand-in: the chain (a reader answering what faithchain's timelock answered on
 // 2026-12-04, getMinDelay = 86400, at a fixed block).
 import { test } from 'node:test';
@@ -36,7 +36,7 @@ const base = { root: ROOT, now: NOW, chain: chain() };
 test('faithnet: an honest claimable:false statement, every blocker named, from the declaration and the record', async () => {
   const s = await generateEstateStatement({ ...base, declarationFile: 'estates/faithnet.estate.json' });
   assert.equal(s.estate, 'eip155:34348:0xB3a7038efc6c4ED12cF9C633a59A215Ca0F82A2e');
-  assert.deepEqual(s.subject, { chainId: 34348, deployment: 'faithchain-generation-4' });
+  assert.deepEqual(s.subject, { chainId: 34348, deployment: 'faithchain-5-generation-5' });
   assert.equal(s.claimable, false);
   assert.deepEqual(s.blockedBy, ['persona-signing', 'single-key-or-weak-governance', 'operational-keys', 'raw-digest-signing', 'unaudited-generation', 'preview-durable-resume', 'missing-adapter', 'http-signature-default-profile', 'undemonstrated-requirement']);
   // The deployer gave up every seat on 2026-12-16; what still weakens this chain's governance is named.

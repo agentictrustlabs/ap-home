@@ -63,11 +63,12 @@ import { DEPLOYMENT_EPOCH } from '../lib/chain';
 import { partnerReviewRequest } from '../lib/partner-review';
 import { restoreSavedSession, shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
-import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, personPlanesComing, personPlanesInPlace, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
+import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, personPlanesComing, personPlanesInPlace, moveStewardedAgents, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
 import { namesRoot } from '../lib/rooted-naming';
+import { OWNER_CHOOSES_HOME_ROUTE, PRIVATE_HOME_CREDENTIALS } from '../lib/home-routing';
 import { ESTATE_NAME, NEW_PERSON_TLD } from '../lib/domain';
 import { readLocalHomeSession, SESSION_STORAGE_KEY } from '../lib/home-session';
 export const SESSION_KEY = SESSION_STORAGE_KEY;
@@ -252,7 +253,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       await inPlace; // her agents are listed from her vault
       const r = await refreshStewardedGrantCoverage({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
       for (const f of r.failed) console.warn(`[interactions] ${f.agent}: grant coverage not refreshed:`, f.error);
+      const m = await moveStewardedAgents({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
+      for (const f of m.failed) console.warn(`[contracts] ${f.agent}: not updated to the current contracts yet:`, f.error);
     })().catch(() => undefined);
+    // Legacy routing only. Spec 470 keeps the choice independent of login, repair and recovery.
     // WHOSE ESTATE THIS AGENT IS ON, said on chain (`atl:estate` = this Home's estate agent name). Every
     // estate on the chain shares the name registry, so without it a relying app handed this person's name
     // cannot tell which Home custodies them — and a wrong guess mints a second identity for the same
@@ -262,7 +266,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // passkey or wallet home is not surprised by a signature prompt on a page load — it declares at its
     // next deliberate ceremony instead.
     void (async () => {
-      if (!ESTATE_NAME) return;
+      if (OWNER_CHOOSES_HOME_ROUTE || !ESTATE_NAME) return;
       const memo = `ap-estate-declared:${addr.toLowerCase()}:${ESTATE_NAME}`;
       try { if (localStorage.getItem(memo) === '1') return; } catch { /* storage blocked */ }
       const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
@@ -299,10 +303,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // A NEW person's was already begun when her agent was made (home/onboarding.ts): it is not made twice, and the
     // request that keeps the credentials does not wait for it.
     const begun = estateCredentialsBegun(session.token);
-    const early = begun ? null : requestEstateCredentials(session.token, 'connect', 0, true).catch(() => null);
+    const early = PRIVATE_HOME_CREDENTIALS || begun ? null : requestEstateCredentials(session.token, 'connect', 0, true).catch(() => null);
     void Promise.all([vaultReady, interactionsReady]).then(async () => {
       if (!active) return;
       setPreparedSession(session);
+      // Private return, recovery and repair still prepare the vault. None may
+      // turn the absence of an early request into an automatic retry.
+      if (PRIVATE_HOME_CREDENTIALS) return;
       // Ring 0 spec 465 §6.3: one request, right after sign-in, for the credentials this estate issues (Estate Member,
       // and Email Verified from the sign-in code's receipt, which is good for five minutes). Nothing for the person to
       // do, safe to repeat, and an estate that issues none answers that it does not. The Credentials page shows it.

@@ -1,0 +1,242 @@
+// Spec 470 T25. Real local factory and verifier. Simulate the trusted broker
+// after the email challenge, the encrypted record store and resource consent.
+import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import { expect, it, vi } from 'vitest';
+import { createWalletClient, http, sha256, stringToHex, toHex, type Hex } from 'viem';
+import { foundry } from 'viem/chains';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { buildMessage } from '@agenticprimitives/connect-auth/siwe';
+import { LocalAesProvider } from '@agenticprimitives/key-custody';
+import type { SealedEnvelope } from '@agenticprimitives/vault';
+import type { PrivateAgentAction, PrivateAgentLogin } from '@ap-home/shared/private-agent';
+import { createPrivateAgentGate, type PrivateAgentPorts } from '../src/private-agent-gate.js';
+import { privateAgentVault } from '../src/private-agent-vault.js';
+import { privateAgentCustodian } from '../src/private-agent-custodian.js';
+import { realChainEnv } from './helpers/audit-store.js';
+import { openEmailHome } from './private-agent-home.js';
+import { testMembershipSql } from './organization-member-sql.js';
+
+const core = process.env.AP_ISSUER_CORE;
+const load = (file: string) => import(/* @vite-ignore */ pathToFileURL(resolve(core!, file)).href);
+const lower = (v: string) => v.toLowerCase() as Hex;
+const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
+const address = () => lower(privateKeyToAccount(generatePrivateKey()).address);
+
+it.runIf(core)('reconnects reserved people, honors private withdrawal and ends access on deployment', async () => {
+  const { startLocalChain, softPasskey } = await load('packages/chain-state-viem/test/integration/local-chain.ts');
+  const { guardNetwork } = await load('packages/chain-state-viem/test/integration/network-guard.ts');
+  const { holderPolicy } = await load('packages/chain-state-viem/test/integration/holder-policy.ts');
+  const { AgentAccountClient } = await load('packages/agent-account/dist/index.js');
+  const { createPrivateHomeReader } = await load('specs/fixtures/470-private-home-reader.ts');
+  const audit = await realChainEnv();
+  const chain = await startLocalChain();
+  const { pins: { chainId, rpcUrl }, factory, entryPoint, client } = chain;
+  const guard = guardNetwork(rpcUrl);
+  const fetchRpc = globalThis.fetch;
+  let rpcReads = 0, writes = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).replace(/\/$/, '') === rpcUrl.replace(/\/$/, '') && typeof init?.body === 'string') {
+      for (const { method } of [JSON.parse(init.body)].flat()) {
+        if (method === 'eth_sendTransaction' || method === 'eth_sendRawTransaction' || method === 'eth_sendUserOperation') writes++;
+        else rpcReads++;
+      }
+    }
+    return fetchRpc(url, init);
+  };
+  const db = new DatabaseSync(':memory:');
+  try {
+    const manager = await chain.deployDelegationManager();
+    const account = new AgentAccountClient({ chainId, rpcUrl, factory, entryPoint });
+    const agreementDigest = random();
+    const reader = createPrivateHomeReader({ ...await holderPolicy(chain), manager, client, account, agreementDigest });
+    const root = generatePrivateKey(), rows = new Map<string, SealedEnvelope>();
+    const vault = privateAgentVault(chainId, {
+      async readSealed(owner, resource) { return rows.get(owner + '/' + resource) ?? null; },
+      async createOrRead(owner, resource, sealed) {
+        const key = owner + '/' + resource;
+        if (!rows.has(key)) rows.set(key, sealed);
+        return rows.get(key)!;
+      },
+    }, new LocalAesProvider({ sessionSecretHex: random().slice(2) }));
+    const iss = 'https://home.example', aud = 'demo-sso';
+    const custody = { ...audit.env, A2A_CUSTODY_ROOT_KEY: root, A2A_CUSTODY_KMS_BACKEND: 'local-aes',
+      A2A_ALLOW_LOCAL_MASTER_KEY: 'false', A2A_KMS_BACKEND: 'agentic-kms', A2A_RELAYER_KMS_BACKEND: 'agentic-kms' };
+    // The signer checks the runtime backend settings independently.
+    for (const k of ['A2A_CUSTODY_KMS_BACKEND', 'A2A_ALLOW_LOCAL_MASTER_KEY', 'A2A_KMS_BACKEND',
+      'A2A_RELAYER_KMS_BACKEND'] as const) vi.stubEnv(k, custody[k]);
+    vi.stubEnv('A2A_MASTER_PRIVATE_KEY', undefined);
+    vi.stubEnv('A2A_ALLOW_LOCAL_ENVELOPE_KEY', 'false');
+    const custodian: PrivateAgentPorts['custodian'] = subject => privateAgentCustodian(custody, subject);
+    let release = true, interrupt: (() => Promise<void>) | undefined;
+    const ports: PrivateAgentPorts = {
+      issuer: iss, audience: aud, chainId, factory: lower(factory), manager: lower(manager.address), agreementDigest,
+      enforcers: { allowedMethods: address(), allowedTargets: address(), timestamp: address() },
+      sql: testMembershipSql(() => db), now: () => chain.clock.now, vault, reader, custodian,
+      resource: { async displayName({ owner, actor, grant, expires }) {
+        await interrupt?.();
+        return release && owner !== actor && grant && expires > chain.clock.now ? 'Maya' : null;
+      } },
+    };
+    let gate = createPrivateAgentGate(ports);
+    async function email(n: number, rotation = 0): Promise<PrivateAgentLogin> {
+      const hash = sha256(stringToHex('person' + n + '@example.invalid')).slice(2);
+      const key = await custodian({ hash, rotation });
+      const agent = lower((await account.describeAgentAccount({ salt: 0n, custodians: [key.cSub] })).address);
+      return { iss, aud, chainId, agent, proof: { kind: 'email', hash, rotation, nonce: random() } };
+    }
+    const state = (agent: Hex) => gate.state({ iss, chainId, agent });
+    const open = async (input: PrivateAgentLogin) => {
+      const session = await gate.open(input);
+      if (!session || session.agent !== input.agent || session.method !== input.proof.kind)
+        throw Error('Sign-in rejected for ' + input.proof.kind);
+      const { agent } = session;
+      return { agent, act: (command: PrivateAgentAction) => gate.act({ iss, chainId, agent, session: session.session, command }) };
+    };
+    const start = await client.getBlock({ blockTag: 'latest' });
+    const setupWrites = writes; // The local test manager has been deployed.
+    expect(setupWrites).toBeGreaterThan(0);
+    const original = await email(1);
+    if (original.proof.kind !== 'email') throw Error('Unexpected method');
+    await expect(privateAgentCustodian({ ...custody, AUDIT_CHAIN: undefined }, original.proof))
+      .rejects.toThrow('private_custody_audit_unavailable');
+    await expect(privateAgentCustodian({ ...custody, A2A_ALLOW_LOCAL_MASTER_KEY: 'true' }, original.proof))
+      .rejects.toThrow('private_custody_backend_required');
+    expect(await state(original.agent)).toBe('absent');
+    const maya = await open(original);
+    expect(audit.actions()).toEqual(['key-custody.sign']);
+    expect(await state(maya.agent)).toBe('reserved');
+    expect(await gate.open(original)).toBeNull();
+    expect(await gate.open(await email(1, 1))).toBeNull();
+    expect(await gate.open({ ...await email(2), agent: maya.agent })).toBeNull();
+    const challenge = random(), passkey = softPasskey();
+    const pk = await open({ iss, aud, chainId, agent: lower((await account.describeAgentAccount({ salt: 0n, passkey })).address),
+      proof: { kind: 'passkey', x: toHex(passkey.x, { size: 32 }), y: toHex(passkey.y, { size: 32 }),
+        credentialIdDigest: passkey.credentialIdDigest, challenge, signature: await passkey.signDigest(challenge) } });
+    const eoa = privateKeyToAccount(generatePrivateKey()), nonce = random().slice(2);
+    const message = buildMessage({ domain: new URL(iss).host, uri: iss, address: eoa.address, chainId, nonce,
+      statement: 'Sign in to Agentic Connect — proving you control this wallet.', issuedAt: new Date().toISOString() });
+    const siwe = await open({ iss, aud, chainId, agent: lower((await account.describeAgentAccount({ salt: 0n, custodians: [eoa.address] })).address),
+      proof: { kind: 'siwe-eoa', eoa: lower(eoa.address), nonce, message, signature: await eoa.signMessage({ message }) } });
+    gate = createPrivateAgentGate(ports);
+    expect(() => createPrivateAgentGate({ ...ports, audience: 'another-service' })).toThrow('private_agent_configuration_changed');
+    expect(() => createPrivateAgentGate({ ...ports, factory: address() })).toThrow('private_agent_configuration_changed');
+    expect((await open(await email(1))).agent).toBe(maya.agent);
+    const common = await email(1);
+    expect((await Promise.all([gate.open(common), gate.open(common)])).filter(Boolean).length).toBe(1);
+    type Person = Awaited<ReturnType<typeof open>>;
+    const give = (from: Person, to: Person) => from.act({ action: 'delegate', delegate: to.agent, displayName: 'Maya', confirm: true });
+    async function grant(from: Person, to: Person) {
+      const result = await give(from, to);
+      if (result?.action !== 'delegate' || result.record.delegate !== to.agent) throw Error('Private grant rejected');
+      return result.record.grant;
+    }
+    const read = (from: Person, to: Person, id: Hex) => to.act({ action: 'read', owner: from.agent, grant: id });
+    expect(await give(pk, maya)).toBeNull();
+    const id = await grant(maya, pk);
+    expect(await give(maya, pk)).toBeNull();
+    expect(await read(maya, siwe, id)).toBeNull();
+    release = false;
+    expect(await read(maya, pk, id)).toBeNull();
+    release = true;
+    const replies = await Promise.all([read(maya, pk, id), read(maya, pk, id)]);
+    expect(replies.filter(Boolean)).toEqual([{ action: 'read', displayName: 'Maya' }]);
+    expect(await read(maya, pk, id)).toBeNull();
+    const stop = await grant(maya, siwe);
+    interrupt = async () => { expect((await maya.act({ action: 'withdraw', grant: stop }))?.action).toBe('withdraw'); };
+    expect(await read(maya, siwe, stop)).toBeNull();
+    interrupt = undefined;
+    gate = createPrivateAgentGate(ports);
+    expect(await read(maya, siwe, stop)).toBeNull();
+    expect(await maya.act({ action: 'summary' })).toMatchObject({ grants: [] });
+    // Use wall time for the broker's real cookie lifetime. The reader still
+    // observes only Anvil's controlled block clock.
+    const homeGate = createPrivateAgentGate({ ...ports, now: () => Math.floor(Date.now() / 1000) });
+    const home = (ordinal: number) => openEmailHome({ gate: homeGate, ordinal, resolve: async hash => {
+      const k = await custodian({ hash, rotation: 0 });
+      return lower((await account.describeAgentAccount({ salt: 0n, custodians: [k.cSub] })).address);
+    } });
+    expect((await home(1)).agent === maya.agent).toBe(true);
+    const fresh = await home(3);
+    expect((await home(3)).agent === fresh.agent).toBe(true);
+    if (process.env.AP_PRIVATE_TIMINGS === '20') {
+      const times: Record<string, number[]> = {};
+      async function time<T>(step: string, run: () => Promise<T>) {
+        const before = performance.now(), reads = rpcReads;
+        const value = await run();
+        (times[step] ??= []).push(performance.now() - before);
+        (times[step + 'Reads'] ??= []).push(rpcReads - reads);
+        return value;
+      }
+      for (let i = 100; i < 120; i++) {
+        const primary = await time('broker', () => home(i + 200));
+        const returning = await time('reconnect', () => home(i + 200));
+        expect(returning.agent === primary.agent).toBe(true);
+        (times.verifyToSummary ??= []).push(primary.elapsedMs);
+        (times.reconnectToSummary ??= []).push(returning.elapsedMs);
+        const first = await time('first', async () => open(await email(i)));
+        const again = await time('return', async () => open(await email(i)));
+        expect(first.agent).toBe(again.agent);
+        const key = await time('grant', () => grant(first, siwe));
+        expect(await time('read', () => read(first, siwe, key))).toEqual({ action: 'read', displayName: 'Maya' });
+      }
+      process.stdout.write('Private trial milliseconds ' + JSON.stringify(times) + '\n');
+    }
+    if (process.env.AP_PRIVATE_SIGNINS === '2000') {
+      // One local station, independent synthetic broker stores per person.
+      // Count complete server-side ceremonies, never print the identities.
+      const ids = new Set<Hex>(), milliseconds: number[] = [];
+      const signed = audit.actions().length;
+      const first = performance.now(), readStart = rpcReads;
+      for (let batch = 0; batch < 250; batch++) {
+        const opened = await Promise.all(Array.from({ length: 8 }, (_, i) => home(10000 + batch * 8 + i)));
+        for (const result of opened) { ids.add(result.agent); milliseconds.push(result.elapsedMs); }
+      }
+      const elapsedMs = performance.now() - first, reads = rpcReads - readStart;
+      expect(ids.size).toBe(2000);
+      expect(audit.actions().length - signed).toBe(2000);
+      milliseconds.sort((a, b) => a - b);
+      process.stdout.write('Private Home cohort ' + JSON.stringify({ distinct: ids.size, concurrency: 8, elapsedMs,
+        reads, writes: writes - setupWrites, p50: milliseconds[999], p95: milliseconds[1899] }) + '\n');
+    }
+    for (const { agent } of [maya, pk, siwe]) expect(await client.getCode({ address: agent })).toBeUndefined();
+    expect((await client.getBlock({ blockTag: 'latest' })).hash === start.hash).toBe(true);
+    expect(writes - setupWrites).toBe(0);
+    if (process.env.AP_PRIVATE_TIMINGS === '20') {
+      // A changing head forces infrastructure rechecks. Mining these empty
+      // blocks is test setup, outside the timing of each code submission.
+      const samples: number[] = [], reads: number[] = [];
+      for (let i = 0; i < 20; i++) {
+        await chain.settle();
+        const rpcStart = rpcReads;
+        samples.push((await home(i + 500)).elapsedMs);
+        reads.push(rpcReads - rpcStart);
+      }
+      expect(writes - setupWrites).toBe(0);
+      process.stdout.write('Private new blocks ' + JSON.stringify({ samples, reads }) + '\n');
+    }
+    await chain.later(901);
+    expect(await maya.act({ action: 'summary' })).toBeNull();
+    const again = await open(await email(1));
+    if (original.proof.kind !== 'email') throw Error('Unexpected sign-in kind');
+    const key = await custodian(original.proof);
+    const plan = await account.describeAgentAccount({ salt: 0n, custodians: [key.cSub] }, again.agent);
+    const wallet = createWalletClient({ chain: foundry, transport: http(rpcUrl) });
+    const [payer] = await wallet.getAddresses();
+    if (!payer || chainId !== foundry.id) throw Error('Requires local Anvil');
+    await wallet.sendTransaction({ account: payer, to: factory, data: plan.factoryCalldata });
+    await chain.settle();
+    expect(await state(again.agent)).toBe('deployed');
+    expect(await again.act({ action: 'summary' })).toBeNull();
+    expect(await gate.open(await email(1))).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+    globalThis.fetch = fetchRpc;
+    guard.restore();
+    await chain.stop();
+    db.close();
+    audit.d.sqlite.close();
+    expect(guard.refused).toEqual([]);
+  }
+}, process.env.AP_PRIVATE_SIGNINS === '2000' ? 600000 : 180000);

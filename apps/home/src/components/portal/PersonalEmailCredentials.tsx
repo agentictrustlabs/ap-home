@@ -11,6 +11,7 @@ import { useEstateCredentials } from '../../home/use-estate-credentials';
 import { CommonsNameCard, usePersonNameRoute } from './naming/CommonsNameCard';
 import { resolveVia } from '../../home/onboarding';
 import { NEW_PERSON_TLD } from '../../lib/domain';
+import { PRIVATE_HOME_CREDENTIALS } from '../../lib/home-routing';
 
 // A profile and the linked channels can contain different addresses. Keep
 // either source usable if the other is unavailable.
@@ -23,11 +24,19 @@ async function savedEmails(person: Address) {
   return [...new Set(email ? [...addresses, email] : addresses)];
 }
 
-export function PersonalEmailCredentials({ onConnect = false, layout }: {
+type Props = {
   onConnect?: boolean;
   /** The Credentials page on an estate that issues its own credentials places the ceremony's parts in its cards. */
   layout?: (parts: FederationParts) => ReactNode;
-}) {
+};
+
+export function PersonalEmailCredentials(props: Props) {
+  // A post-login prompt can also trigger the Commons Estate Member join.
+  if (PRIVATE_HOME_CREDENTIALS && props.onConnect) return null;
+  return <EmailCredentials {...props} />;
+}
+
+function EmailCredentials({ onConnect = false, layout }: Props) {
   const { session, profile, agentAddress, agentDeployed, agentName, credentialCheckReady, signInEmail, refreshProfile } = useSession();
   // The prompt after sign-in (`onConnect`) offers the federation's Email Verified. An estate that issues its own from
   // the sign-in code has nothing to prompt for: the Home has already asked. Read only for that prompt.

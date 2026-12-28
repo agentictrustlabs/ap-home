@@ -3,10 +3,11 @@ import {
   challengeLifetime,
   mandateData,
   mandateLifetime,
-  networkHost,
+  ap3Network, faithnetNetwork,
   type NetworkMandate,
 } from '@ap-home/shared/network-mandate';
 import { hashTypedData, type Hex } from 'viem';
+import { CHAIN_ID } from './chain';
 import { ensureCsrfToken, csrfHeaders } from '../csrf';
 
 interface Challenge {
@@ -56,7 +57,8 @@ export function verifiedDigest(owner: string, challenge?: Challenge, now = Date.
     m &&
     /^0x[a-f0-9]{40}$/.test(m.owner) &&
     m.owner === owner.toLowerCase() &&
-    challenge.endpoint === networkHost + '/network/peer' &&
+    (CHAIN_ID === ap3Network.chainId || CHAIN_ID === faithnetNetwork.chainId) &&
+    challenge.endpoint === (CHAIN_ID === ap3Network.chainId ? ap3Network.runtime : faithnetNetwork.runtime) + '/network/peer' &&
     m.endpoint === challenge.endpoint &&
     typeof m.keyId === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(m.keyId) &&
@@ -70,7 +72,7 @@ export function verifiedDigest(owner: string, challenge?: Challenge, now = Date.
     challenge.expiresAt === m.validFrom + challengeLifetime &&
     challenge.validUntil === m.expiresAt &&
     m.expiresAt === m.validFrom + mandateLifetime &&
-    hashTypedData(mandateData(34348, m)) === challenge.digest
+    hashTypedData(mandateData(CHAIN_ID, m)) === challenge.digest
   )
     return challenge.digest;
   throw new NetworkConsentError('Expired or invalid network authorization. Check access again to get a fresh request.');

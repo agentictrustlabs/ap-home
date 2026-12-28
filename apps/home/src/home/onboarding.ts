@@ -6,6 +6,8 @@
 // (this device), a wallet (SIWE/EOA custodian), or Google (a per-subject KMS-derived custodian
 // the server signs with — see spec 235). The operations are via-parameterized so the journey
 // branches on the chosen credential.
+import { OWNER_CHOOSES_HOME_ROUTE } from '../lib/home-routing';
+import { PREVIOUS_GENERATION } from '../lib/chain';
 import { rememberAppRequest } from '../lib/app-request';
 import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
@@ -23,6 +25,7 @@ import {
   signupWithName,
   signupWalletNoName,
   passkeySignHash,
+  moveAccountIfNeeded,
   googleSignHash,
   connectCustodianCached,
   approveGrantHashes,
@@ -431,7 +434,7 @@ async function bornWithPlaybook(agent: string, auth?: Auth): Promise<boolean> {
  * declared leaves the agent saying nothing, which readers already treat as "unknown", never as a default.
  */
 export async function declareEstateIfConfigured(agent: Address, via: Via, auth?: Auth): Promise<void> {
-  if (!ESTATE_NAME) return; // this Home declares no estate; a reader is told so rather than guessing
+  if (OWNER_CHOOSES_HOME_ROUTE || !ESTATE_NAME) return; // this Home declares no estate; a reader is told so rather than guessing
   try {
     const signHash = await signHashFor(via, agent, auth);
     const r = await declareEstate(agent, ESTATE_NAME, signHash);
@@ -515,7 +518,9 @@ export async function secureHome(
  * FREE. The member is name-free after onboarding and claims a public handle LATER, by choice, via
  * the portal's ClaimPublicNameCard (`claimName`). Returns a home with an empty `name`.
  */
-export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
+export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via;
+  /** Upgrade the explicitly chosen private email agent. Never claim a name from a previous visit. */
+  reservedEmailAgent?: Address; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
   /** The caller stays on this page and opens the session next: a new agent's vault key and grant may land after that. The
    *  session waits for them (`personPlanesComing`) before anything reads or writes her vault. */ planesLater?: boolean } = {}): Promise<Result<{ home: Home }>> {
   if (!auth?.token) return { ok: false, error: 'no custody session' };
@@ -524,7 +529,9 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
   let created = false;
   const out = await secureHomeGoogleNoName(auth.token, undefined, () => { created = true; void beginEstateCredentials(auth.token); });
   if (!out.ok) return { ok: false, error: out.error };
-  const via = opts.claimPendingNameVia ?? 'google';
+  if (opts.reservedEmailAgent && out.agent.toLowerCase() !== opts.reservedEmailAgent.toLowerCase())
+    return { ok: false, error: 'The deployed address differs from the chosen agent.' };
+  const via = opts.reservedEmailAgent ? 'email' : opts.claimPendingNameVia ?? 'google';
   // Beside the name claim below: the planes are signed statements, not the account's transactions.
   const planes = created ? setUpNewPerson(out.agent, via, auth) : null;
   // OPT-IN (email/phone cards only — the Google flows consume `pendingHomeName` themselves): a member
@@ -532,7 +539,7 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
   // like the Google redirect does) gets it claimed here — KMS-signed, zero prompts. Without this the
   // chosen name was silently dropped and the home came out nameless (rich-phone3, 2026-07-10).
   let claimed = '';
-  if (opts.claimPendingNameVia) {
+  if (!opts.reservedEmailAgent && opts.claimPendingNameVia) {
     try {
       const pending = sessionStorage.getItem('pendingHomeName');
       if (pending) {
@@ -603,6 +610,13 @@ export async function openHome(
  *  Exported so portal surfaces (e.g. the spec-257 W4 "Claim your public name" card) can sign a
  *  userOp with the member's CURRENT credential without re-deriving the signer logic. */
 export async function signHashFor(via: Via, sender?: Address, auth?: Auth): Promise<SignHash> {
+  const sign = await credentialSigner(via, sender, auth);
+  // An account made under this estate's earlier contracts moves before it signs anything else (lib/account-generation.ts).
+  if (sender) await moveAccountIfNeeded(sender, sign);
+  return sign;
+}
+
+async function credentialSigner(via: Via, sender?: Address, auth?: Auth): Promise<SignHash> {
   via = (String(via ?? '').toLowerCase() || 'passkey') as Via; // tolerate the display-form via from the session
   if (via === 'wallet') {
     // DEMO ACCOUNTS FIRST: a seeded demo person (Nathan, David…) has a wallet CREDENTIAL but no
@@ -1965,6 +1979,33 @@ export async function refreshStewardedGrantCoverage(input: {
     if (!r.ok) failed.push({ agent: o.agent, error: r.error });
   }
   return { checked: orgs.map((o) => o.agent), failed };
+}
+
+/**
+ * EVERY AGENT A PERSON STEWARDS MOVES WITH THEM (Ring 0 spec 447), on an estate whose contracts were replaced in place.
+ * Treasuries, services, workspaces and teams included: the coverage check above looks at organizations only. An agent
+ * that had storage switched on gets it renewed; one that never did is only moved. Promptless custody only, like the
+ * check above: a device is asked when its owner next uses that agent (`signHashFor` moves it first).
+ */
+export async function moveStewardedAgents(input: {
+  token: string; via: Via; promptless: boolean;
+  list: (token: string) => Promise<Array<{ agent: Address; relationship?: string }>>;
+  sign?: typeof signHashFor; activate?: typeof activateInteractionsIfNeeded;
+  status?: (agent: Address) => Promise<{ granted?: boolean; current?: boolean }>;
+}): Promise<{ failed: Array<{ agent: Address; error: string }> }> {
+  if (!PREVIOUS_GENERATION || !input.promptless) return { failed: [] };
+  const status = input.status ?? (async (a) => (await fetch(`/a2a/interactions/${a.toLowerCase()}/status`)).json());
+  const failed: Array<{ agent: Address; error: string }> = [];
+  for (const { agent } of (await input.list(input.token)).filter((r) => (r.relationship ?? 'steward') === 'steward')) {
+    try {
+      await (input.sign ?? signHashFor)(input.via, agent, { token: input.token });
+      const st = await status(agent);
+      if (!st.granted || st.current !== false) continue;
+      const r = await (input.activate ?? activateInteractionsIfNeeded)(agent, input.via, { token: input.token }, false, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS);
+      if (!r.ok) failed.push({ agent, error: r.error });
+    } catch (e) { failed.push({ agent, error: e instanceof Error ? e.message : String(e) }); }
+  }
+  return { failed };
 }
 
 /**

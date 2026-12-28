@@ -22,6 +22,8 @@ export interface KVNamespace {
    *  Single-use records (an OIDC login attempt, spec 445) are spent through this, never through get + delete. The
    *  Vercel adapter implements it; a KV without it cannot hold a single-use record. */
   take?(key: string): Promise<string | null>;
+  /** Create a permanent generation counter only when no value already exists. */
+  createIfAbsent?(key: string, value: string): Promise<boolean>;
   /** Change or delete a record only if it still has the expected bytes. Replacements keep the original expiry. */
   compareAndSet?(key: string, expected: string, replacement: string | null): Promise<boolean>;
   /** Cloudflare-KV-shaped prefix listing. The Vercel adapter backs it with Upstash SCAN (app/_lib/kv.ts).
@@ -36,6 +38,8 @@ export interface KVNamespace {
 }
 
 export interface Env {
+  /** Spec 470. Optional private service, never a browser-provided URL. */
+  PRIVATE_AGENT_GATE?: import('@ap-home/shared/private-agent').PrivateAgentGate;
   /** ES256 (ECDSA P-256) PRIVATE JWK (JSON string). Secret: `wrangler pages secret put BROKER_PRIVATE_JWK`. */
   BROKER_PRIVATE_JWK: string;
   /** Key id published in the JWKS. */

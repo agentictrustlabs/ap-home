@@ -1,6 +1,6 @@
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { agentsOfEmailHash } from '../../src/lib/kv-indexer';
-import { networkHost, origin } from '@ap-home/shared/network-mandate';
+import { faithnetNetwork, ap3Network, origin } from '@ap-home/shared/network-mandate';
 import type { FnContext, KVNamespace } from '../_lib/server-broker';
 import { sendEmail, emailSendingEnabled, esc } from '../_lib/email-sender';
 import type { InviteCaller } from './org-invite';
@@ -53,7 +53,7 @@ const targetErrors = new Set([
   'network_account_links_unavailable', 'network_workspace_access_required', 'network_workspace_unavailable',
   'network_authority_unavailable', 'network_name_required', 'network_name_unavailable', 'network_storage_unavailable',
 ]);
-async function checkTarget(authorization: string, { owner, name, person }: NetworkInvitationBody) {
+async function checkTarget(networkHost: string, authorization: string, { owner, name, person }: NetworkInvitationBody) {
   const signal = AbortSignal.timeout(24000);
   for (let attempt = 0; ; attempt++) {
     try {
@@ -109,7 +109,9 @@ async function messageInvitation({ request, env }: Context, caller: InviteCaller
   const unconfirmed = () => error(502, 'network_messaging_unconfirmed');
   const options = { method: 'POST', redirect: 'error', cache: 'no-store', credentials: 'omit' } as const;
   const id = 'network-invite:' + hash(JSON.stringify([owner, person, name, operationId]));
-  const senderName = await checkTarget(authorization, body);
+  const site = [faithnetNetwork,ap3Network].find(s => s.home === new URL(request.url).origin);
+  if (!site) return error(403);
+  const senderName = await checkTarget(site.runtime, authorization, body);
   if (typeof senderName !== 'string') return senderName;
   const storageError = () => error(503, 'network_invite_storage_unavailable');
   try {
@@ -126,7 +128,7 @@ async function messageInvitation({ request, env }: Context, caller: InviteCaller
     const url = join + '#connect=' + token;
     const bodyText = `${senderName} would like to connect with you in Salt Exchange. Sign in as ${name} to review this invitation. If you’re new, a steward reviews your membership first. You both choose whether to connect. This link is valid for 14 days.\n\n${url}`;
     try {
-      const result = await fetch(networkHost + '/interactions/' + owner + '/messaging.send', {
+      const result = await fetch(site.runtime + '/interactions/' + owner + '/messaging.send', {
         ...options,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({

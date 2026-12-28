@@ -76,6 +76,10 @@ beforeEach(() => {
     async isRevoked() { return false; },
     authorityReads: observedActReads({ isValidSig: () => true }),
     async vaultTool(_g, toolName, args) {
+      if (toolName === 'list_vault_record') return Response.json({ ok: true, records: [
+        { record_type: 'org.profile', updated_at: '2026-12-01' },
+        { record_type: 'credential.received:organization:ap-account-v1:0x' + 'a'.repeat(64), updated_at: '2026-12-02' },
+      ] });
       if (toolName.includes('entitle')) { entitlementCalls.push({ tool: toolName, args }); return new Response(JSON.stringify({ ok: true, id: 'urn:ap:entitlement:1', entitlements: [] }), { status: 200 }); }
       const r = await tools(toolName, args as Record<string, unknown>);
       return new Response(JSON.stringify(r.body), { status: r.status });
@@ -126,7 +130,9 @@ describe.skipIf(!sqliteAvailable)('steward access through the organization\'s ow
   it('organization lists and the held-agent Library — a steward lists and reads; a non-steward is refused', async () => {
     await call('steward.record.put', STEWARD, { ...asSteward, recordType: 'org.profile', data: { v: 1 } });
     await tools('set_vault_record', { recordType: 'content.artifact.a1', data: { id: 'a1', name: 'notes.md' } });
-    expect((await call('steward.record.list', STEWARD, asSteward)).status).toBe(200);
+    const listing = await call('steward.record.list', STEWARD, asSteward);
+    expect(listing.status).toBe(200);
+    expect(listing.body.records).toEqual([{ record_type: 'org.profile', updated_at: '2026-12-01' }]);
     expect((await call('steward.record.get', STEWARD, { ...asSteward, recordType: 'content.artifact.a1' })).body).toMatchObject({ ok: true, data: { id: 'a1' } });
     expect((await call('steward.record.getMany', STEWARD, { ...asSteward, recordTypes: ['org.profile', 'content.artifact.a1'] })).body).toMatchObject({ ok: true });
     for (const extra of strangerTries()) {

@@ -27,6 +27,7 @@ const r = (why: string) => why;
 /** Interactions ops that are AUTHORITY acts — required, recorded before they run. */
 export const REQUIRED_INTERACTIONS_OPS: Readonly<Record<string, string>> = Object.freeze({
   'grant': r('stores the principal\'s interactions grant (a delegation)'),
+  'internal.holder.organization': r('private organization membership delivery under the holder grant'),
   'internal.holder.grant': r('the holder approved a mailbox-only delegation'),
   'internal.network.authorization': r('activates or removes a scoped personal network signing mandate'),
   'grant.delivery.put': r('stores the delivery grant (a delegation)'),

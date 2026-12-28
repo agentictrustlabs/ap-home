@@ -20,11 +20,13 @@
 // broken one in the authenticator (stable userHandle per (rpId, label)). Subdomain-gated because
 // passkeys are RP-scoped (spec 229 P5): a key created here is only findable on THIS host, so the
 // offer shows only where the member will return.
+import { reservedSignIn, verificationStart } from '../../lib/private-sign-in';
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../../context/session';
 import { WorkingBar } from '../onboarding/WorkingBar';
 import { personPlanesComing, secureHomeNoName, signHashFor } from '../../home/onboarding';
 import { addPasskeyCredential, claimName, fetchProfile } from '../../connect-client';
+import type { HomeLocator } from '../../lib/home-locator';
 import { chainReady } from '../../lib/chain-ready';
 import { CENTRAL_AUTH_DOMAIN, nameLabel } from '../../lib/domain';
 import { seedImpactProfileFields } from '../../profile-store';
@@ -50,7 +52,9 @@ function passkeyOfferHost(homeName: string | null | undefined): boolean {
 /** Set once an invitation's email is verified as its own Home; RecognizedEnroll then lets that session through. */
 export const INVITEE_EMAIL_KEY = 'ap:invitee-email-verified';
 
-export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: {
+export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee, existingOnly }: {
+  /** Recovery never links, claims a name, deploys or falls through to enrollment. */
+  existingOnly?: HomeLocator | 'existing';
   /** Called with the verified address/number once it is LINKED to this home (spec 422 §3.3 records it as a channel). */
   onLinked?: (value: string) => void;
   /** The address an app already knows (an emailed invitation, `login_hint`): filled in for the person. */
@@ -169,13 +173,32 @@ export function EmailAuthCard({ onLinked, initialEmail, autoStart, asInvitee }: 
   const verify = async () => {
     setBusy(true); setErr(null);
     try {
+      if (existingOnly && existingOnly !== 'existing' && existingOnly.expires <= Date.now() / 1000) {
+        throw Error('Your return file expired. Get a fresh one from your other device.');
+      }
+      const started = verificationStart();
       const r = await fetch('/connect/email/verify', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...(session && !asInvitee ? { authorization: `Bearer ${session.token}` } : {}) },
+        headers: { 'content-type': 'application/json',
+          ...(existingOnly ? { 'X-Home-Return': existingOnly === 'existing' ? 'existing' : existingOnly.agent } : {}),
+          ...(!existingOnly && session && !asInvitee ? { authorization: `Bearer ${session.token}` } : {}) },
         body: JSON.stringify({ email: email.trim().toLowerCase(), otp: otp.trim() }),
       });
-      const d = (await r.json().catch(() => ({}))) as { status?: string; token?: string; custody?: boolean; error?: string };
+      const d = (await r.json().catch(() => ({}))) as { status?: string; token?: string; custody?: boolean; error?: string; agent?: string };
+      if (d.status === 'reserved' && existingOnly && existingOnly !== 'existing' &&
+          (existingOnly.expires <= Date.now() / 1000 || !existingOnly.agent.endsWith(':' + d.agent)))
+        throw Error('Could not confirm your return file. Try again with a fresh file.');
+      if (reservedSignIn(d, r.ok, started)) return;
       if (!r.ok) throw new Error(d.error ?? 'verification failed');
+      if (existingOnly) {
+        const profile = d.status === 'issued' && d.token ? await fetchProfile(d.token) : null;
+        if (!d.token || !profile?.agent || !profile.deployed || profile.deployedError ||
+          existingOnly !== 'existing' && (profile.agent.toLowerCase() !== existingOnly.agent || existingOnly.expires <= Date.now() / 1000)) {
+          throw Error('Cannot confirm this agent here. Check your Home and email before trying again.');
+        }
+        await finishSignIn(d.token);
+        return;
+      }
       if (asInvitee) { try { sessionStorage.setItem(INVITEE_EMAIL_KEY, email.trim().toLowerCase()); } catch { /* blocked */ } }
       if (d.status === 'linked') {
         const linked = email.trim().toLowerCase();

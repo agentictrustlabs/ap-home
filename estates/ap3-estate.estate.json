@@ -140,5 +140,23 @@
         "attestation": "0x7847ac71fee0b0709abbd12f9859ab9910dbb79830d52bce2b317f9220fa2eac"
       }
     ]
+  },
+  "releaseBindings": {
+    "runtime": {
+      "vars": {
+        "FEDERATED_HOME_ORIGIN": "https://ap3.agenticprimitives.net"
+      },
+      "services": {
+        "TOWN_FINALITY": "hn-town-finality"
+      }
+    },
+    "home": {
+      "vars": {
+        "AP_PRIVATE_AGENT_REQUIRED": "1"
+      },
+      "services": {
+        "PRIVATE_AGENT_GATE": "ap3-estate-private-agent"
+      }
+    }
   }
 }

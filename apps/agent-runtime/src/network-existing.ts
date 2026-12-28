@@ -1,3 +1,4 @@
+import { networkSite } from '@ap-home/shared/network-mandate';
 // A private display of a relationship the two people already hold. No
 // registration, friendship mutation, grant redemption or social indexing.
 import { delegationOfWire, verifyDelegationWire, type DelegationWireLike } from '@agenticprimitives/a2a';
@@ -45,11 +46,11 @@ const word = (s: unknown): s is Hex => typeof s === 'string' && /^0x[0-9a-f]{64}
 // This verifier validates the relationship without exercising that scope.
 async function liveGrant(env: Env, from: Address, to: Address, grant: unknown, authority: Hex) {
   const w = grant as DelegationWireLike;
+  const site = networkSite(env);
   const dm = env.DELEGATION_MANAGER?.toLowerCase();
   const enforcers = enforcersFromEnv(env as Record<string, string | undefined>);
   if (
-    env.ESTATE_ID !== 'faithnet' ||
-    env.CHAIN_ID !== '34348' ||
+    !site ||
     !person(dm) ||
     !person(enforcers.timestamp) ||
     !person(enforcers.value) ||
@@ -82,13 +83,13 @@ async function liveGrant(env: Env, from: Address, to: Address, grant: unknown, a
   const { validUntil } = decodeTimestampTerms(time.terms);
   const until = Number(validUntil);
   if (!Number.isSafeInteger(until) || time.terms !== encodeTimestampTerms(0, until) || until * 1000 <= Date.now()) return;
-  const digest = hashDelegation(delegationOfWire(w), 34348, dm);
+  const digest = hashDelegation(delegationOfWire(w), site.chainId, dm);
   const live = await verifyDelegationWire({
     wire: w,
     expectedDelegator: from,
     expectedDelegate: to,
     enforcers,
-    checks: { digest: (d) => hashDelegation(d, 34348, dm), ...observedWireChecks(actReadsOf(env)) },
+    checks: { digest: (d) => hashDelegation(d, site.chainId, dm), ...observedWireChecks(actReadsOf(env)) },
   });
   if (live && until * 1000 > Date.now()) return { digest, until };
 }

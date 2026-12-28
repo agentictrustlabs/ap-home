@@ -4,6 +4,7 @@
 // memory: the latest read per session, so the request made right after sign-in and the Credentials page share it.
 import type { MembershipView } from '@ap-home/shared/estate-membership';
 import { ensureCsrfToken, resetCsrf } from '../csrf';
+import { PRIVATE_HOME_CREDENTIALS } from '../lib/home-routing';
 
 export type EstateCredentialsRead =
   /** This estate issues no credential of its own (the runtime said `not_configured`). The page is as it was. */
@@ -85,7 +86,9 @@ let begun: { token: string; request: Promise<EstateCredentialsRead> } | null = n
  * up. Once per session. It is not the request the page shows and nothing waits for it: `finishEstateCredentials` is made
  * when her vault can keep a credential, and the issuer joins it to what this one started. A failure here says nothing.
  */
-export function beginEstateCredentials(token: string): Promise<EstateCredentialsRead> {
+export function beginEstateCredentials(token: string): Promise<EstateCredentialsRead | null> {
+  // Spec 470. Skip before creating a cache entry, CSRF request or background issuance.
+  if (PRIVATE_HOME_CREDENTIALS) return Promise.resolve(null);
   if (begun?.token === token) return begun.request;
   const entry = entryFor(token);
   const request = ask(token, 'connect', true).catch((): EstateCredentialsRead => ({ kind: 'blocked', reason: 'unavailable' })).then((read) => {
@@ -102,7 +105,8 @@ export const estateCredentialsBegun = (token: string): boolean => begun?.token =
 
 /** The request that keeps the credentials, once the vault key and the grant are in place. Whoever sees that first asks;
  *  another caller in this session shares the request in flight or its answer. */
-export function finishEstateCredentials(token: string): Promise<EstateCredentialsRead> {
+export function finishEstateCredentials(token: string): Promise<EstateCredentialsRead | null> {
+  if (PRIVATE_HOME_CREDENTIALS) return Promise.resolve(null);
   const { read, last } = entryFor(token);
   if (last === 'connect' && (read?.kind === 'ready' || read?.kind === 'off')) return Promise.resolve(read);
   return requestEstateCredentials(token, 'connect');

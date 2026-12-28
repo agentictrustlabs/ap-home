@@ -11,8 +11,12 @@ vi.mock('../_lib/email-sender', () => ({
 }));
 const kms = { answer: { ok: false, reason: 'unset' } as { ok: true; agentId: string } | { ok: false; reason: string }, calls: 0 };
 vi.mock('../_lib/kms-resolve', () => ({ resolveKmsAgent: async () => { kms.calls++; return kms.answer; } }));
+// The email link test below has an existing deployed recipient. The mutation
+// reader itself is exercised separately with real and absent account observations.
+vi.mock('../_lib/custody-change', () => ({ custodyChangeGuard: async () => null }));
 vi.mock('../_lib/retired-facet', () => ({ retiredFacet: async () => false }));
 
+import type { PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import { generateBrokerKeypair, mintAgentSession } from '@agenticprimitives/connect';
 import { onRequestPost as start } from './email-start';
 import { onRequestPost as verify } from './email-verify';
@@ -38,6 +42,11 @@ function kv() {
     get: async (k: string) => m.get(k) ?? null,
     put: async (k: string, v: string) => void m.set(k, v),
     delete: async (k: string) => void m.delete(k),
+    compareAndSet: async (k: string, expected: string, value: string | null) => {
+      if (m.get(k) !== expected) return false;
+      if (value === null) m.delete(k); else m.set(k, value);
+      return true;
+    },
     incr: async (k: string) => { const n = Number(m.get(k) ?? 0) + 1; m.set(k, String(n)); return n; },
     list: async () => ({ keys: [...m.keys()].map((name) => ({ name })), list_complete: true }),
     ttl: async (_key: string): Promise<number | null> => null,
@@ -413,5 +422,221 @@ describe('sign-in without the binding', () => {
     expect(sent).toHaveLength(1);
     expect((await answer(env, sent[0]!.code)).status).toBe(200);
     expect(s.state.checks).toHaveLength(0);
+  });
+});
+
+describe('spec 470 private return by email', () => {
+  const returning = (env: Env, otp: string, expected: string) => {
+    const request = req('/connect/email/verify', { email: EMAIL, otp });
+    request.headers.set('x-home-return', expected);
+    return verify({ request, env } as never);
+  };
+  for (const path of ['mailbox', 'legacy'] as const) {
+    it(path + ' requires a correct code and existing address before opening the requested agent', async () => {
+      const svc = await service();
+      const env = path === 'mailbox' ? await bound(svc) : await baseEnv();
+      const nextCode = async () => {
+        expect((await begin(env)).status).toBe(200);
+        return path === 'mailbox' ? svc.mailed.at(-1)! : sent.at(-1)!.code;
+      };
+      const code = await nextCode();
+      expect((await returning(env, wrong(code), AGENT)).status).toBe(400);
+      expect((await returning(env, code, AGENT)).status).toBe(409);
+      expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBeNull();
+      expect(keys(env, 'recognition:')).toHaveLength(0);
+      expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+      expect(keys(env, 'mailbox-confirmation:')).toHaveLength(0);
+      // A deliberate ordinary sign-in establishes the account for this test.
+      expect((await answer(env, await nextCode())).status).toBe(200);
+      const refused = await returning(env, await nextCode(), OTHER_AGENT);
+      expect(refused.status).toBe(409);
+      expect(refused.headers.get('set-cookie')).toBeNull();
+      expect(await refused.json()).not.toHaveProperty('token');
+      expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBe(AGENT);
+      for (const expected of [AGENT, 'existing']) {
+        const r = await returning(env, await nextCode(), expected);
+        expect(r.status).toBe(200);
+        expect(await r.json()).toMatchObject({ status: 'issued', via: 'email', custody: true });
+      }
+    });
+  }
+});
+
+describe('private email sign-in', () => {
+  async function privateHome(challenge = false, explicit = false) {
+    const s = await service();
+    const env = challenge ? await bound(s) : await baseEnv();
+    const gate = {
+      state: vi.fn(async () => 'absent'),
+      open: vi.fn(async (q: PrivateAgentLogin): Promise<unknown> => ({
+        agent:q.agent, session:'0x' + '34'.repeat(32), method:'email', expires:Math.floor(Date.now()/1000)+120,
+      })),
+    };
+    env.PRIVATE_AGENT_GATE = gate;
+    const request = (path: string, body: object, mode = explicit, origin = ORIGIN) => {
+      const r = req(path,body);
+      r.headers.set('origin',origin);
+      r.headers.set('content-type','application/json');
+      if (mode) r.headers.set('x-home-private','reserved-v1');
+      return {request:r,env} as never;
+    };
+    const send = async () => {
+      expect((await start(request('/connect/email/start',{email:EMAIL}))).status).toBe(200);
+      return challenge ? s.mailed.at(-1)! : sent.at(-1)!.code;
+    };
+    const check = (otp: string, mode = explicit, origin = ORIGIN) =>
+      verify(request('/connect/email/verify',{email:EMAIL,otp},mode,origin));
+    const returning = (otp: string, expected: string) => {
+      const ctx = request('/connect/email/verify',{email:EMAIL,otp}) as {request:Request};
+      ctx.request.headers.set('x-home-return',expected);
+      return verify(ctx as never);
+    };
+    return { env,gate,send,check,returning,request, lastCode:()=>challenge?s.mailed.at(-1)!:sent.at(-1)!.code };
+  }
+
+  async function fullHome(challenge: boolean) {
+    const f = await privateHome(challenge, true);
+    const agent = AGENT.split(':')[2]!;
+    const active = '0x'+'56'.repeat(32);
+    f.gate.state.mockResolvedValue('reserved');
+    const act = vi.fn(async (q: {command:{action:string}}):Promise<unknown> => q.command.action === 'logout'
+      ? {action:'logout'} : {action:'summary',agent,chainId:34348,method:'email',expires:Math.floor(Date.now()/1000)+120,grants:[]});
+    Object.assign(f.gate,{act});
+    const setup = (otp?:string, headers:Record<string,string>={}) => {
+      const c = f.request(otp ? '/connect/email/verify' : '/connect/email/start',{email:EMAIL,otp}) as {request:Request};
+      for (const [k,v] of Object.entries({'x-home-setup':'deploy-v1','x-home-agent':agent,cookie:'__Host-ap-private='+agent+'.'+active,...headers})) c.request.headers.set(k,v);
+      return c as never;
+    };
+    const beginSetup = async () => {
+      expect((await start(setup())).status).toBe(200);
+      expect(JSON.stringify([...f.env.AUTH_CODES.m])).not.toContain(active);
+      return f.lastCode();
+    };
+    return {...f,act,setup,beginSetup,agent};
+  }
+  for (const challenge of [true,false]) it('binds full Home to the private session, fresh code and approved actor',async()=>{
+    const {gate,env,setup,send,check,beginSetup,agent,act} = await fullHome(challenge);
+    expect((await verify(setup(await send()))).status).toBe(403);
+    const code=await beginSetup();
+    expect((await check(code)).status).toBe(403);
+    expect((await check(code,false)).status).toBe(403);
+    for(const headers of [{'x-home-agent':OTHER_AGENT.split(':')[2]!},{cookie:'__Host-ap-private='+agent+'.0x'+'23'.repeat(32)},
+      {'x-home-return':'existing'},{authorization:'Bearer invalid'},{'x-home-setup':'unknown'},{cookie:''}] as Record<string,string>[])
+      expect((await verify(setup(code,headers))).status).toBe(403);
+    expect(gate.open).not.toHaveBeenCalled();
+    expect(await readEmailFacet(env.AUTH_CODES,EMAIL)).toBeNull();
+    const accepted = await verify(setup(code));
+    expect(await accepted.json()).toMatchObject({status:'issued',setup:true,agent,custody:true,via:'email',token:expect.any(String)});
+    expect(gate.open).toHaveBeenCalledOnce();
+    expect(act).toHaveBeenCalledWith(expect.objectContaining({session:'0x'+'34'.repeat(32),command:{action:'logout'}}));
+    expect(await readEmailFacet(env.AUTH_CODES,EMAIL)).toBe(AGENT);
+    if(challenge) expect(await readMailboxReceipt(env.AUTH_CODES,env as never,AGENT)).toBeTruthy();
+    expect((await verify(setup(code))).ok).toBe(false);
+  });
+  it('never hands off an unapproved agent, a lost session, a missing reservation or a refused proof',async()=>{
+    const {env,gate,act,setup,beginSetup} = await fullHome(true);
+    const code=await beginSetup();
+    act.mockResolvedValueOnce(null);
+    expect((await verify(setup(code))).status).toBe(403);
+    kms.answer={ok:true,agentId:OTHER_AGENT};
+    expect((await verify(setup(code))).status).toBe(403);
+    kms.answer={ok:true,agentId:AGENT};
+    gate.state.mockResolvedValueOnce('absent');
+    expect((await verify(setup(await beginSetup()))).status).toBe(403);
+    expect(gate.open).not.toHaveBeenCalled();
+    gate.open.mockResolvedValueOnce(null);
+    expect((await verify(setup(await beginSetup()))).status).toBe(403);
+    expect(await readEmailFacet(env.AUTH_CODES,EMAIL)).toBeNull();
+    expect(keys(env,'mailbox-receipt:')).toEqual([]);
+    expect(keys(env,'recognition:')).toEqual([]);
+  });
+
+  for (const challenge of [false,true]) for (const explicit of [false,true]) {
+    it(`${challenge ? 'mailbox' : 'KV'} code opens only a restricted ${explicit ? 'selected' : 'default'} session once`, async () => {
+      const {env,gate,send,check} = await privateHome(challenge,explicit);
+      const code = await send(), hash = await emailHash(EMAIL);
+      expect((await check(code,!explicit)).ok).toBe(false);
+      expect((await check(code,explicit,'https://another.example.test')).ok).toBe(false);
+      expect((await check(wrong(code))).ok).toBe(false);
+      expect(gate.open).not.toHaveBeenCalled();
+      const r = await check(code);
+      expect(await r.json()).toEqual({status:'reserved',agent:AGENT.split(':')[2]});
+      expect(r.headers.get('set-cookie')).toMatch(/^__Host-ap-private=.*HttpOnly; SameSite=Strict/);
+      expect(r.headers.get('cache-control')).toBe('no-store');
+      expect(gate.open).toHaveBeenCalledExactlyOnceWith({iss:ORIGIN,aud:'demo-sso',chainId:34348,
+        agent:AGENT.split(':')[2],proof:{kind:'email',hash,rotation:0,nonce:expect.stringMatching(/^0x[a-f0-9]{64}$/)}});
+      expect((await check(code)).ok).toBe(false);
+      expect(keys(env,'otp-tries:')).toEqual([]);
+      expect(gate.open).toHaveBeenCalledOnce();
+      for (const prefix of ['owner:','facet:','mailbox-receipt:','mailbox-confirmation:']) expect(keys(env,prefix)).toEqual([]);
+    });
+  }
+
+  for (const challenge of [true,false]) it('can return only to an existing reservation with the same code path',async()=>{
+    const {env,gate,send,returning} = await privateHome(challenge);
+    expect((await returning(await send(),'existing')).status).toBe(409);
+    gate.state.mockResolvedValue('reserved');
+    expect((await returning(await send(),OTHER_AGENT)).status).toBe(409);
+    expect(gate.open).not.toHaveBeenCalled();
+    for (const expected of ['existing',AGENT]) {
+      const result = await returning(await send(),expected);
+      expect(await result.json()).toEqual({status:'reserved',agent:AGENT.split(':')[2]});
+    }
+    gate.state.mockResolvedValue('unavailable');
+    expect((await returning(await send(),'existing')).status).toBe(403);
+    expect(gate.open).toHaveBeenCalledTimes(2);
+    for (const prefix of ['otp-tries:','owner:','facet:','mailbox-receipt:','mailbox-confirmation:'])
+      expect(keys(env,prefix)).toEqual([]);
+  });
+
+  it('preserves deployed email sign-in on a configured Home', async () => {
+    const {env,gate,send,check} = await privateHome(true);
+    gate.state.mockResolvedValue('deployed');
+    const r = await check(await send());
+    expect(await r.json()).toMatchObject({status:'issued',token:expect.any(String),custody:true});
+    expect(gate.open).not.toHaveBeenCalled();
+    expect(await readEmailFacet(env.AUTH_CODES,EMAIL)).toBe(AGENT);
+    expect(keys(env,'mailbox-receipt:')).toHaveLength(1);
+  });
+
+  it('refuses a gate outage, a denied opening, a switched facet or an invalid KMS response', async () => {
+    const {env,gate,send,check} = await privateHome();
+    const hash = await emailHash(EMAIL);
+    gate.state.mockResolvedValueOnce('unavailable');
+    expect((await check(await send())).status).toBe(403);
+    gate.open.mockResolvedValueOnce(null);
+    expect((await check(await send())).status).toBe(403);
+    expect(gate.open).toHaveBeenCalledOnce();
+    env.AUTH_CODES.m.set('rotation:email#'+hash,'invalid');
+    expect((await check(await send())).status).toBe(403);
+    env.AUTH_CODES.m.delete('rotation:email#'+hash);
+    env.AUTH_CODES.m.set('facet:email:'+hash,JSON.stringify([AGENT,OTHER_AGENT].map(agent=>({agent,ref:'kv-email',assurance:'asserted'}))));
+    expect((await check(await send())).status).toBe(403);
+    env.AUTH_CODES.m.delete('facet:email:'+hash);
+    kms.answer = { ok:true,agentId:AGENT.replace('34348','1') };
+    expect((await check(await send())).status).toBe(403);
+    expect(gate.open).toHaveBeenCalledOnce();
+    expect(keys(env,'owner:')).toEqual([]);
+  });
+
+  it('does not bootstrap when KMS is unavailable', async () => {
+    const {env,gate,send,check} = await privateHome();
+    kms.answer = { ok:false,reason:'unavailable' };
+    expect((await check(await send())).status).toBe(403);
+    expect(gate.open).not.toHaveBeenCalled();
+    expect(keys(env,'owner:')).toEqual([]);
+  });
+
+  it('never uses a linked email or reinterprets a private code when the binding disappears', async () => {
+    const {env,gate,send,check} = await privateHome(false,true);
+    const hash = await emailHash(EMAIL);
+    env.AUTH_CODES.m.set('facet:email:'+hash,JSON.stringify([{agent:OTHER_AGENT,ref:'kv-email',assurance:'asserted'}]));
+    expect((await check(await send())).status).toBe(403);
+    const code = await send();
+    delete env.PRIVATE_AGENT_GATE;
+    expect((await check(code)).status).toBe(403);
+    expect((await check(code,false)).status).toBe(403);
+    expect(gate.open).not.toHaveBeenCalled();
+    expect(await readEmailFacet(env.AUTH_CODES,EMAIL)).toBe(OTHER_AGENT);
   });
 });

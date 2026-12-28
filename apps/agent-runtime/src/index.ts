@@ -1,3 +1,4 @@
+import { networkSite } from '@ap-home/shared/network-mandate';
 import { receiptOf } from './receipt.js';
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
 import { askRelay, type FederationRelay } from './relay-nudge.js';
@@ -14,7 +15,14 @@ import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
 import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read.js';
 import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
+import { EstateAccountClient, previousFactoriesOf } from '@ap-home/shared/estate-accounts';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
+import { organizationMemberVault } from './organization-member-vault.js';
+import { organizationMemberProviders } from './organization-member-providers.js';
+import { organizationMemberAction, type MembershipSessionEnv } from './organization-member-session.js';
+import { deliverHomeMembership, readMembershipChurchRecord, type OrganizationMemberHomeEnv } from './organization-member-home.js';
+import type { MembershipDeliveryJob } from './organization-member-outbox.js';
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
 import { estateBadgeDeps } from './credential-issuer-deps.js';
 import { readerPurchaseGate, prepareReaderPurchase } from './reader-purchase.js';
@@ -128,6 +136,7 @@ import {
   timingSafeEqual,
   caip10,
 } from './custody-oidc';
+import { existingAccountRefusal } from './custody-change.js';
 import { credentialCustodies, mayActFor, sessionCredentialOf, type Actor, type MayActForDeps } from './stands-for.js';
 import { credentialHomeOrigin, originAllowed, hostnameAllowed } from './origins';
 import { resolveAgentHost, resolveAgentByLabel, buildA2aAgentCard, skillsFromLabels, withMountedSkills, withRecordMountedSkills, hostForName, a2aBaseDomains, a2aCanonicalDomain, nameParents, DEFAULT_PUBLIC_BASE_DOMAIN, type A2aSkill, type AgentHostContext } from './host-context';
@@ -372,6 +381,7 @@ export function subjectAuditSink(env: Env): AuditSink {
 }
 
 export { SessionStoreDO };
+export { HomePrivateAgentAccount } from "./private-agent-account.js";
 export { A2aTaskDO } from './a2a-task-do.js';
 export { InteractionsDO } from './interactions-do.js';
 export { HuddleRoomDO } from './huddle-room-do.js';
@@ -403,7 +413,14 @@ import { chainSendsObject, withChainSends } from './chain-sends.js';
 import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
-export interface Env extends NetworkEnv, FederatedHomeEnv {
+// Spec 470. A private service binding only. No Home session, HTTP route or grant acquisition.
+export class HomeMembershipDelivery extends WorkerEntrypoint<Env> {
+  deliver(ref: MembershipDeliveryJob) {
+    return deliverHomeMembership(this.env, ref, (owner, op, body) => callInteractionsInternal(this.env, owner, op, body));
+  }
+}
+
+export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberHomeEnv, MembershipSessionEnv {
   /** Bound only to this estate's own Home verifier. No broker database binding. */
   HOLDER_HOME_AUTH?: { fetch(request: Request): Promise<Response> };
   /** Estate-private quota key. Never used for credential or account signatures. */
@@ -684,6 +701,8 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
   TOWN_FINALITY_URL?: string;
   DELEGATION_MANAGER: string;
   AGENT_ACCOUNT_FACTORY: string;
+  /** The factories this estate ran before (Ring 0 spec 447): an account made by one of them keeps its address. */
+  PREVIOUS_ACCOUNT_FACTORIES?: string;
   TIMESTAMP_ENFORCER: string;
   ALLOWED_TARGETS_ENFORCER: string;
   ALLOWED_METHODS_ENFORCER: string;
@@ -940,7 +959,7 @@ const MCP_AUDIENCE = 'urn:mcp:server:person';
 // nodejs_compat exposes process.env; our packages read secrets from there.
 // Mirror the Worker env into process.env at request entry so identity-auth +
 // key-custody can resolve them without per-call wiring.
-function bridgeEnvToProcessEnv(env: Env) {
+export function bridgeEnvToProcessEnv(env: Env) {
   const dedicated = dedicatedSubjectCustody(env);
   const keys = [
     'SESSION_JWT_SECRETS',
@@ -1574,6 +1593,35 @@ app.post('/session/credential-requests', async (c) => {
     const code = e instanceof CredentialFailure ? e.code : 'credential_request_unavailable';
     console.warn(JSON.stringify({ kind: 'credential_request_failed', code }));
     return c.json({ error: code }, code === 'credential_vault_grant_required' ? 409 : 503);
+  }
+});
+
+// Spec 470. Private session ceremonies only. A request and issuance still require the harness.
+app.post('/session/organization-member', async (c) => {
+  c.header('cache-control', 'private, no-store');
+  const env = c.env;
+  if (!env.ORGANIZATION_MEMBER_PILOT || !env.ORGANIZATION_MEMBER_HOLDER) return c.json({ error: 'not_configured' }, 404);
+  if (new URL(c.req.url).search) return c.json({ error: 'invalid_action' }, 400);
+  const origin = c.req.header('origin');
+  const session = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!session || !origin || !buildAllowedOriginMatcher(env)(origin)) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(session, env);
+  if (!who.ok && who.status === 503) return c.json({ error: 'holder_session_unavailable' }, 503);
+  if (!who.ok || who.principal.role !== 'custody-grade' ||
+      who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase())
+    return c.json({ error: 'custody_required' }, 403);
+  if (!/^application\/json(?:;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'invalid_action' }, 400);
+  const body = await c.req.text();
+  if (!body || body.length > 196_608) return c.json({ error: 'invalid_action' }, 400);
+  try {
+    const actor = await actorOfSession(env, who, session);
+    if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
+      return c.json({ error: 'custody_required' }, 403);
+    const answer = await organizationMemberAction(env, who.sa.toLowerCase(), JSON.parse(body),
+      (owner, op, ask) => callInteractionsInternal(env, owner, op, ask));
+    return answer ? c.json(answer) : c.json({ error: 'membership_unavailable' }, 409);
+  } catch {
+    return c.json({ error: 'membership_unavailable' }, 503);
   }
 });
 
@@ -5343,6 +5391,8 @@ app.post('/harness/authorize', async (c) => {
   // that account's op.
   if (!(await sessionStandsFor(c.env, who, delegator, body.session))) return c.json({ ok: false, error: 'this session is not for the delegator named: only its own session, a custodian or a steward asks for its sponsorship' }, 403);
   if (body.userOp && String(body.userOp.sender ?? '').toLowerCase() !== delegator) return c.json({ ok: false, error: 'the userOp is not the delegator\'s' }, 400);
+  const refused = await existingAccountRefusal(c.env, delegator);
+  if (refused) return c.json({ ok: false, error: refused.error }, refused.status);
 
   let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
   if (c.env.PAYMASTER_VERIFYING_SIGNER) {
@@ -7774,7 +7824,8 @@ export function paymasterSignaturesOf(env: Pick<Env, 'PAYMASTER_SERVICE' | 'PAYM
  * town's paymaster signature is asked to stay good for an hour (BROWSER_SIGNED_CONTEXT), not the gateway's ten minutes.
  */
 export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): AgentAccountClient {
-  const client = new AgentAccountClient({
+  const client = new EstateAccountClient({
+    previousFactories: previousFactoriesOf(env.PREVIOUS_ACCOUNT_FACTORIES),
     rpcUrl: env.RPC_URL,
     chainId: Number(env.CHAIN_ID),
     entryPoint: env.ENTRY_POINT as Address,
@@ -7955,8 +8006,16 @@ const estateRecordCall = (recordType: unknown, payload: unknown): boolean => {
 };
 export async function callInteractionsInternal(env: Env, principal: string, op: string, payload: unknown): Promise<Record<string, unknown>> {
   const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(principal.toLowerCase()));
+  const headers = internalHeaders(env);
+  const delivery = payload as { membershipDelivery?: boolean; recordType?: string } | null;
+  if (delivery?.membershipDelivery === true) {
+    // The protected source also reads the request and roster outside a harness invocation.
+    // Require the same chained audit and keep deterministic membership keys out of its digest.
+    headers['x-ap-membership-receipt'] = '1';
+    if (op === 'internal.coordination.vaultRead') payload = { ...delivery, auditNonce: crypto.randomUUID() };
+  }
   const res = await stub.fetch(new Request(`https://do/interactions/${principal.toLowerCase()}/${op}`, {
-    method: 'POST', headers: internalHeaders(env), body: JSON.stringify(payload),
+    method: 'POST', headers, body: JSON.stringify(payload),
   }));
   chargeBill(res.headers, op); // spec 396 W3 — the op's cost, onto the run's bill when one is open
   const out = (await res.json().catch(() => ({}))) as Record<string, unknown> & { ok?: boolean; error?: string };
@@ -8104,6 +8163,11 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
     },
     // Spec 444 W3 — an organization issues its member's credential: the issuing key and the issuance evidence, when configured.
     ...((): Record<string, unknown> => { const ci = credentialIssuerDeps(env as never); return ci ? { credentialIssuer: ci } : {}; })(),
+    // Spec 470. Recheck the private request in the organization's vault without the harness read memo.
+    ...organizationMemberProviders(env, Number(env.CHAIN_ID), async (subject, recordType) => {
+      const out = await callInteractionsInternal(env, subject, 'internal.coordination.vaultRead', { recordType }) as { ok?: boolean; data?: unknown };
+      return out.ok === true ? out.data : null;
+    }, organizationMemberVault((member, op, body) => callInteractionsInternal(env, member, op, body))),
     setMemberRoleAt: async (org, input) => {
       const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(org.toLowerCase()));
       const resp = await stub.fetch(new Request(`https://do/interactions/${org.toLowerCase()}/internal.member.setRole`, { method: 'POST', headers: internalHeaders(env as never, { 'content-type': 'application/json' }), body: JSON.stringify(input) }));
@@ -9067,7 +9131,7 @@ app.post('/auth/siwe-verify', async (c) => {
 async function sessionStandsFor(env: Env, who: { sa: string; principal: { kind: string; id: string; role?: string } }, account: string, token: string): Promise<boolean> {
   return (await mayActFor(mayActForDeps(env), await actorOfSession(env, who, token), account).catch(() => ({ ok: false }))).ok;
 }
-type SponsorRefusal = { status: 401 | 403 | 503 | 400; error: string };
+type SponsorRefusal = { status: 401 | 403 | 409 | 503 | 400; error: string };
 /**
  * POST /session/may-act-for  { session, account } → { ok, may, by?, because }
  *
@@ -9093,7 +9157,10 @@ async function sponsoredSessionRefusal(env: Env, session: unknown, account: stri
   const who = await verifyHomeSession(session, env);
   if (!who.ok) return { status: (who.status === 403 ? 403 : who.status === 503 ? 503 : who.status === 400 ? 400 : 401), error: who.error };
   const stands = typeof account === 'string' ? (/^0x[0-9a-fA-F]{40}$/.test(account) && (await sessionStandsFor(env, who, account, session))) : await account(who, session);
-  return stands ? null : { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
+  if (!stands) return { status: 403, error: 'this session is not for the account the call is for: only its own session, a custodian or a steward asks for its sponsorship' };
+  // Existing-account calls and trustee changes target a deployed account. The
+  // separate direct deploy ceremony above proves the initial credential instead.
+  return typeof account === 'string' ? existingAccountRefusal(env, account) : null;
 }
 
 /** The per-estate cap on sign-up sponsorship (spec 448 §0). It counts ONE thing: a sign-up deploy actually SUBMITTED
@@ -9789,13 +9856,20 @@ app.post('/session/direct-deploy', async (c) => {
     const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
     const wallet = createWalletClient({ account: deployer, chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
 
-    const predicted = (await pub.readContract({
-      address: c.env.AGENT_ACCOUNT_FACTORY as Address,
+    const predictAt = async (factory: Address): Promise<Address> => (await pub.readContract({
+      address: factory,
       abi: DIRECT_DEPLOY_FACTORY_ABI,
       functionName: 'getAddressForAgentAccount',
       // CA-F1: predict with the SAME timelockOverrides used at deploy below.
       args: [params, timelockOverrides, salt],
     })) as Address;
+    let predicted = await predictAt(c.env.AGENT_ACCOUNT_FACTORY as Address);
+    // An account one of the estate's earlier factories made for these inputs IS the account (estate-accounts.ts).
+    for (const factory of previousFactoriesOf(c.env.PREVIOUS_ACCOUNT_FACTORIES)) {
+      const earlier = await predictAt(factory);
+      const there = await pub.getBytecode({ address: earlier });
+      if (there && there !== '0x') { predicted = earlier; break; }
+    }
 
     // R5.12d / R5.12c gate: verify the CLIENT-SUPPLIED target is the
     // canonical SA derived from the validated init params. The factory
@@ -9807,7 +9881,8 @@ app.post('/session/direct-deploy', async (c) => {
     // `assertSaMatchesCustodianDerivation` helper.
     if (typeof body.smartAccountAddress === 'string') {
       try {
-        const aaClient = new AgentAccountClient({
+        const aaClient = new EstateAccountClient({
+          previousFactories: previousFactoriesOf(c.env.PREVIOUS_ACCOUNT_FACTORIES),
           rpcUrl: c.env.RPC_URL,
           chainId: Number(c.env.CHAIN_ID),
           entryPoint: c.env.ENTRY_POINT as Address,
@@ -10415,6 +10490,8 @@ async function recoverCustodian(
   if (derived.toLowerCase() !== args.targetSA.toLowerCase()) {
     return { ok: false, error: 'descriptor_does_not_reconstruct_target', status: 403 };
   }
+  const refused = await existingAccountRefusal(env, derived, cSub);
+  if (refused) return { ok: false, ...refused };
   return { ok: true, custodian: cSub, sign, salt: descriptor.salt };
 }
 
@@ -10999,14 +11076,10 @@ app.post('/custody/oidc/sign', async (c) => {
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), sa).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch' }, 403);
     }
-    // spec 235 §5.4 (relaxed, ON-CHAIN VERIFIED): sign for the person SA, OR for any SA this session's
-    // C_sub provably CUSTODIES on-chain — a managed agent / treasury the member controls (e.g. their
-    // lbsb-treasury, for owner-side subscription collection). The isCustodian check (same gate used by
-    // /name-agent-as-the-agent) means a session still can't sign for SAs it doesn't control.
-    const isPersonSa = (body.sender as string).toLowerCase() === sa.toLowerCase();
-    if (!isPersonSa && !(await accountClient(c.env).isCustodian(body.sender as Address, cSub))) {
-      return c.json({ ok: false, error: 'sender_mismatch', detail: 'requested sender is neither the session SA nor an SA custodied by this session' }, 403);
-    }
+    // Require present custody even for the original person account. A valid
+    // login from before a controller change cannot restore a retired signer.
+    const refused = await existingAccountRefusal(c.env, body.sender, cSub);
+    if (refused) return c.json({ ok: false, error: refused.error }, refused.status);
     const signature = await sign(body.hash);
     return c.json({ ok: true, signature, custodian: cSub });
   } catch (e) {
@@ -11256,6 +11329,8 @@ app.post('/custody/oidc/sign-site-delegation', async (c) => {
     if (gate.sessionSub.toLowerCase() !== caip10(Number(c.env.CHAIN_ID), person).toLowerCase()) {
       return c.json({ ok: false, error: 'sa_mismatch' }, 403);
     }
+    const refused = await existingAccountRefusal(c.env, person, cSub);
+    if (refused) return c.json({ ok: false, error: refused.error }, refused.status);
     // Build the delegation server-side (constrained), then C_sub signs the canonical digest.
     const { d, digest } = buildUnsignedSiteGrant(c.env, person, body.delegate);
     d.signature = await sign(digest); // real EIP-712 sig; the person SA's ERC-1271 validates it
@@ -11344,6 +11419,8 @@ app.post('/custody/oidc/activate-vault', async (c) => {
       return c.json({ ok: false, error: 'sa_mismatch' }, 403);
     }
 
+    const refused = await existingAccountRefusal(c.env, person, cSub);
+    if (refused) return c.json({ ok: false, error: refused.error }, refused.status);
     // demo-mcp's vault-key endpoints — prefer the MCP service binding (sibling worker; avoids same-account
     // loopback), fall back to MCP_URL for local dev. No edge assertion needed: vault-key routes aren't behind
     // the gateway gate (only `/mcp*` is). Host placeholder for the binding; only the path matters.
@@ -13495,7 +13572,7 @@ app.on('POST', ['/network', '/network/peer'], c => handleNetwork(c.req.raw,c.env
 // A relying app cannot approve its own access or see another account's enrollment.
 app.on(['GET','POST'],'/presence/network-consent', async c => {
   c.header('cache-control','private, no-store');
-  if (c.env.ESTATE_ID !== 'faithnet' || c.req.query('app') !== 'saltexchange') return c.json({ok:false},403);
+  if (!networkSite(c.env) || c.req.query('app') !== 'saltexchange') return c.json({ok:false},403);
   const who = await verifyHomeSession(c.req.header('authorization')?.replace(/^Bearer /,'') ?? '',c.env);
   if (!who.ok) return c.json({ok:false},401);
   return handleNetworkConsent(c.req.raw,c.env,networkPorts(c),who.sa.toLowerCase());
@@ -13847,3 +13924,10 @@ bindHarnessAttempt(async (envIn, p, approvalRefs) => {
     throw e; // the engine attempts it again, from the row
   }
 });
+
+// Private read-only binding for the church issuance checks. No steward control or holder access.
+export class HomeMembershipChurchVault extends WorkerEntrypoint<Env> {
+  readRecord(owner: string, key: string) {
+    return readMembershipChurchRecord(this.env, owner, key, (org, op, body) => callInteractionsInternal(this.env, org, op, body));
+  }
+}

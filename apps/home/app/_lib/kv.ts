@@ -52,6 +52,9 @@ export const kv: KVNamespace = {
     const v = await redis().getdel<string>(key);
     return v ?? null;
   },
+  async createIfAbsent(key, value) {
+    return await redis().set(key, value, { nx: true }) === 'OK';
+  },
   async compareAndSet(key, expected, replacement) {
     const changed = await redis().eval(`
       if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
