@@ -191,6 +191,9 @@ export interface Env {
   DEMO_PERSONA_KEYS_ISL?: string;
   /** AP Family's independently managed demo custodian; additive only, no existing handle replacement. */
   DEMO_PERSONA_KEYS_FAMILY?: string;
+  /** Demo personas whose accounts moved to new contracts: the handle signs in as the new account, and the earlier account
+   *  stays under `<handle>-before`. Never re-keys an address (demo-custody.ts). */
+  DEMO_PERSONA_KEYS_MOVED?: string;
   /** Shared secret a demo APP presents to `PUT /connect/demo-sign` when it runs a ceremony on a demo
    *  person's behalf (org deploy, vault-key, admissions) — there is no person session in those flows.
    *  Unset ⇒ that route is off (the session-gated /connect/persona-sign is unaffected). */
