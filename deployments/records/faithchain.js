@@ -1,4 +1,4 @@
-// Taken unchanged from @agenticprimitives/contracts 1.0.0-alpha.50, the last release that carried deployment records.
+// From @agenticprimitives/contracts 1.0.0-alpha.50, with the governance seats as they are on chain since 2026-12-16.
 // Source: deployments-faithchain.json
 export const CONTRACTS = {
   "_accountsNote": "spec 440 §C / spec 346 §3.8 (2026-10-14): `atl:accounts` (string[] of CAIP-10 ids, one per chain — the ENSIP-9 record ported) registered on ontologyTermRegistry (tx 0x7df4a8823558131a5d19469980f2964dc9d46d9e8b2fd9db79fb3e9c417aec49) and the descriptive atl:AgentName shape moved to v3, 15 props (tx 0x33a2bf5ad850f2bcaa775f5db006a981b5a1cb2a013baecc4260ef433de456e6). No contract redeployed: the resolver already stores string[]. atl:addr stays the root-chain forward record; an owner writes atl:accounts from their Home when they stand on a second chain.",
@@ -39,7 +39,7 @@ export const CONTRACTS = {
   "entryPointDeployedHere": true,
   "estateProjectionRegistry": "0x489E2b147C7F13fCf1c9e7A827a4D9Fd7bE2FEb9",
   "geoFeatureRegistry": "0xf25Df96F187d3a55FD45D08E7b77f9B177189BbA",
-  "governanceGuardian": "0x1fcd93189311bedE20a02592cC83f31199A303bF",
+  "governanceGuardian": "0x4eF8811C5a863960B3F56a3a084e289877739adB",
   "mockUsdc": "0xAe86bE64FAeC447e58DE215787e400DaDDD0FC89",
   "namingCoin": {
     "address": "0xa14E4a9447607c1233DcE34dB6Ead47C094f6141",
@@ -47,7 +47,7 @@ export const CONTRACTS = {
     "decimals": 6
   },
   "namingFeeTreasury": "0x5164169e420826ab86eAC21F53dd919aAC176506",
-  "namingInitializer": "0x1fcd93189311bedE20a02592cC83f31199A303bF",
+  "namingInitializer": "0x23A1fE678a7971278852Fe4597009F35C15e0133",
   "namingInitializerPending": "0x0000000000000000000000000000000000000000",
   "namingServiceAgent": "0x0216DA5dA3B2d85e21d9deF813Bd8082802d7693",
   "ontologyTermRegistry": "0x5ffc1F2a8002DCb0d38CcC0c9F9454c7B0ed867C",
@@ -89,13 +89,13 @@ export const CONTRACTS = {
   "skillDefinitionRegistry": "0x9f9c84388946f73207B30e2623fec4Bb9d897AF4",
   "smartAgentPaymaster": "0x79347E0FB5958Adc70C59F46808D32216e90d4e1",
   "sourceCommit": "24ff3d45669f9a8b37b6221f2f68e9feb774e68e",
-  "timelockAdmin": "0x1fcd93189311bedE20a02592cC83f31199A303bF",
+  "timelockAdmin": "0x0000000000000000000000000000000000000000",
   "timelockController": "0xa0cBd8B0F71184eACC5107d9BED2702784EA04C2",
   "timelockExecutors": [
-    "0x1fcd93189311bedE20a02592cC83f31199A303bF"
+    "0x23A1fE678a7971278852Fe4597009F35C15e0133"
   ],
   "timelockProposers": [
-    "0x1fcd93189311bedE20a02592cC83f31199A303bF"
+    "0x23A1fE678a7971278852Fe4597009F35C15e0133"
   ],
   "timestampEnforcer": "0x5A11D8ff4E5Ef341c66C98dFD2441b5858d8e293",
   "treasurySpendPolicy": "0xBAEF4a542472b7AdB4EA745EEcdB2a2a71c84780",
