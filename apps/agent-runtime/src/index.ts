@@ -111,6 +111,7 @@ import {
   agentAccountFactoryAbi,
   buildApproveHashCall as buildApproveHashKeyCall,
   readCustodyEpoch,
+  unpackGasLimits,
   contractsGenerationOf,
   type ContractsGeneration,
 } from '@agenticprimitives/agent-account';
@@ -7753,8 +7754,9 @@ export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): 
     chainId: Number(env.CHAIN_ID),
     entryPoint: env.ENTRY_POINT as Address,
     factory: env.AGENT_ACCOUNT_FACTORY as Address,
-    // The receipt is asked for by hash (spec 466 L21), so a short pause costs one small read and nothing is skipped.
-    pollingIntervalMs: 250,
+    // The receipt is asked for by hash (spec 466 L21), so a short pause costs one small read and nothing is skipped. The
+    // package keeps this pause for three seconds, then asks at most twice a second.
+    pollingIntervalMs: 100,
   });
   // THE ONE SUBMIT PATH, BEHIND THE CEILING (userop-fee-cap.ts; ported from global-church/gcid 30bc1213, 8860fd0f,
   // b9fe6f1a). Every op this Worker submits goes through these two methods, whichever route built it, so none can
@@ -9445,9 +9447,6 @@ async function buildAccountCall(
   }
 
   try {
-    // Two questions with nothing between them (spec 466 L37): whose key sponsors, and how much gas the call needs.
-    const sized = sizeCallGas(c.env, body.sender, body.callData);
-    sized.catch(() => undefined); // judged below
     // Audit C2 verifying-paymaster mode (same as /session/deploy).
     let verifyingPaymaster: { signFn: (hash: Hex) => Promise<Hex> } | undefined;
     if (c.env.PAYMASTER_VERIFYING_SIGNER) {
@@ -9465,17 +9464,16 @@ async function buildAccountCall(
     //
     // Estimating beats raising the constant: a verifying paymaster must hold deposit for maxCost, which is
     // computed from the LIMITS, so a blanket 2M would raise the deposit every op needs in order to fix a
-    // few. If the estimate is unavailable the builder's default still applies — this sizes a call, it does
-    // not decide whether one is allowed.
-    const { callGasLimit, gasBasis } = await sized;
-
+    // few. The builder estimates it beside the nonce and the block, never below the 800k every op had
+    // before, and refuses a call it cannot estimate: this sizes a call, it does not decide whether one is allowed.
     const { userOp, userOpHash, sender } = await accountClient(c.env, { signedInBrowser: true }).buildCallUserOp({
       sender: body.sender,
       callData: body.callData,
       paymaster: c.env.PAYMASTER as Address,
       verifyingPaymaster,
-      ...(callGasLimit ? { callGasLimit } : {}),
+      minCallGasLimit: 800_000n,
     });
+    const gasBasis = unpackGasLimits(userOp.accountGasLimits).low > 800_000n ? 'estimated' : 'default';
     return c.json({
       ok: true,
       sender,

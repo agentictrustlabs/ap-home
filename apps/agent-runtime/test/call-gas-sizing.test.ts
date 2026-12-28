@@ -28,7 +28,7 @@ describe('the call-gas sizing rule', () => {
 
   it('is applied by every endpoint that builds a CALL userOp', () => {
     // Deploy ops default to 2.5M and have headroom; call ops default to 800k and do not.
-    expect(HANDLER).toContain('sizeCallGas(c.env, body.sender, body.callData)');
+    expect(HANDLER).toContain('minCallGasLimit: 800_000n'); // the package's estimate and a quarter, with this floor
     expect(SRC).toContain('sizeCallGas(c.env, body.agent, callData)');
   });
 

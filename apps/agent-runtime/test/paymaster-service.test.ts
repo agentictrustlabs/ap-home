@@ -270,3 +270,12 @@ describe('every op the runtime builds goes through the one build path', () => {
     expect(browserSigned).toEqual(['index.ts:buildCallUserOp', 'index.ts:buildDeployUserOpForAgentAccount', 'index.ts:buildDeployUserOpForAgentAccount', 'index.ts:buildCallUserOp']);
   });
 });
+
+describe('a call built for the browser (/account/build-call-userop), against the package that estimates it', () => {
+  it('asks the nonce, the estimate and the block together, once each, and never goes under the 800k floor', async () => {
+    const built = await accountClient(runtimeEnv({ PAYMASTER_SERVICE: 'chain-gateway' })).buildCallUserOp({ sender: SENDER, callData: '0x1234', paymaster: PAYMASTER, minCallGasLimit: 800_000n });
+    expect(seen.map((s) => s.method).slice(0, 3).sort()).toEqual(['eth_call', 'eth_estimateGas', 'eth_getBlockByNumber']);
+    expect(seen.map((s) => s.method).slice(3)).toEqual(['pm_getPaymasterData', 'eth_call']);
+    expect(BigInt('0x' + built.userOp.accountGasLimits.slice(34))).toBe(800_000n);
+  });
+});
