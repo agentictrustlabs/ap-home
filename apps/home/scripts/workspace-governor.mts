@@ -36,7 +36,7 @@ import { hashSituationV2 } from '@agenticprimitives/situations';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { jcsCanonicalize } from '@agenticprimitives/types';
-import CONTRACTS from '../../../deployments/faithchain.json';
+import { CONTRACTS } from '@ap-home/deployments/faithchain';
 import { keccak256, stringToBytes, type Address, type Hex } from 'viem';
 
 const HOME = process.env.HOME_BASE ?? 'https://www.faithnet.me';

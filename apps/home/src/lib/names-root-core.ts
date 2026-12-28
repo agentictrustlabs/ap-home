@@ -3,7 +3,7 @@
  * while the agent's TYPE (`atl:agentType`, the profile resolver) and its account stay on the town's chain. This is
  * `AgentNamingClient` with that split: when the deployment names a root chain other than the client's own, the four
  * NAME reads (resolveName, reverseResolve, getRecords, recordExists) go to the root's registry and universal
- * resolver; readDerivedType stays local and the package refuses local name writes on a rooted chain. checkTypedName / resolveTyped / getConnectionInfo /
+ * resolver; readDerivedType and every write stay on this chain. checkTypedName / resolveTyped / getConnectionInfo /
  * findUniqueLabel compose those reads, so they follow. No root named ⇒ exactly the package's client.
  *
  * Found by the AIMS gates on fr-estate-5: the runtime answered "no Smart Agent for mayawz8m49.me" for a name that
@@ -28,18 +28,13 @@ export function namesRootFrom(v: { rpcUrl?: unknown; chainId?: unknown; registry
   return { rpcUrl, chainId, registry: registry as `0x${string}`, universalResolver: universalResolver as `0x${string}` };
 }
 
-/** The package client with the root split. Which root (if any) comes from the subclass `rootedNamingClient` makes. */
-export class RootedNamingClient extends PackageNamingClient {
-  static rootOf: () => NamesRoot | null = () => null;
-  constructor(opts: AgentNamingClientOpts) {
-    const root = new.target.rootOf();
-    super(root ? { ...opts, root } : opts);
-  }
-}
-
-/** The class, over a function that says what root (if any) this deployment names. */
-export function rootedNamingClient(rootOf: () => NamesRoot | null): typeof RootedNamingClient {
-  class AgentNamingClient extends RootedNamingClient {}
-  AgentNamingClient.rootOf = rootOf;
-  return AgentNamingClient;
+/** The package client, told which root (if any) this deployment names. `AgentNamingClient` does the split itself. */
+export function rootedNamingClient(rootOf: () => NamesRoot | null): typeof PackageNamingClient {
+  // Not named `AgentNamingClient`: a bundler gives the parent that name, and the class would then extend itself.
+  return class RootedNamingClient extends PackageNamingClient {
+    constructor(opts: AgentNamingClientOpts) {
+      const root = rootOf();
+      super(root ? { ...opts, root } : opts);
+    }
+  };
 }

@@ -12,7 +12,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ap-federation/credential-request": "file:../../vendor/ap-federation-credential-request-0.1.0.tgz",
     "@agenticprimitives/a2a": "0.0.0-alpha.60",
     "@agenticprimitives/agent-account": "1.0.0-alpha.58",
     "@agenticprimitives/agent-naming": "1.0.0-alpha.58",
@@ -23,7 +22,6 @@
     "@agenticprimitives/audit": "1.0.0-alpha.58",
     "@agenticprimitives/capability-claims": "0.0.0-alpha.58",
     "@agenticprimitives/connect": "1.0.0-alpha.58",
-    "@agenticprimitives/key-custody": "1.0.0-alpha.58",
     "@agenticprimitives/connect-auth": "1.0.0-alpha.58",
     "@agenticprimitives/contracts": "1.0.0-alpha.58",
     "@agenticprimitives/delegation": "1.0.0-alpha.58",
@@ -33,6 +31,7 @@
     "@agenticprimitives/home": "0.0.0-alpha.55",
     "@agenticprimitives/identity-directory": "1.0.0-alpha.58",
     "@agenticprimitives/identity-directory-adapters": "1.0.0-alpha.58",
+    "@agenticprimitives/key-custody": "1.0.0-alpha.58",
     "@agenticprimitives/ontology": "1.0.0-alpha.58",
     "@agenticprimitives/organization": "0.0.0-alpha.42",
     "@agenticprimitives/payments": "0.0.0-alpha.54",
@@ -45,6 +44,8 @@
     "@agenticprimitives/types": "1.0.0-alpha.58",
     "@agenticprimitives/vault": "0.0.0-alpha.7",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.55",
+    "@ap-federation/credential-request": "file:../../vendor/ap-federation-credential-request-0.1.0.tgz",
+    "@ap-home/deployments": "workspace:*",
     "@ap-home/shared": "workspace:*",
     "@cloudflare/realtimekit-react": "2.0.2",
     "@upstash/redis": "1.38.0",

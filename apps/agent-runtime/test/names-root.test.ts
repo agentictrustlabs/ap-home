@@ -7,42 +7,29 @@ const TOWN = { rpcUrl: 'https://town.example/rpc', chainId: 3437649, registry: `
 const ROOT: NamesRoot = { rpcUrl: 'https://commons.example/rpc', chainId: 3431798, registry: `0x${'aa'.repeat(20)}`, universalResolver: `0x${'bb'.repeat(20)}` };
 const AGENT = `0x${'cd'.repeat(20)}` as const;
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => vi.unstubAllGlobals());
 
-/** Which chain each package read ran on: `this.opts.chainId` at the call. */
-function spyChains() {
-  const seen: Record<string, number[]> = {};
-  for (const m of ['resolveName', 'reverseResolve', 'getRecords', 'recordExists', 'readDerivedType'] as const) {
-    const original = PackageNamingClient.prototype[m];
-    vi.spyOn(PackageNamingClient.prototype, m).mockImplementation(function (this: PackageNamingClient, ...args: unknown[]) {
-      // Let the package route rooted reads before observing the destination.
-      if (this.rooted && m !== 'readDerivedType') return Reflect.apply(original, this, args) as never;
-      (seen[m] ??= []).push(this.opts.chainId);
-      return Promise.resolve(m === 'resolveName' ? AGENT : m === 'readDerivedType' ? { agentType: 'person', serviceRole: null, agentKind: null, agentSubtype: null } : m === 'getRecords' ? {} : m === 'recordExists' ? true : 'maya.me') as never;
-    });
-  }
-  return seen;
+/** Which chain each read was asked of: the RPC it went to. The answers are refused, which is enough to see where they went. */
+async function askedAt(read: () => Promise<unknown>): Promise<string[]> {
+  const urls: string[] = [];
+  vi.stubGlobal('fetch', async (input: string | URL | Request) => { urls.push(input instanceof Request ? input.url : String(input)); return new Response('{}', { status: 400 }); });
+  await read().catch(() => null);
+  return [...new Set(urls)];
 }
 
 describe('names at the root', () => {
+  const nameReads = (c: PackageNamingClient) => [() => c.resolveName('maya.me'), () => c.reverseResolve(AGENT), () => c.getRecords('maya.me'), () => c.recordExists(`0x${'00'.repeat(32)}`)];
+
   it('reads names on the root chain and types on the town chain', async () => {
-    const seen = spyChains();
-    const C = rootedNamingClient(() => ROOT);
-    const c = new C(TOWN);
-    await c.resolveName('maya.me'); await c.reverseResolve(AGENT); await c.getRecords('maya.me'); await c.recordExists(`0x${'00'.repeat(32)}`);
-    await c.readDerivedType(AGENT);
-    expect(seen.resolveName).toEqual([ROOT.chainId]);
-    expect(seen.reverseResolve).toEqual([ROOT.chainId]);
-    expect(seen.getRecords).toEqual([ROOT.chainId]);
-    expect(seen.recordExists).toEqual([ROOT.chainId]);
-    expect(seen.readDerivedType).toEqual([TOWN.chainId]);
+    const c = new (rootedNamingClient(() => ROOT))(TOWN);
+    for (const read of nameReads(c)) expect(await askedAt(read)).toEqual([ROOT.rpcUrl]);
+    expect(await askedAt(() => c.readDerivedType(AGENT))).toEqual([TOWN.rpcUrl]);
   });
 
   it('is the package client when no root is named, or the root is this chain', async () => {
-    const seen = spyChains();
-    await new (rootedNamingClient(() => null))(TOWN).resolveName('maya.me');
-    await new (rootedNamingClient(() => ({ ...ROOT, chainId: TOWN.chainId })))(TOWN).resolveName('maya.me');
-    expect(seen.resolveName).toEqual([TOWN.chainId, TOWN.chainId]);
+    for (const root of [null, { ...ROOT, chainId: TOWN.chainId }]) {
+      for (const read of nameReads(new (rootedNamingClient(() => root))(TOWN))) expect(await askedAt(read)).toEqual([TOWN.rpcUrl]);
+    }
   });
 
   it('takes all four settings or none, and refuses half a root', () => {

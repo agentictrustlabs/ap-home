@@ -134,17 +134,20 @@ export const ENDEAVOR_BINDING_KEY = 'endeavorBinding';
  *  `orchestrate` task: the declarative goal + the adapter-contract provenance keys. */
 export function buildEndeavorTaskInput(
   intent: ExecutionIntentDescriptorV1,
-): { goal: string; endeavorBinding: ExecutionIntentDescriptorV1['provenance'] } {
+): { goal: string; endeavorBinding: ExecutionProvenanceKeysV1 } {
   return { goal: intent.goal, endeavorBinding: intent.provenance };
 }
 
 const HEX32_RE = /^0x[0-9a-f]{64}$/;
 const ADDR_RE = /^0x[0-9a-f]{40}$/;
 
+/** The keys a run is bound by, with the author of the step when the compiler stated one. */
+export type EndeavorTaskBinding = ExecutionIntentDescriptorV1['provenance'];
+
 /** Fail-closed extraction of the binding from a task's input body: every adapter-contract key must
  *  be present and well-formed or the whole binding is absent (never a partial binding — a run that
  *  can't bind exactly is an unbound run, not an approximately-bound one, ADR-0013). */
-export function parseEndeavorTaskBinding(input: unknown): ExecutionIntentDescriptorV1['provenance'] | null {
+export function parseEndeavorTaskBinding(input: unknown): EndeavorTaskBinding | null {
   const raw = (input as Record<string, unknown> | null)?.[ENDEAVOR_BINDING_KEY];
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
@@ -158,20 +161,14 @@ export function parseEndeavorTaskBinding(input: unknown): ExecutionIntentDescrip
   const principal = String(o.principal ?? '').toLowerCase();
   const contextSnapshotHash = o.contextSnapshotHash === undefined ? undefined : String(o.contextSnapshotHash).toLowerCase();
   if (!endeavorId.startsWith('end_') || !planId.startsWith('plan_')) return null;
+  // Who wrote the step. A step's text is another party's words; losing that would let it read as the principal's own.
+  const goal = o.goal as { kind?: unknown; from?: unknown } | undefined;
+  if (goal !== undefined && (!goal || goal.kind !== 'plan-step' || !/^0x[0-9a-fA-F]{40}$/.test(String(goal.from ?? '')))) return null;
   if (!Number.isInteger(planRevision) || planRevision < 1) return null;
   if (!HEX32_RE.test(planHash) || !stepId.startsWith('step_') || !commitmentRef.startsWith('commit_')) return null;
   if (!ADDR_RE.test(actor) || !ADDR_RE.test(principal)) return null;
   if (contextSnapshotHash !== undefined && !HEX32_RE.test(contextSnapshotHash)) return null;
-  // Preserve the compiler's source for third-party plan text. Partial sources
-  // must never turn into text attributed to the principal.
-  let goal: ExecutionIntentDescriptorV1['goalProvenance'] | undefined;
-  if (o.goal !== undefined) {
-    const source = o.goal as Record<string, unknown> | null;
-    if (source?.kind !== 'plan-step' || typeof source.from !== 'string' || !ADDR_RE.test(source.from.toLowerCase())) return null;
-    goal = { kind: 'plan-step', from: source.from.toLowerCase() as ExecutionIntentDescriptorV1['goalProvenance']['from'] };
-  }
   return {
-    ...(goal && { goal }),
     endeavorId: endeavorId as ExecutionProvenanceKeysV1['endeavorId'],
     planId: planId as ExecutionProvenanceKeysV1['planId'],
     planRevision,
@@ -181,6 +178,7 @@ export function parseEndeavorTaskBinding(input: unknown): ExecutionIntentDescrip
     actor: actor as ExecutionProvenanceKeysV1['actor'],
     principal: principal as ExecutionProvenanceKeysV1['principal'],
     ...(contextSnapshotHash ? { contextSnapshotHash: contextSnapshotHash as ExecutionProvenanceKeysV1['contextSnapshotHash'] } : {}),
+    ...(goal ? { goal: { kind: 'plan-step' as const, from: String(goal.from).toLowerCase() as ExecutionProvenanceKeysV1['actor'] } } : {}),
   };
 }
 

@@ -2,7 +2,7 @@
 
 Home uses the operator's public deployment for each chain. Updating npm ABIs does not change a chain's addresses. Keep the original chain ID and epoch when refreshing a record, unless the operator has deliberately changed the authority deployment.
 
-For AP1 and AP3 the records are the signed town descriptor's `chain.deployment` plus `chain.deploymentEpoch`. The issuer, custody policy, approvals and signed credential status stay specific to the estate. A credential standing registry is a public contract. Adding it grants no signing rights.
+For AP1 and AP3 the records in `deployments/json/` are the signed town descriptor's `chain.deployment` plus `chain.deploymentEpoch`. The issuer, custody policy, approvals and signed credential status stay specific to the estate. A credential standing registry is a public contract. Adding it grants no signing rights.
 
 | Estate | Signed record | Chain |
 | --- | --- | --- |

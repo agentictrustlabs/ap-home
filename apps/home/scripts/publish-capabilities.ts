@@ -24,7 +24,7 @@ const IDS = (process.env.CAPABILITIES ?? '').split(',').map((s) => s.trim()).fil
 
 if (!CUSTODIAN_KEY || !SA) throw new Error('CUSTODIAN_KEY and SA are required');
 
-const d = JSON.parse(readFileSync(join(REPO_ROOT, 'packages/contracts', `deployments-${NETWORK}.json`), 'utf8')) as Record<string, Address>;
+const d = JSON.parse(readFileSync(join(REPO_ROOT, 'deployments', 'json', `${NETWORK}.json`), 'utf8')) as Record<string, Address>;
 const custodian = privateKeyToAccount(CUSTODIAN_KEY);
 const pub = createPublicClient({ transport: http(RPC_URL) });
 const chainId = await pub.getChainId();

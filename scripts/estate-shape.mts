@@ -34,7 +34,7 @@ export type EstateDeclaration = {
   /** Publish only the three named infrastructure accounts under this estate's canonical zone (spec 450 §5.1). */
   publishWorkloadIdentities?: boolean;
   town: string;
-  /** The reviewed deployment record in `deployments/<deployment>.json` when it is
+  /** The chain's deployment record in the pinned `@agenticprimitives/contracts` (`deployments-<deployment>.json`) when it is
    *  not named like the town (hopenet's chain is `hopechain`). The record is where CHAIN_ID, CONTRACTS_GENERATION and every
    *  contract address come from — a generation somebody remembered cost a day of `BadArgsLength` (one-click trap 10). */
   deployment?: string;
@@ -469,15 +469,16 @@ export const deployedHomeSettingFindings = (d: EstateDeclaration, reported: Reco
 export const ESTATES_DIR = 'estates';
 
 /**
- * Prefer the deployment from the verified town descriptor. For local checks use
- * the reviewed network file. Missing records remain explicitly unverified.
+ * The chain's deployment record for an estate, from the pinned contracts release — or null when that release does not
+ * carry it yet (a NEW chain's record ships in the release after its deployment; 1.0.0-alpha.35 was cut twenty minutes
+ * before hopechain's landed). Null is "unverified", never "fine": the caller says so.
  */
 export const deploymentRecord = (d: EstateDeclaration): { file: string; record: Deployment | null } => {
   const name = d.deployment ?? d.town;
   // A town that publishes a descriptor: its record is the one the build checked against the town's signature
   // (scripts/estate-oneclick/town.mts sets DEPLOYMENT and DEPLOYMENT_FILE), not one shipped in the npm package.
   const own = process.env.DEPLOYMENT_FILE && process.env.DEPLOYMENT === name ? process.env.DEPLOYMENT_FILE : null;
-  const file = own ?? join('deployments', `${name}.json`);
+  const file = own ?? join('deployments', 'json', `${name}.json`);
   try { return { file, record: JSON.parse(readFileSync(file, 'utf8')) as Deployment }; } catch { return { file, record: null }; }
 };
 
@@ -503,6 +504,7 @@ export const deriveVars = (d: EstateDeclaration): Record<string, string> => {
   const origins = [home, `https://${apex}`, `https://*.${apex}`, ...(d.extraOrigins ?? []), ...DEV_ORIGINS];
   const vars: Record<string, string> = {
     ESTATE_ID: d.id,
+    ...(deriveHomeVars(d).DEMO_PERSONAS_ENABLED === 'true' ? { DEMO_PERSONAS_ENABLED: 'true' } : {}),
     // What the estate is FOR (spec 448 §D): the runtime reads its own stage (review F5) — a demo steward does nothing on a
     // runtime that does not say `development`. Absent from the declaration ⇒ derived as `undeclared`, which is never
     // `development`.
@@ -632,7 +634,7 @@ export const townVarsFromDeployment = (dep: Deployment): { vars: Record<string, 
  * than a convenience. Each entry says WHY, because a flag whose reason is unwritten is a flag the next estate
  * copies wrongly.
  */
-export const POSTURE: Record<string, { value: string; why: string }> = {
+export const POSTURE: Record<string, { value: string; perEstate?: Record<string, string>; why: string }> = {
   A2A_KMS_BACKEND: {
     value: 'agentic-kms',
     why: 'the vault\'s per-person KEKs come from the estate\'s own tenant; a local KEK cannot work in a deployed Worker',
@@ -658,6 +660,9 @@ export const POSTURE: Record<string, { value: string; why: string }> = {
   },
   A2A_ALLOW_LOCAL_MASTER_KEY: {
     value: 'true',
+    // Faithnet runs the dedicated subject path (specs/faithnet-subject-custody.md): generic local signing is off, and each
+    // person's own signature is audited before it is released. An estate joins this list once it is proved there too.
+    perEstate: { faithnet: 'false' },
     // W1 wrote `false` here first, reasoning that with the relayer and the interactions key in the KMS nothing
     // local is left to sign. That was wrong, and the gate caught it before anything was deployed: custody IS
     // local on every estate (D4), key-custody's LocalSecp256k1Signer refuses NODE_ENV=production unless this

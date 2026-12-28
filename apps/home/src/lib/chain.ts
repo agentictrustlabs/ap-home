@@ -18,15 +18,15 @@
 //
 // Reviewed public records are maintained in deployments/ independently of npm ABI releases.
 
-import frontRange from '../../../../deployments/fr-town-2.json';
-import hn from '../../../../deployments/hn-town.json';
+import frontRange from '../../../../deployments/json/fr-town-2.json';
+import hn from '../../../../deployments/json/hn-town.json';
 import { contractsGenerationOf } from '@agenticprimitives/agent-account';
 import { defineChain, type Chain } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import type { Address } from '@agenticprimitives/types';
 import type { OversightContracts } from '@ap-home/shared';
-import BASE_SEPOLIA from '../../../../deployments/base-sepolia.json';
-import FAITHCHAIN from '../../../../deployments/faithchain.json';
+import { CONTRACTS as BASE_SEPOLIA } from '@ap-home/deployments/base-sepolia';
+import { CONTRACTS as FAITHCHAIN } from '@ap-home/deployments/faithchain';
 
 type DeploymentsDoc = Record<string, string | number | undefined> & { chainId?: number; deploymentEpoch?: string };
 

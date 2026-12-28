@@ -1,4 +1,6 @@
-{
+// Taken unchanged from @agenticprimitives/contracts 1.0.0-alpha.50, the last release that carried deployment records.
+// Source: deployments-base-sepolia.json
+export const CONTRACTS = {
   "agentAccountFactory": "0xA9B6e53FcD8DA3658DeD09f4e37b22baA25De715",
   "agentAccountImplementation": "0x97DAC0cC056093B7DBFb4183804EA72f8d89972F",
   "agentNameRegistry": "0x6629Cca40B008C0984a1Ca266Ca10A344420cac3",
@@ -52,4 +54,5 @@
     "circle": "0xE194187c64c45803eda55BC399A4e7d39C1449A6"
   },
   "deploymentEpoch": "ep_015f71625117a4d1"
-}
+};
+export default CONTRACTS;

@@ -22,7 +22,7 @@ import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME } from './fixture.mts';
 
 const SERVER = process.env.MCP_SERVER_URL ?? 'https://gc-ligonier-catalog.r-pedersen.workers.dev/mcp';
-const C = (await import('../deployments/index.js')).getDeployments(process.env.CHAIN_NAME ?? 'faithchain') as unknown as Record<string, string> & { chainId: number };
+const C = ((await import(`@ap-home/deployments/${process.env.CHAIN_NAME ?? 'faithchain'}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
 const DM = C.delegationManager as Address;
 const ENF = { delegationManager: DM, timestamp: C.timestampEnforcer, allowedTargets: C.allowedTargetsEnforcer, allowedMethods: C.allowedMethodsEnforcer, value: C.valueEnforcer, payment: C.paymentEnforcer, digestBinding: C.digestBindingEnforcer, payloadClasses: C.payloadClassesEnforcer };
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };

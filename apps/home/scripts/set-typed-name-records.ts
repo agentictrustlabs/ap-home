@@ -26,7 +26,7 @@ if (!HANDLE || !CUSTODIAN_KEY) throw new Error('HANDLE + CUSTODIAN_KEY required'
 // The deployments file ships inside the published contracts package, never a workspace path (`gen-dev-vars.ts`
 // reads the same one). This said `packages/contracts/` until 2026-10-13 — a path that stopped existing when the
 // products left Ring 0 (ADR-0063), so the tool could not run in its own repository at all.
-const DEPLOYMENTS_PATH = join(REPO_ROOT, 'node_modules', '@agenticprimitives', 'contracts', `deployments-${NETWORK}.json`);
+const DEPLOYMENTS_PATH = join(REPO_ROOT, 'deployments', 'json', `${NETWORK}.json`);
 const d = JSON.parse(readFileSync(DEPLOYMENTS_PATH, 'utf8')) as Record<string, Address> & { chainId: number };
 
 const records: AgentNameRecords = {

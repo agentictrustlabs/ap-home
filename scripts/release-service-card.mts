@@ -31,7 +31,7 @@
  *
  * Example: scripture-resolver.svc --by ruth --card-host scripture.faithnet.io
  */
-import { getDeployments } from '../deployments/index.js';
+import { getDeployments } from '@ap-home/deployments';
 import { issueVaultRecordScopeDelegation, toWire } from '../apps/home/src/lib/delegation';
 import { MCP_SERVER_ID } from '../apps/home/src/lib/inbox-delivery';
 import { generateA2ACardSigningKey, signA2ACard, signedCardContentDigest, smartAgentCardBindingDigest } from '@agenticprimitives/agent-profile/a2a';

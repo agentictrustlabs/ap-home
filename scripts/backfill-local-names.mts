@@ -13,7 +13,7 @@
  */
 import { personaCustodian } from '@agenticprimitives/runtime-member';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '../deployments/index.js';
+import { getDeployments } from '@ap-home/deployments';
 import type { Address } from '@agenticprimitives/types';
 
 // usage: backfill-local-names.mts <steward-handle> [HOME_URL] [--as <persona-sa>]

@@ -39,7 +39,9 @@ test('faithnet: an honest claimable:false statement, every blocker named, from t
   assert.deepEqual(s.subject, { chainId: 34348, deployment: 'faithchain-generation-4' });
   assert.equal(s.claimable, false);
   assert.deepEqual(s.blockedBy, ['persona-signing', 'single-key-or-weak-governance', 'operational-keys', 'raw-digest-signing', 'unaudited-generation', 'preview-durable-resume', 'missing-adapter', 'http-signature-default-profile', 'undemonstrated-requirement']);
-  assert.ok(s.blockedDetail['single-key-or-weak-governance']?.includes('privileged-role-held-by-deployer'));
+  // The deployer gave up every seat on 2026-12-16; what still weakens this chain's governance is named.
+  assert.ok(!s.blockedDetail['single-key-or-weak-governance']?.includes('privileged-role-held-by-deployer'));
+  assert.ok(s.blockedDetail['single-key-or-weak-governance']?.includes('guardian-not-a-quorum'));
   assert.ok(s.blockedDetail['operational-keys']?.includes('paymaster-dev-mode'));
   // the delay was read (86400 ≥ the floor), so the timelock-delay sub-conditions do NOT appear — the read is real input
   assert.ok(!s.blockedDetail['single-key-or-weak-governance']?.some((x) => x.startsWith('timelock')));

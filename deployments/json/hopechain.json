@@ -1,13 +1,13 @@
 {
-  "_chainNote": "hopechain (34349) — THE SECOND TOWN, stood up 2026-10-14 on the operator's existing VM beside faithchain. Same posture: private Besu/QBFT, free gas, deployer-EOA authority, two validators. It exists so the federation twin runs across two CHAINS, which is the half every gate has been unable to prove.",
+  "_chainNote": "hopechain (34349) \u2014 THE SECOND TOWN, stood up 2026-10-14 on the operator's existing VM beside faithchain. Same posture: private Besu/QBFT, free gas, deployer-EOA authority, two validators. It exists so the federation twin runs across two CHAINS, which is the half every gate has been unable to prove.",
   "_generation4Note": "spec 445 (2026-11-11): FRESH generation-4 Deploy.s.sol at sourceCommit; every generation-3 contract and account on this chain is orphaned history (the gen-3 manifest is in git at the commit before this one). imbnet re-charters on agentAccountFactory; catch-up terms (atl:accounts, atl:clientKeys, atl:projectionSigner, atl:capabilities, discovery, 329, 331, distribution) registered and active.",
   "_incompleteNote": "Four keys faithchain has are absent here and are not omissions: agentRegistryBase (DeployAgentRegistry) and namingCoin / namingFeeTreasury / namingServiceAgent / pricedSubregistries (spec 431 paid names; hopechain's roots close at faithchain, spec 440).",
   "_neutralGroundNote": "estateProjectionRegistry IS deployed here because Deploy.s.sol deploys it unconditionally, and it MUST NOT BE USED. Neutral ground stays on faithchain: generation 4 re-deployed it there on 2026-11-11 at 0x489E2b147C7F13fCf1c9e7A827a4D9Fd7bE2FEb9 (deployments-faithchain.json estateProjectionRegistry, federation.yaml registry). Both estates anchor to that one registry.",
-  "_permissionlessSubregistryRetired": "retired 2026-11-10 (owner's decision): the subregistry of the impact root, which remains on chain as recorded history — not resolved or claimed through the SDK, never written by Deploy.s.sol again. Read permissionlessSubregistries.<tld> (a person claims under .me).",
+  "_permissionlessSubregistryRetired": "retired 2026-11-10 (owner's decision): the subregistry of the impact root, which remains on chain as recorded history \u2014 not resolved or claimed through the SDK, never written by Deploy.s.sol again. Read permissionlessSubregistries.<tld> (a person claims under .me).",
   "_retiredRoots": [
     "impact"
   ],
-  "_sameAddressNote": "Several addresses match faithchain's exactly (entryPoint, delegationManager and others): same deployer, same nonces, fresh chain, so CREATE lands them identically. Convenient, and a trap — an address alone no longer says which chain you are on. CHAIN_ID is required everywhere and chainIdOf throws when unset (ap-home spec 441); the twin's gates must pass chain per estate rather than infer it.",
+  "_sameAddressNote": "Several addresses match faithchain's exactly (entryPoint, delegationManager and others): same deployer, same nonces, fresh chain, so CREATE lands them identically. Convenient, and a trap \u2014 an address alone no longer says which chain you are on. CHAIN_ID is required everywhere and chainIdOf throws when unset (ap-home spec 441); the twin's gates must pass chain per estate rather than infer it.",
   "agentAccountFactory": "0xfe3cf985c43B7815A133aB562D6509b5758EFb73",
   "agentAccountImplementation": "0x3B5ADC4e400D735F6Dc9cb1Fc6c825DB02193d4D",
   "agentNameRegistry": "0x3DBf8B380FBeE9fF2C9669A763ca4Be6A03E989c",
@@ -74,6 +74,5 @@
   "treasurySpendPolicy": "0x4a4069a069E8A558DFfC2B8D5145BD263c542804",
   "universalSignatureValidator": "0xC70f4897A92D16a9CF04c1B8646A268cA0fBfE55",
   "upgradeVoucher": "0xB02931a7BE16B12e272F8075f770D952A61e2F9c",
-  "valueEnforcer": "0x75620A9576363A10845B3E07B24bE6bfb956Ef08",
-  "deploymentEpoch": "ep_baf9bc2b7f2252cd"
+  "valueEnforcer": "0x75620A9576363A10845B3E07B24bE6bfb956Ef08"
 }

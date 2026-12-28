@@ -25,7 +25,7 @@
  * room's `MYSTERY_CAST_WIRES` secret. Nothing here is a persona and nothing here is a key.
  */
 import { hashDelegation, buildCaveat, encodeTimestampTerms, encodeAllowedTargetsTerms, encodeAllowedMethodsTerms, ROOT_AUTHORITY, type Delegation, type Caveat } from '@agenticprimitives/delegation';
-import { getDeployments } from '../deployments/index.js';
+import { getDeployments } from '@ap-home/deployments';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { keccak256, toBytes, type Address, type Hex } from 'viem';
 

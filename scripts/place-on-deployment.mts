@@ -12,7 +12,7 @@
 import { AgentNamingClient, buildRecordCalls, namehash } from '@agenticprimitives/agent-naming';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { hostForName } from '@agenticprimitives/agent-naming';
-import CONTRACTS from '../deployments/faithchain.json';
+import { CONTRACTS } from '@ap-home/deployments/faithchain';
 import type { Address, Hex } from 'viem';
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';

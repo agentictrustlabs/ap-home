@@ -101,5 +101,8 @@
       "workerd"
     ]
   },
-  "packageManager": "pnpm@9.15.0"
+  "packageManager": "pnpm@9.15.0",
+  "dependencies": {
+    "@ap-home/deployments": "workspace:*"
+  }
 }

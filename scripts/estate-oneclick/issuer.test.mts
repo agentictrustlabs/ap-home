@@ -181,3 +181,18 @@ test('issuer refuses a tenant bound to another approved request before key creat
   assert.throws(() => ensureIssuerVault(f.run, kms, 'e1', 'estate-' + 'b'.repeat(32)), /operator review/);
   assert.deepEqual(f.ran, []);
 });
+
+test('the AP1 and AP3 Home builds use their own reviewed town deployment and standing registry', async () => {
+  const { getDeployments } = await import('@ap-home/deployments');
+  for (const id of ['ap1-estate', 'ap3-estate']) {
+    const estate = JSON.parse(readFileSync(`estates/${id}.estate.json`, 'utf8'));
+    const build = JSON.parse(readFileSync(`estates/${id}.home-build.json`, 'utf8'));
+    const { deploymentEpoch, ...deployment } = JSON.parse(readFileSync(`deployments/json/${estate.town}.json`, 'utf8'));
+    assert.match(deploymentEpoch, /^ep_[0-9a-f]{16}$/);
+    assert.match(deployment.credentialStandingRegistry, /^0x[0-9a-fA-F]{40}$/);
+    assert.deepEqual(getDeployments(estate.town), { ...deployment, deploymentEpoch });
+    assert.equal(Number(build.NEXT_PUBLIC_CHAIN_ID), deployment.chainId);
+    assert.equal(build.NEXT_PUBLIC_HOME_ORIGIN, 'https://' + estate.homeHost);
+    assert.deepEqual(JSON.parse(build.NEXT_PUBLIC_CONTRACTS_JSON), deployment);
+  }
+});

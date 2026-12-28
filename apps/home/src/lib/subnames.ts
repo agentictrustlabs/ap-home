@@ -2,14 +2,13 @@
 // straight through `AgentNameRegistry.register(parentNode, label, owner, resolver, expiry)` from the owner's own
 // agent. No fee and no gate: a subname is the parent owner's to give, and the registry's `msg.sender` check is the
 // whole authority. A subname needs no DNS proof (spec 459 §4.7 N10) — only the registrable name does.
-//
-import { type Address, type Hex } from 'viem';
-import { namehash, agentNameRegistryAbi, buildRegisterSubnameCall } from '@agenticprimitives/agent-naming';
+import type { Address, Hex } from 'viem';
+import { agentNameRegistryAbi, buildRegisterSubnameCall, namehash } from '@agenticprimitives/agent-naming';
 
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-/** The node of any name, any depth (ENS namehash). */
+/** The node of any name, any depth. */
 export const nodeOf = (name: string): Hex => namehash(name.trim().toLowerCase());
 
 /** What is wrong with a subname label, or null. One label: a–z, 0–9 and hyphens, not at the ends, at most 63. */

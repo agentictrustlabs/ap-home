@@ -23,7 +23,7 @@ import { keySession } from './lib/home-session.mts';
 import { readFileSync, existsSync } from 'node:fs';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '../deployments/index.js';
+import { getDeployments } from '@ap-home/deployments';
 import { loadTown } from './estate-oneclick/town.mts';
 
 /** naming.svc may not register here, or the clerk cannot sign for it: nothing was changed and an operator must act. */

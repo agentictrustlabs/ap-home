@@ -172,7 +172,8 @@ for (const d of decls) {
   if (vault.ESTATE_STAGE !== wantStage) add(d.id, 'vault-settings', 'ESTATE_STAGE', `declared ${wantStage} · vault has ${vault.ESTATE_STAGE ?? '<absent>'} (${VAULT_TOML})`);
 
   // posture — identical on every estate, and each one a security claim
-  for (const [k, { value, why }] of Object.entries(POSTURE)) {
+  for (const [k, { value: shared, perEstate, why }] of Object.entries(POSTURE)) {
+    const value = perEstate?.[d.id] ?? shared;
     if (runtime[k] !== value) add(d.id, 'posture', k, `want ${value} · got ${runtime[k] ?? '<unset>'} — ${why}`);
   }
   for (const k of REQUIRED_KEY_IDS) {

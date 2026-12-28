@@ -29,7 +29,7 @@ import { fixture as fx, HOME, skipUnless } from './fixture.mts';
 
 const F = skipUnless(fx.forge, 'a forge repository the organization holds a connector for (forge: { repo })');
 const CHAIN_NAME = process.env.CHAIN_NAME ?? 'faithchain';
-const C = (await import('../deployments/index.js')).getDeployments(CHAIN_NAME) as unknown as Record<string, string> & { chainId: number };
+const C = ((await import(`@ap-home/deployments/${CHAIN_NAME}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
 const DM = C.delegationManager as Address;
 const ENF = { delegationManager: DM, timestamp: C.timestampEnforcer, allowedTargets: C.allowedTargetsEnforcer, allowedMethods: C.allowedMethodsEnforcer, value: C.valueEnforcer, payment: C.paymentEnforcer, digestBinding: C.digestBindingEnforcer, payloadClasses: C.payloadClassesEnforcer };
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };

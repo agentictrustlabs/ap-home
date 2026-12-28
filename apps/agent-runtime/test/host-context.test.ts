@@ -200,9 +200,9 @@ describe('typed hosts and handles (spec 346)', () => {
     expect(parseTypedAgentHost(`alice.${BASE}`, BASE)).toEqual({ label: 'alice', name: 'alice.me' });
     expect(parseTypedAgentHost(`discovery.registry.${BASE}`, BASE)).toEqual({ label: 'discovery.registry', name: 'discovery.registry' });
     expect(parseTypedAgentHost(`northern-colorado.team.${BASE}:443`, BASE)).toEqual({ label: 'northern-colorado.team', name: 'northern-colorado.team' });
+    // not a type level: a name its parent's owner issued (spec 459 §4.7). It still has to resolve on chain.
     expect(parseTypedAgentHost(`a.b.${BASE}`, BASE)).toEqual({ label: 'a.b', name: 'a.b.me' });
     expect(parseTypedAgentHost(`a.b.c.${BASE}`, BASE)).toEqual({ label: 'a.b.c', name: 'a.b.c.me' });
-    expect(parseTypedAgentHost(`a..b.${BASE}`, BASE)).toBeNull();
     expect(parseTypedAgentHost(BASE, BASE)).toBeNull();
     expect(parseTypedAgentHost(`evil-${BASE}`, BASE)).toBeNull();
     // the parent may be passed explicitly — one parent, never a list

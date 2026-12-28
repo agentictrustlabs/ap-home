@@ -50,7 +50,7 @@ const deploymentName = arg('--deployment') ?? 'faithchain';
 const resolveFrom = createRequire(import.meta.url);
 const deploymentPath = deploymentFile
   ? deploymentFile.replace(/^~/, process.env.HOME ?? '')
-  : resolveFrom.resolve(`../deployments/${deploymentName}.json`);
+  : resolveFrom.resolve(`@ap-home/deployments/json/${deploymentName}`);
 const deployment = JSON.parse(readFileSync(deploymentPath, 'utf8')) as {
   chainId: number; entryPoint: Address; agentAccountFactory: Address;
 };

@@ -12,7 +12,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ap-federation/credential-request": "file:../../vendor/ap-federation-credential-request-0.1.0.tgz",
     "@agenticprimitives/a2a": "0.0.0-alpha.60",
     "@agenticprimitives/admission": "0.0.0-alpha.28",
     "@agenticprimitives/agent-account": "1.0.0-alpha.58",
@@ -60,6 +59,8 @@
     "@agenticprimitives/vault": "0.0.0-alpha.7",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.55",
     "@agenticprimitives/verification-receipts": "0.0.0-alpha.28",
+    "@ap-federation/credential-request": "file:../../vendor/ap-federation-credential-request-0.1.0.tgz",
+    "@ap-home/deployments": "workspace:*",
     "@ap-home/shared": "workspace:*",
     "@cloudflare/containers": "0.3.7",
     "ap-network": "0.1.5",
