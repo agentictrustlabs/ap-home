@@ -20,6 +20,20 @@ export interface OrganizationMemberRequester {
   prepareOrResume(scope: ReturnType<typeof membershipScope>): Promise<z.infer<typeof prepared> | null>;
 }
 
+const requestRecord = z.strictObject({
+  type: z.literal('ap.organization-member-request.v1'), org: membershipAddress, member: membershipAddress,
+  accountProfile: membershipProfile, requestDigest: membershipDigest,
+});
+
+export const organizationRequestKey = (profile: z.infer<typeof membershipProfile>, member: string) =>
+  `${REQUEST_PREFIX}organization:${profile}:${member}`;
+
+export function organizationRequestDigest(record: unknown, org: string, member: string, profile: z.infer<typeof membershipProfile>) {
+  const r = requestRecord.safeParse(record);
+  return r.success && r.data.org === org && r.data.member === member && r.data.accountProfile === profile
+    ? r.data.requestDigest : null;
+}
+
 const refusal = (code: string) => ({ code, refused: 'The membership credential request could not be confirmed.' });
 
 export async function requestOrganizationMember(
@@ -43,7 +57,7 @@ export async function requestOrganizationMember(
     if (!receipt.success || receipt.data.scopeDigest !== accountDigest(scope)) return refusal('account_request_refused');
     // Separate key from the anonymous OpenAC request. Store no proof, credential or device material.
     const { requestDigest } = receipt.data;
-    const key = `${REQUEST_PREFIX}organization:${accountProfile}:${member}`;
+    const key = organizationRequestKey(accountProfile, member);
     const record = { type: 'ap.organization-member-request.v1', org, member, accountProfile, requestDigest };
     const write = await deps.writeSubjectRecord(org, key, record, requestDigest);
     if (write.ok !== true) return refusal('account_request_refused');

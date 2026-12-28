@@ -7,20 +7,44 @@
 //
 // On an estate that issues none the page is what it was: the federation's card, which also asks the Commons station
 // for Estate Member where that station still offers it.
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useSession } from '../../context/session';
+import { PRIVATE_HOME_CREDENTIALS } from '../../lib/home-routing';
 import { useEstateCredentials } from '../../home/use-estate-credentials';
 import { whitelabel } from '../../whitelabel/config';
 import { AccountEmailCard } from './AccountEmailCard';
 import { CredentialCards } from './CredentialCards';
 import { beginFederatedStatus } from './FederatedCredentials';
 import { PersonalEmailCredentials } from './PersonalEmailCredentials';
-import { mutedText } from './theme';
+import { btnSty, mutedText } from './theme';
 
-export function PersonalCredentials({ pendingCheckDelaysMs }: {
+type Props = {
   /** How long to wait before each further check while a credential is being issued. A test shortens it. */
   pendingCheckDelaysMs?: readonly number[];
-} = {}) {
+};
+
+export function PersonalCredentials(props: Props = {}) {
+  return PRIVATE_HOME_CREDENTIALS ? <PrivateCredentials {...props} /> : <ConnectedCredentials {...props} />;
+}
+
+function PrivateCredentials(props: Props) {
+  const { session, agentAddress, agentDeployed, credentialCheckReady, signInEmail } = useSession();
+  const [consent, setConsent] = useState<{ session: typeof session; agentAddress: typeof agentAddress } | null>(null);
+  if (!session || !agentAddress || !agentDeployed) return null;
+  // The account-only email card reads status under its own approval. No
+  // automatic connection to the bundled issuer or follow-up Commons joins.
+  return <>
+    {credentialCheckReady && <AccountEmailCard key={agentAddress} token={session.token} estate={whitelabel.brand.name} signInEmail={signInEmail} />}
+    {consent?.session === session && consent.agentAddress === agentAddress ? <ConnectedCredentials {...props} /> :
+      <section aria-label="Optional estate credentials">
+        <p>Automatic estate credentials are off. Requesting Estate Member and Email Verified may tell Commons
+          that your agent uses this Home. This request is separate from organization membership.</p>
+        <button type="button" style={btnSty} onClick={() => setConsent({ session, agentAddress })}>Request estate credentials</button>
+      </section>}
+  </>;
+}
+
+function ConnectedCredentials({ pendingCheckDelaysMs }: Props) {
   const { session, agentAddress, agentDeployed, agentName, credentialCheckReady, signInEmail } = useSession();
   const token = session && agentAddress && agentDeployed ? session.token : null;
   // The runtime keeps what it is given in the person's vault, so the request waits for the vault to be ready.
@@ -40,6 +64,6 @@ export function PersonalCredentials({ pendingCheckDelaysMs }: {
   return <PersonalEmailCredentials layout={(parts) => <>
     <CredentialCards read={read} parts={parts} token={token} estate={estate} agentName={agentName ?? undefined}
       signInEmail={signInEmail} refresh={() => refresh('connect')} {...(pendingCheckDelaysMs ? { pendingCheckDelaysMs } : {})} />
-    <AccountEmailCard token={token} estate={estate} signInEmail={signInEmail} />
+    {!PRIVATE_HOME_CREDENTIALS && <AccountEmailCard token={token} estate={estate} signInEmail={signInEmail} />}
   </>} />;
 }

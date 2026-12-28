@@ -5,6 +5,7 @@ import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import { accountDigest, decodeAccountObject, type AccountCredentialDecision } from '@agenticprimitives/verifiable-credentials/account';
 import { z } from 'zod';
 import { ISSUED_PREFIX, CREDENTIAL_ISSUE_CAPABILITY } from './credential-issue.js';
+import { organizationRequestDigest, organizationRequestKey } from './organization-member-request.js';
 import { membershipRecordKey } from './org-membership-record.js';
 import type { HarnessDeps, HarnessEnv } from './harness-run.js';
 import {
@@ -14,15 +15,18 @@ import {
 const seconds = z.int().nonnegative();
 const credentialTime = seconds.max(253402300799); // Last UTC second with a four-digit year.
 const utc = (at: number) => new Date(at * 1000).toISOString().replace('.000Z', 'Z');
-const input = z.strictObject({
-  org: address, member: address, accountProfile: membershipProfile, requestDigest: digest,
-});
+const target = { org: address, member: address, accountProfile: membershipProfile };
+const input = z.union([
+  z.strictObject({ ...target, requestDigest: digest }),
+  z.strictObject({ ...target, credentialType: z.literal('OrganizationMember') }),
+]);
 const roster = z.object({
   type: z.literal('ap.org.membership.v1'), memberAgent: address, organizationAgent: address,
   admittedAt: z.iso.datetime(), endedAt: z.undefined().optional(), status: z.literal('active').optional(),
 });
 const authorization = z.strictObject({
   scopeDigest: digest, agreementDigest: digest, definitionDigest: digest, policyDigest: digest,
+  approvalDigest: digest, consentDigest: digest,
   membershipEpoch: seconds, admissionDigest: digest, acceptanceDigest: digest, controlDigest: digest,
   observedAt: seconds, freshUntil: seconds, membershipUntil: seconds,
   credentialValidFrom: credentialTime, credentialValidUntil: credentialTime,
@@ -35,7 +39,7 @@ interface Scope extends ReturnType<typeof membershipScope> {
 }
 type Order = Readonly<Scope & z.infer<typeof authorization> & { reservation: string; bindingDigest: string }>;
 // Only this projection crosses to the holder. Never forward the issuer's approval, reservation or roster references.
-type HolderRequest = Pick<Order, 'profile' | 'issuer' | 'subject' | 'requestDigest' | 'freshUntil' |
+type HolderRequest = Pick<Order, 'profile' | 'issuer' | 'subject' | 'requestDigest' | 'consentDigest' | 'freshUntil' |
   'agreementDigest' | 'definitionDigest' | 'policyDigest'>;
 type Delivery = Readonly<{
   credential: string;  // Original canonical secured bytes.
@@ -77,13 +81,16 @@ export async function issueOrganizationMember(
   const chainId = Number(env.CHAIN_ID);
   if (!parsed.success || !steward.success || !Number.isSafeInteger(chainId) || chainId <= 0 ||
       !address.safeParse(env.DELEGATION_MANAGER).success) return refused('account_request_invalid');
-  const { org, member, accountProfile: profile, requestDigest } = parsed.data;
+  const { org, member, accountProfile: profile } = parsed.data;
   if (org !== wire.delegator.toLowerCase() || org === member || org === steward.data) return refused('account_authority_refused');
   const gate = subjectOfRead(args, wire.delegator, steward.data as `0x${string}`,
     { arg: 'org', noun: 'organization', toolId: CREDENTIAL_ISSUE_CAPABILITY, stepRef, selfKind: 'org' });
   if ('refused' in gate) return refused('account_authority_refused');
 
   try {
+    const requestDigest = 'requestDigest' in parsed.data ? parsed.data.requestDigest : organizationRequestDigest(
+      await deps.readSubjectRecord(org, organizationRequestKey(profile, member)), org, member, profile);
+    if (!requestDigest) return refused('account_request_unconfirmed');
     const r = roster.safeParse(await deps.readSubjectRecord(org, membershipRecordKey(member)));
     if (!r.success || r.data.organizationAgent !== org || r.data.memberAgent !== member) return refused('membership_unconfirmed');
     const identity = membershipScope(chainId, org, member, profile);
@@ -126,7 +133,7 @@ export async function issueOrganizationMember(
     }
     if (!current(p.now())) return refused('account_approval_stale');
     const request: HolderRequest = Object.freeze({
-      profile, issuer: scope.issuer, subject: scope.subject, requestDigest, freshUntil: deadline,
+      profile, issuer: scope.issuer, subject: scope.subject, requestDigest, consentDigest: order.consentDigest, freshUntil: deadline,
       agreementDigest: order.agreementDigest, definitionDigest: order.definitionDigest, policyDigest: order.policyDigest,
     });
     const verified = await p.verifyForHolder(request, delivery);

@@ -51,7 +51,7 @@ export const CREDENTIAL_ISSUE_TOOL: ToolSpec = {
   verbs: ['issue', 'vouch', 'certify'],
   establishes: 'authoritative',
   description:
-    'For OrganizationMember use the approved requestDigest alone with org and member. The account profile defaults to ap-account-v1. Specify ap-sa-v1 only for an approved Smart Agent request. Omit deviceKey and claims. '
+    'For an account membership provide org, member and credentialType OrganizationMember. The agent finds the private request. The account profile defaults to ap-account-v1. Specify ap-sa-v1 only for an approved Smart Agent request. Omit deviceKey and claims. '
     + 'For the ordinary device-bound request this action issues a MEMBER of the organization an anonymous credential the organization vouches for (membership; over-18 when '
     + 'the steward vouches for it), bound to the member\'s device key, so the member can later prove it at a door without '
     + 'saying who she is. Requires a mandate from the organization. Only to a member the organization\'s own records name — '
@@ -64,7 +64,8 @@ export const CREDENTIAL_ISSUE_TOOL: ToolSpec = {
     properties: {
       org: { type: 'string', description: 'The issuing organization (a name or an address)' },
       member: { type: 'string', description: 'The member it is issued to (a name or an address)' },
-      accountProfile: { type: 'string', enum: [...membershipAccountProfiles], description: 'For OrganizationMember with requestDigest. Defaults to ap-account-v1.' },
+      credentialType: { type: 'string', enum: ['OrganizationMember'], description: 'Issue an approved organization membership. Omit for a device-bound anonymous credential.' },
+      accountProfile: { type: 'string', enum: [...membershipAccountProfiles], description: 'Only for OrganizationMember. Defaults to ap-account-v1.' },
       requestDigest: { type: 'string', description: 'Private reference for the approved OrganizationMember account request.' },
       deviceKey: { type: 'object', description: 'The member\'s device key, a P-256 JWK { kty, crv, x, y }' },
       claims: { type: 'object', description: 'Claim name → 7-digit value the steward vouches for (besides membership)' },

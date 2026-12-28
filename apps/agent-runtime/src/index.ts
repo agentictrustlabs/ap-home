@@ -15,6 +15,8 @@ import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read
 import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
+import { organizationMemberVault } from './organization-member-vault.js';
+import { organizationMemberProviders, type OrganizationMemberEnv } from './organization-member-providers.js';
 import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
 import { estateBadgeDeps } from './credential-issuer-deps.js';
 import { readerPurchaseGate, prepareReaderPurchase } from './reader-purchase.js';
@@ -394,7 +396,7 @@ import { chainSendsObject, withChainSends } from './chain-sends.js';
 import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
 import { brokerGrantVerdict } from './broker-grant-gate.js';
 
-export interface Env extends NetworkEnv, FederatedHomeEnv {
+export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberEnv {
   /** Bound only to this estate's own Home verifier. No broker database binding. */
   HOLDER_HOME_AUTH?: { fetch(request: Request): Promise<Response> };
   /** Estate-private quota key. Never used for credential or account signatures. */
@@ -8079,6 +8081,11 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
     },
     // Spec 444 W3 — an organization issues its member's credential: the issuing key and the issuance evidence, when configured.
     ...((): Record<string, unknown> => { const ci = credentialIssuerDeps(env as never); return ci ? { credentialIssuer: ci } : {}; })(),
+    // Spec 470. Recheck the private request in the organization's vault without the harness read memo.
+    ...organizationMemberProviders(env, Number(env.CHAIN_ID), async (subject, recordType) => {
+      const out = await callInteractionsInternal(env, subject, 'internal.coordination.vaultRead', { recordType }) as { ok?: boolean; data?: unknown };
+      return out.ok === true ? out.data : null;
+    }, organizationMemberVault((member, op, body) => callInteractionsInternal(env, member, op, body))),
     setMemberRoleAt: async (org, input) => {
       const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(org.toLowerCase()));
       const resp = await stub.fetch(new Request(`https://do/interactions/${org.toLowerCase()}/internal.member.setRole`, { method: 'POST', headers: internalHeaders(env as never, { 'content-type': 'application/json' }), body: JSON.stringify(input) }));

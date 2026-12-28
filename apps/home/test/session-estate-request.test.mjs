@@ -11,7 +11,7 @@ const require = createRequire(new URL('../../package.json', home));
 const { build } = createRequire(require.resolve('tsx'))('esbuild');
 const origin = 'https://home.example.test';
 
-async function open(t, { begin, inPlace, coming = false, early = 409 }) {
+async function open(t, { begin, inPlace, coming = false, early = 409, privateHome = false }) {
   const { outputFiles } = await build({
     stdin: { resolveDir: fileURLToPath(home), loader: 'tsx', contents: `
       import { createRoot } from 'react-dom/client';
@@ -22,7 +22,8 @@ async function open(t, { begin, inPlace, coming = false, early = 409 }) {
       createRoot(document.getElementById('root')).render(<SessionProvider><Probe /></SessionProvider>);
     ` },
     platform: 'browser', bundle: true, write: false, jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"', 'process.env.NEXT_PUBLIC_CHAIN_ID': '"34348"', 'process.env': '{}' },
+    define: { 'process.env.NODE_ENV': '"production"', 'process.env.NEXT_PUBLIC_CHAIN_ID': '"34348"', 'process.env': '{}',
+      ...(privateHome && { 'process.env.NEXT_PUBLIC_HOME_ROUTING': '"owner-choice"', 'process.env.NEXT_PUBLIC_HOME_CREDENTIALS': '"private"' }) },
     plugins: [{ name: 'fixtures', setup(b) {
       b.onResolve({ filter: /\/(connect-client|profile-store|onboarding|ensure-playbook|treasury-birthright|persona-custody|server-client|avatar-store|chain|naming-price|rooted-naming|domain|oidc-clients|partner-review|csrf)$/ },
         () => ({ path: 'fixtures', namespace: 'test' }));
@@ -71,6 +72,19 @@ async function open(t, { begin, inPlace, coming = false, early = 409 }) {
   await page.evaluate(() => window.session.openSession('tok', 'email', false).then(() => {}));
   return { page, asked, failures, ready: () => page.evaluate(() => window.session.credentialCheckReady) };
 }
+
+test('private Home prepares a new and returning session without beginning, completing or retrying estate issuance', async t => {
+  for (const begin of [true, false]) {
+    const { page, asked, failures } = await open(t, { begin, inPlace: false, privateHome: true });
+    await page.waitForFunction(() => window.checked.length === 2);
+    assert.deepEqual(asked, []);
+    await page.evaluate(() => window.planes.open());
+    await page.waitForFunction(() => window.session.credentialCheckReady);
+    assert.equal(await page.evaluate(() => window.client.finishEstateCredentials('tok')), null);
+    assert.deepEqual(asked, []);
+    assert.deepEqual(failures, []);
+  }
+});
 
 test('a new person whose planes onboarding put in place: ready at once, nothing read back, one last request', async t => {
   const { page, asked, failures, ready } = await open(t, { begin: true, inPlace: true });

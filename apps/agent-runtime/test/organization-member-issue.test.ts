@@ -84,6 +84,7 @@ async function world(suite = published, accountProfile = 'ap-account-v1') {
           scope.profile !== accountProfile || scope.subject !== subject) return null;
       state.approvals++;
       return { scopeDigest: accountDigest(scope), agreementDigest: agreement.digest, definitionDigest, policyDigest,
+        approvalDigest: accountDigest({ steward, ref }), consentDigest: accountDigest({ requestDigest, subject }),
         membershipEpoch: 1, admissionDigest: accountDigest({ approval: 1 }), acceptanceDigest: accountDigest({ consent: 1 }),
         controlDigest: requestDigest, observedAt: now, freshUntil: now + 60, membershipUntil: now + 3600,
         credentialValidFrom: now, credentialValidUntil: now + 1800, ...state.evidence };
@@ -277,7 +278,7 @@ describe('organization agent issues a direct account membership', () => {
     expect(readRecord).not.toHaveBeenCalled();
   });
 
-  it.each(['agreementDigest', 'admissionDigest', 'acceptanceDigest', 'controlDigest', 'policyDigest'])(
+  it.each(['approvalDigest', 'consentDigest', 'agreementDigest', 'admissionDigest', 'acceptanceDigest', 'controlDigest', 'policyDigest'])(
     'refuses changed %s on the original private reservation', async field => {
       const w = await world();
       w.state.pending = true;

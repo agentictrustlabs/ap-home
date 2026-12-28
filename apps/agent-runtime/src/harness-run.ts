@@ -3272,7 +3272,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
     }
     // Spec 444 W3 — the organization issues its member a credential, under the mandate this run presented.
     if (toolId === CREDENTIAL_ISSUE_CAPABILITY) {
-      if (Object.hasOwn(args, 'accountProfile') || Object.hasOwn(args, 'requestDigest')) {
+      if (args.credentialType === 'OrganizationMember' || Object.hasOwn(args, 'accountProfile') || Object.hasOwn(args, 'requestDigest')) {
         if (unattended) throw new NotPerformed('organization account issuance requires a steward on this turn');
         return issueOrganizationMember(deps, env, presented!.wire as Delegation, person, args, ctx.step.id ?? `s${ctx.index}`);
       }

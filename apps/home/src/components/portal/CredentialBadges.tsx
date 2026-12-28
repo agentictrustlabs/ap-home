@@ -11,9 +11,10 @@ import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signatur
 import { Section, Card, Empty, Unknown, Meta, Chip, SkeletonRows, dayLabel } from '../../ui';
 import { AgentName } from '../shared/AgentName';
 import { CHAIN, CHAIN_ID } from '../../lib/chain';
+import { PRIVATE_HOME_CREDENTIALS } from '../../lib/home-routing';
 import {
   badgeFromVaultRecord, isCredentialRecordType, mergeValidations, receivedBadge, revokedDigests, w3cBadge,
-  RECEIVED_CREDENTIAL_PREFIX, RELATIONSHIP_CREDENTIAL_PREFIX, type Badge,
+  RECEIVED_CREDENTIAL_PREFIX, RELATIONSHIP_CREDENTIAL_PREFIX, organizationMembershipBadge, type Badge,
 } from '../../lib/credential-badges';
 import { verifyWorkspaceCredential, type ReceivedCredentialV1 } from '@ap-home/shared/myorgwallet-issuer';
 
@@ -56,7 +57,7 @@ async function checkReceived(recordType: string, data: unknown, holder: string):
   }
 }
 
-async function readVaultBadges(src: BadgeSources): Promise<Badge[]> {
+export async function readVaultBadges(src: BadgeSources, personal: boolean): Promise<Badge[]> {
   const refs = await src.listVault();
   const types = refs.map((r) => r.record_type);
   const revoked = revokedDigests(types);
@@ -67,12 +68,14 @@ async function readVaultBadges(src: BadgeSources): Promise<Badge[]> {
     if (!badge) return null;
     return t.startsWith(RELATIONSHIP_CREDENTIAL_PREFIX) ? checkRelationship(badge, data) : badge;
   }));
+  if (personal && PRIVATE_HOME_CREDENTIALS) out.push(...types.map(organizationMembershipBadge));
   return out.filter((b): b is Badge => b !== null);
 }
 
 const STATUS_CHIP: Record<Badge['status'], { tone?: 'ok' | 'warn' | 'danger'; label: string }> = {
   verified: { tone: 'ok', label: 'Verified' },
   held: { label: 'Held' },
+  stored: { label: 'Stored' },
   revoked: { tone: 'danger', label: 'Revoked' },
   unverified: { tone: 'warn', label: 'Not verified' },
 };
@@ -80,6 +83,7 @@ const KIND_LABEL: Record<Badge['kind'], string> = {
   relationship: 'Relationship credential',
   anonymous: 'Anonymous credential',
   w3c: 'Verifiable credential',
+  account: 'Account credential',
 };
 
 function BadgeCard({ badge }: { badge: Badge }) {
@@ -117,7 +121,7 @@ export function CredentialBadges({ sources, whose }: { sources: BadgeSources; wh
   useEffect(() => {
     let live = true;
     setVault({ state: 'loading' });
-    void readVaultBadges(sources)
+    void readVaultBadges(sources, whose === 'your')
       .then((value) => { if (live) setVault({ state: 'ok', value }); })
       .catch((e: unknown) => { if (live) setVault({ state: 'error', error: e instanceof Error ? e.message : 'read failed' }); });
     if (sources.listLibrary) {
@@ -127,7 +131,7 @@ export function CredentialBadges({ sources, whose }: { sources: BadgeSources; wh
         .catch((e: unknown) => { if (live) setLibrary({ state: 'error', error: e instanceof Error ? e.message : 'read failed' }); });
     }
     return () => { live = false; };
-  }, [sources]);
+  }, [sources, whose]);
 
   // The person page reads federation credentials in its own, separately authorized card.
   const personal = whose === 'your';

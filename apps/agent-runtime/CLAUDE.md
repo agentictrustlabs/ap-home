@@ -28,7 +28,8 @@ authority (ADR-0041); the vault is the record and DO storage a serving plane (AD
   in the org's vault → `credential.anonymous:<digest>` delivered into the MEMBER's vault by her own grant.
 - **Account memberships** (spec 470, `src/organization-member-issue.ts`) default to one PKH credential when
   `credential.request` names `OrganizationMember`. Bind the same profile and private request digest at
-  `credential.issue`. SA is explicit. Both actions require approved providers. No production bindings.
+  `credential.issue`. SA is explicit. The PKH pilot requires three private service bindings and an approved cohort.
+  See `organization-member-providers.ts`. Only `internal.holder.organization` can open or deposit the private record.
 - **Routed asks** (`src/subject-hop-credential.ts`): over the wire an ask carries the app delegation it was admitted
   under, or nothing — a Home session never rides to another host (spec 397 §11.5) except a named peer. A target whose
   card declares the pairwise asker (spec 442 §4.1) is asked under her pseudonym derived from `identity.pairwise-secret`,

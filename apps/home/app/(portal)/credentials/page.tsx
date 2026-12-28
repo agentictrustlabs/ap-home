@@ -29,7 +29,7 @@ export default function CredentialsPage() {
     <SectionShell title="Credentials" description="Verifiable credentials other agents issued to you, and what backs each one.">
       {sources && <CredentialRequests />}
       {sources && <PersonalCredentials />}
-      {sources ? <CredentialBadges sources={sources} whose="your" /> : <Empty>Sign in to see your credentials.</Empty>}
+      {sources ? <CredentialBadges key={sources.holder} sources={sources} whose="your" /> : <Empty>Sign in to see your credentials.</Empty>}
     </SectionShell>
   );
 }
