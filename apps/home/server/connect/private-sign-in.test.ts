@@ -55,7 +55,7 @@ function fixture(explicit = false, setup?:'passkey'|'siwe-eoa') {
     const account = privateKeyToAccount(generatePrivateKey());
     const { nonce: value } = await (await nonce(ctx('nonce'))).json() as {nonce:string};
     const message = buildMessage({address:account.address,chainId:34348,domain:host,nonce:value,
-      statement:setup ? SETUP_SIWE_STATEMENT : explicit ? PRIVATE_SIWE_STATEMENT : 'Sign in to Agentic Connect — proving you control this wallet.',
+      statement:setup ? SETUP_SIWE_STATEMENT : explicit ? PRIVATE_SIWE_STATEMENT : 'Sign in to Agentic Connect to prove you control this wallet.',
       uri:explicit ? iss + '/private-agent' : iss,...over});
     return {message,signature:await account.signMessage({message}),aud};
   }

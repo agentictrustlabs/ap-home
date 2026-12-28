@@ -203,14 +203,14 @@ describe('Reserved agent barrier', () => {
 describe('Private action route', () => {
   it('reports only availability and keeps configuration failures distinct from legacy mode', async () => {
     const { ctx, gate, env } = fixture();
-    expect(await response(GET(), 200)).toEqual({ enabled: true });
+    expect(await response(GET(new Request(iss + path)), 200)).toEqual({ enabled: true, google: false });
     expect(gate.state).not.toHaveBeenCalled();
     delete env.PRIVATE_AGENT_GATE;
-    expect(await response(GET(), 200)).toEqual({ enabled: false });
+    expect(await response(GET(new Request(iss + path)), 200)).toEqual({ enabled: false });
     makeEnv.mockReturnValue({ PRIVATE_AGENT_GATE: {} });
-    await response(GET(), 503);
+    await response(GET(new Request(iss + path)), 503);
     makeEnv.mockImplementation(() => { throw Error('sensitive ' + session); });
-    await response(GET(), 503);
+    await response(GET(new Request(iss + path)), 503);
     await response(await POST(ctx().request), 503);
   });
 

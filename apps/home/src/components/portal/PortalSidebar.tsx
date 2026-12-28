@@ -22,9 +22,10 @@ function Item({ item, active }: { item: NavItem; active: boolean }) {
   // link at all: an <a> that goes nowhere is a broken link, and `aria-disabled` on a working link lies.
   if (item.disabledReason) {
     return (
-      <span className="nav-item nav-item-blocked" aria-disabled="true" title={item.disabledReason}>
+      <span className="nav-item nav-item-blocked home-unavailable" role="link" aria-disabled="true" aria-description={item.disabledReason} title={item.disabledReason}>
         <item.Icon size={18} />
         <span className="nav-item-label">{item.label}</span>
+        {item.opensPane && <ChevronRightIcon size={16} className="nav-caret-right" aria-hidden />}
       </span>
     );
   }
@@ -47,10 +48,9 @@ function Item({ item, active }: { item: NavItem; active: boolean }) {
 }
 
 export function PortalSidebar({
-  groups, panes, workspaceName, personName, footer,
+  groups, panes, workspaceName, personName,
 }: {
   groups: NavGroup[];
-  footer?: React.ReactNode;
   /** Every pane this workspace can show, by id. The OPEN one is whichever holds the current route —
    *  it is where you are, not a preference, so nothing about it is remembered. */
   panes?: Partial<Record<PaneId, SettingsGroup[]>>;
@@ -102,7 +102,7 @@ export function PortalSidebar({
             the scrolling area on purpose: an absolutely-positioned panel inside `overflow-y:auto` is a
             clipped panel. */}
         <div className="portal-sidebar-foot">
-          {footer ?? <SidebarFootMenu />}
+          <SidebarFootMenu />
         </div>
       </nav>
       {openGroups && (

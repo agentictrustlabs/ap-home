@@ -10,8 +10,7 @@
 // Behaviour (outside-click + ESC dismiss, focus return) comes from the shared Popover; the panel keeps
 // its own `.identity-popover` styling.
 import { useSession } from '../../context/session';
-import { whitelabel } from '../../whitelabel/config';
-import { buildUserMenu } from './nav';
+import { AccountMenuLinks } from './AccountMenuLinks';
 import { AddressChip } from '../shared/AddressChip';
 import { ChevronDownIcon } from '../shared/Icons';
 import { Popover } from '../shared/ui';
@@ -19,26 +18,29 @@ import { Popover } from '../shared/ui';
 /** The person's menu, top right. `open`/`onOpenChange` let the shell keep it and the Ask mutually exclusive: one
  *  panel at a time on the right edge. */
 export function IdentityChip({ open, onOpenChange }: { open?: boolean; onOpenChange?: (open: boolean) => void } = {}) {
-  const { agentName, agentAddress, signOut } = useSession();
+  const { agentName, agentAddress, personName, reserved, signOut } = useSession();
+  const name = reserved ? personName : agentName;
 
   return (
     <div className="identity-chip-wrap">
       <Popover
+        key={reserved ? 'reserved-' + agentAddress : agentAddress}
         role="menu"
         panelClassName="identity-popover"
+        panelStyle={{ maxWidth: 'calc(100vw - 2rem)', maxHeight: 'calc(100dvh - var(--topbar-h) - 1rem)', overflowY: 'auto' }}
         {...(open !== undefined ? { open } : {})}
         {...(onOpenChange ? { onOpenChange } : {})}
         trigger={(p) => (
-          <button type="button" className="identity-chip" {...p} aria-label={agentName ?? 'Your portal'}>
+          <button type="button" className="identity-chip" {...p} aria-label={name ?? 'Your portal'}>
             {/* On a phone the chip is the initial alone; the name is in the menu it opens. */}
-            <span className="identity-chip-initial" aria-hidden>{(agentName ?? 'Y').trim().charAt(0).toUpperCase()}</span>
-            <span className="identity-chip-name">{agentName ?? 'Your portal'}</span>
+            <span className="identity-chip-initial" aria-hidden>{(name ?? 'Y').trim().charAt(0).toUpperCase()}</span>
+            <span className="identity-chip-name">{name ?? 'Your portal'}</span>
             <ChevronDownIcon size={16} />
           </button>
         )}
       >
-        <div className="identity-popover-name">{agentName ?? '—'}</div>
-        {agentAddress && <AddressChip address={agentAddress} size="sm" />}
+        <div className="identity-popover-name" style={{ overflowWrap: 'anywhere' }}>{name ?? '—'}</div>
+        {agentAddress && <AddressChip address={agentAddress} size="sm" withName={!reserved} />}
         {/* SIGN OUT SITS UNDER THE NAME, first. It used to be last, after every menu link — and in the
             sidebar-foot placement the menu opens UPWARD, so a long list pushed the one item people came
             for off the top. The way out of a session should never require scrolling to find. */}
@@ -46,9 +48,7 @@ export function IdentityChip({ open, onOpenChange }: { open?: boolean; onOpenCha
           Sign out
         </button>
         <div className="identity-popover-divider" />
-        {buildUserMenu(whitelabel).map((item) => (
-          <a key={item.id} className="identity-popover-item" href={item.href} role="menuitem">{item.label}</a>
-        ))}
+        <AccountMenuLinks reserved={!!reserved} className="identity-popover-item" />
       </Popover>
     </div>
   );

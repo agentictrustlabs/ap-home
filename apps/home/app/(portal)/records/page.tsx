@@ -15,4 +15,4 @@ function RecordsPage() {
   );
 }
 
-export default withPersonalSection('search', RecordsPage);
+export default withPersonalSection('records', RecordsPage);

@@ -1,11 +1,11 @@
 // Spec 470 T24/T25. Only a trusted broker on the configured Home can
-// attest a completed email ceremony. No public handler or arbitrary signer.
+// attest a completed email or Google ceremony. No public handler or arbitrary signer.
 import { decodeFunctionData, parseErc6492Signature, recoverMessageAddress, hashMessage, keccak256, serializeErc6492Signature, sha256, stringToHex, toHex, type Hex } from 'viem';
 import { z } from 'zod';
 import { buildMessage, verify as verifySiwe } from '@agenticprimitives/connect-auth/siwe';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
-import { addr, command, descriptor, enrolled, signedGrant, checkedPrivateRecordReply, privateRecordRead,
+import { HOME_SIWE_STATEMENT, addr, command, descriptor, enrolled, googleCustody, signedGrant, checkedPrivateRecordReply, privateRecordRead,
   type PrivateAgentGate, type PrivateMethod, type PrivateGrant, type PrivateRecordCommand, type PrivateRecordReply,
 } from '@ap-home/shared/private-agent';
 import { agentAccountFactoryAbi } from '@agenticprimitives/agent-account';
@@ -14,6 +14,7 @@ import {
   type PersonAccessGate, type PersonProfileRequest,
 } from '@ap-home/shared/person-access';
 import type { PersonProfileReply } from '@ap-home/shared/person-profile';
+import { custodyDigest, emailCustody, type CustodySubject } from './private-agent-principal.js';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
 import type { PrivatePurpose } from './private-agent-ap1.js';
@@ -21,9 +22,9 @@ import type { MembershipSql } from './organization-member-sql.js';
 
 const hash = z.string().regex(/^0x(?!0{64}$)[a-f0-9]{64}$/).transform(v => v as Hex);
 const bytes = z.string().max(16386).regex(/^0x(?:[a-f0-9]{2})+$/).transform(v => v as Hex);
-const email = z.strictObject({ hash: z.string().regex(/^[a-f0-9]{64}$/), rotation: z.literal(0) });
 const proof = z.discriminatedUnion('kind', [
-  email.extend({ kind: z.literal('email'), nonce: hash }),
+  emailCustody.extend({ kind: z.literal('email'), nonce: hash }),
+  googleCustody.extend({ kind: z.literal('google'), nonce: hash }),
   z.strictObject({ kind: z.literal('passkey'), credentialIdDigest: hash, x: hash, y: hash, challenge: hash, signature: bytes }),
   z.strictObject({ kind: z.literal('siwe-eoa'), nonce: z.string().regex(/^[a-zA-Z0-9]{8,128}$/),
     eoa: addr, message: z.string().max(4096), signature: bytes }),
@@ -48,7 +49,7 @@ export interface PrivateAgentPorts {
   enforcers: Parameters<typeof buildMethodAuthorityCaveats>[0]['enforcers'];
   sql: MembershipSql; now(): number;
   reader: PrivateAgentReader;
-  custodian(subject: { hash: string; rotation: number }): Promise<{ cSub: Hex; sign(digest: Hex, intent: PrivatePurpose): Promise<Hex> }>;
+  custodian(subject: CustodySubject): Promise<{ cSub: Hex; sign(digest: Hex, intent: PrivatePurpose): Promise<Hex> }>;
   // Private owner-scoped records. A creation is immutable and idempotent for
   // identical content. A missing or replaced record never enables a session.
   vault: {
@@ -97,6 +98,10 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         data.plan.chainId !== chainId || data.plan.factory !== factory ||
         data.plan.initializationDigest !== keccak256(data.plan.factoryCalldata) ||
         await reader.state(agent) !== required || !ledger.same(id, ref)) return null;
+    if (data.method === 'email' || data.method === 'google') {
+      if (!data.custody || ('iss' in data.custody) !== (data.method === 'google') ||
+          custodyDigest(scope, data.custody) !== data.subject) return null;
+    } else if (data.custody) return null;
     return { ...data, id, ref };
   }
   const wire = (owner: Hex, g: Pick<Grant,'delegate'|'salt'|'created'|'expires'>): Delegation => ({
@@ -159,10 +164,10 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           const grant = terms(cmd.nonce, created);
           const signed = personProfileDigest(grant);
           let signature: Hex;
-          if (method === 'email') {
+          if (method === 'email' || method === 'google') {
             if (cmd.signature !== undefined || !active.custody) return null;
-            const { hash, rotation, signer } = active.custody;
-            const key = await p.custodian({ hash, rotation });
+            const { signer, ...identity } = active.custody;
+            const key = await p.custodian(identity);
             if (key.cSub.toLowerCase() !== signer || !pending()) return null;
             signature = await key.sign(signed, { kind: 'profile', agent, grant });
           } else {
@@ -238,15 +243,16 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         if (!ledger.take(digest({ ...scope, method, nonce }))) return null;
         let controller: Controller, custody: Enrollment['custody'];
         let signature: Hex, signed: Hex, subject: Hex;
-        if (identity.kind === 'email') {
-          const { hash, rotation } = identity;
-          const key = await p.custodian({ hash, rotation });
+        if (identity.kind === 'email' || identity.kind === 'google') {
+          const { kind, nonce: challenge, ...principal } = identity;
+          const key = await p.custodian(principal);
           const signer = addr.parse(key.cSub.toLowerCase());
           controller = { kind: 'key', signer };
-          custody = { hash, rotation, signer };
-          subject = digest({ ...scope, method, hash });
-          signed = digest({ ...scope, profile: 'ap-home-email-sign-in-v1', agent, agreementDigest, nonce, start, subject });
-          signature = await key.sign(signed, { kind: 'email', agent, nonce: nonce as Hex, start });
+          custody = { ...principal, signer };
+          subject = custodyDigest(scope, principal);
+          const profile = kind === 'email' ? 'ap-home-email-sign-in-v1' : 'ap-home-google-sign-in-v1';
+          signed = digest({ ...scope, profile, agent, agreementDigest, nonce, start, subject });
+          signature = await key.sign(signed, { kind, agent, nonce: challenge, start });
         } else if (identity.kind === 'passkey') {
           if (!await verifyPrivatePasskey(identity, iss)) return null;
           const { x, y, credentialIdDigest } = identity;
@@ -260,7 +266,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           const v = verifySiwe(message, identity.signature, { allowedDomains: [domain], allowedUris: [iss, iss + '/private-agent'],
             expectedChainId: chainId, expectedNonce: nonce, maxAgeMs: 300000 });
           if (!v.ok || v.address.toLowerCase() !== eoa) return null;
-          const allowed = [{ uri: iss, statement: 'Sign in to Agentic Connect — proving you control this wallet.' },
+          const allowed = [{ uri: iss, statement: HOME_SIWE_STATEMENT },
             { uri: iss + '/private-agent', statement: 'Sign in to set up full Home. Deployment requires a separate signature.' },
             { uri: iss + '/private-agent', statement: 'Sign in to your private agent without deployment.' }];
           if (!allowed.some(a => message === buildMessage({ ...a, domain, chainId, address: v.parsed.address,
@@ -318,7 +324,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           return current() ? { action: 'summary', agent, chainId, method: active.method, expires: ledger.expiry(id), grants } : null;
         }
         if (cmd.action === 'delegate') {
-          if (active.method !== 'email' || !active.custody || cmd.delegate === agent) return null;
+          if (active.method !== 'email' || !active.custody || !('hash' in active.custody) || cmd.delegate === agent) return null;
           const recipient = await load(cmd.delegate);
           if (!recipient || !current()) return null;
           const { hash, rotation, signer } = active.custody;

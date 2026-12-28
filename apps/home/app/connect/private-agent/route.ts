@@ -1,4 +1,5 @@
 import { makeEnv } from '../../_lib/env';
+import { personalGoogleConfigured } from '../../../server/oidc/google/personal';
 import { privateAgentAction } from '../../../server/_lib/private-agent';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -12,12 +13,16 @@ export function POST(request: Request) {
 }
 
 // An outage must not invite a fallback to ordinary sign-in.
-export function GET() {
+export function GET(request: Request) {
   try {
-    const gate = makeEnv().PRIVATE_AGENT_GATE;
+    const env = makeEnv();
+    const gate = env.PRIVATE_AGENT_GATE;
     if (gate === undefined) return Response.json({ enabled: false }, { headers });
     if (typeof gate.open !== 'function' || typeof gate.state !== 'function' || typeof gate.act !== 'function')
       return unavailable();
-    return Response.json({ enabled: true }, { headers });
+    // This additional provider is scoped to direct Home, never third-party enrollments.
+    const google = process.env.NEXT_PUBLIC_ACCOUNT_FIRST_HOME === '1' &&
+      personalGoogleConfigured({ request, env });
+    return Response.json({ enabled: true, google }, { headers });
   } catch { return unavailable(); }
 }

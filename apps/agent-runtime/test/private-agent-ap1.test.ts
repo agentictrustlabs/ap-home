@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { generatePrivateKey } from 'viem/accounts';
 import { recoverMessageAddress } from 'viem';
+import { deriveSubjectCustodian } from '../src/custody-oidc.js';
+import { custodyDerivationOpts } from '../src/akcs.js';
+import { chainedAuditSinkFor } from '../src/audit-chain.js';
 import { ap1Signer } from '../src/private-agent-account.js';
 import { settings, privateCustodyPort, messageFor, type AccountService } from '../src/private-agent-ap1.js';
 import type { Env } from '../src/index.js';
@@ -46,6 +49,13 @@ it('requires the actual estate settings and a durable audit before returning a s
     await expect(ap1Signer({ ...worker, ESTATE_ID: 'other' }, subject)).rejects.toThrow();
     await expect(ap1Signer({ ...worker, AUDIT_CHAIN: undefined }, subject)).rejects.toThrow();
     const key = await ap1Signer(worker, subject);
+    const google = { iss: 'https://accounts.google.com', sub: subject.hash, rotation: 0 } as const;
+    const googleKey = await ap1Signer(worker, google);
+    const normal = await deriveSubjectCustodian(google, root, {
+      ...custodyDerivationOpts(worker), auditSink: chainedAuditSinkFor(worker)!, rotation: 0,
+    });
+    expect(googleKey.cSub).toBe(normal.cSub);
+    expect(googleKey.cSub).not.toBe(key.cSub);
     const raw = generatePrivateKey();
     const signature = await key.sign(raw);
     expect((await recoverMessageAddress({ message: { raw }, signature })).toLowerCase()).toBe(key.cSub.toLowerCase());
@@ -53,4 +63,22 @@ it('requires the actual estate settings and a durable audit before returning a s
     d.failInserts = true;
     await expect(key.sign(raw)).rejects.toThrow();
   } finally { d.sqlite.close(); }
+});
+
+it('keeps Google approval separate from email, other providers and display-name issuance', async () => {
+  const google = { iss: 'https://accounts.google.com', sub: subject.hash, rotation: 0 } as const;
+  const start = Math.floor(Date.now() / 1000);
+  const login = { kind: 'google', agent, nonce: generatePrivateKey(), start } as const;
+  const email = { ...login, kind: 'email' } as const;
+  const signed = messageFor(google, login, start);
+  expect(signed).not.toBe(messageFor(subject, email, start));
+  expect(() => messageFor(subject, login, start)).toThrow();
+  expect(() => messageFor(google, email, start)).toThrow();
+  expect(() => messageFor(google, login, start + 60)).toThrow();
+  const grant = { kind: 'grant', agent, delegate, salt: generatePrivateKey(), created: start, expires: start + 900 } as const;
+  expect(() => messageFor(google, grant, start)).toThrow();
+  expect(() => messageFor(google, { ...grant, kind: 'field', displayName: 'Alex' }, start)).toThrow();
+  for (const invalid of [{ iss: 'email' }, { iss: 'https://other.example' }, { sub: 'someone#123' },
+    { sub: '' }, { sub: 'x'.repeat(256) }, { rotation: 1 }, { hash: subject.hash }])
+    expect(() => messageFor({ ...google, ...invalid } as never, login, start)).toThrow();
 });

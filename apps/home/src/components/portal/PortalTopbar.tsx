@@ -1,11 +1,15 @@
 'use client';
 // Persistent topbar: brand (shield + name, links home) + the workspace switcher (spec 315 —
 // person / org / app, scopes the left nav) + the identity chip (who am I) on the right.
+import { BASIS_CAPTION } from '@agenticprimitives/ontology/participant-vocabulary';
+import { useSession } from '../../context/session';
+import { unavailableReason } from './person-availability';
+import { WorkspaceTrigger } from './WorkspaceTrigger';
 import { BrandShield } from '../shared/BrandShield';
 import { IdentityChip } from './IdentityChip';
 import { AgentSwitcher } from './AgentSwitcher';
 import { WorkspaceAction } from './WorkspaceAction';
-import { ChatIcon } from '../shared/Icons';
+import { BellIcon, ChatIcon, UserIcon } from '../shared/Icons';
 import { AlertBell } from './AlertBell';
 
 // On a phone the bar carries FOUR things and no more: the shield (home), the workspace you stand in, Ask,
@@ -13,6 +17,8 @@ import { AlertBell } from './AlertBell';
 // the workspace action are desktop furniture — with them, the Ask button was the thing squeezed off a 390px screen (`.portal-topbar-*` rules
 // in globals.css).
 export function PortalTopbar({ brandName, askOpen, onToggleAsk, menuOpen, onMenuOpenChange }: { brandName: string; askOpen?: boolean; onToggleAsk?: () => void; menuOpen?: boolean; onMenuOpenChange?: (open: boolean) => void }) {
+  const { reserved, personName } = useSession();
+  const askActive = !reserved && !!askOpen;
   return (
     <header className="portal-topbar" role="banner">
       <div className="portal-topbar-l">
@@ -20,18 +26,35 @@ export function PortalTopbar({ brandName, askOpen, onToggleAsk, menuOpen, onMenu
           <BrandShield size={26} />
           <span className="portal-brand-name">{brandName}</span>
         </a>
-        <AgentSwitcher />
+        {reserved ? (
+          <div style={{ marginInline: '.35rem', minWidth: 0 }}>
+            <WorkspaceTrigger
+              disabled aria-disabled="true" title={unavailableReason} className="home-unavailable"
+              icon={<UserIcon size={17} />} label={personName ?? 'You'} caption={BASIS_CAPTION.self}
+            />
+          </div>
+        ) : <AgentSwitcher />}
         {/* Primary action for the selected workspace: person → Add organization; org → Invite member. */}
-        <span className="portal-topbar-action"><WorkspaceAction /></span>
+        <span className="portal-topbar-action">{!reserved && <WorkspaceAction />}</span>
       </div>
       <div className="portal-topbar-r">
         {/* B6a — what is waiting on me, on every page (signatures, decisions, answers, invitations). */}
-        <AlertBell />
+        {reserved ? (
+          <div className="alert-bell">
+            <button
+              type="button" className="alert-bell__btn home-unavailable" data-testid="alert-bell"
+              disabled aria-disabled="true" aria-label="Waiting on you" title={unavailableReason}
+            >
+              <BellIcon size={16} />
+            </button>
+          </div>
+        ) : <AlertBell />}
         {/* Ask the realm you are standing in — the addressee follows the switcher, never a second picker. */}
-        {onToggleAsk && (
+        {(reserved || onToggleAsk) && (
           <button
-            type="button" className={`portal-ask-btn${askOpen ? ' on' : ''}`} data-testid="ask-toggle"
-            aria-label="Ask this agent" aria-pressed={!!askOpen} title="Ask this agent" onClick={onToggleAsk}
+            type="button" className={`portal-ask-btn${reserved ? ' home-unavailable' : askActive ? ' on' : ''}`} data-testid="ask-toggle"
+            aria-label="Ask this agent" aria-pressed={askActive} title={reserved ? unavailableReason : 'Ask this agent'}
+            disabled={!!reserved} aria-disabled={!!reserved} onClick={reserved ? undefined : onToggleAsk}
           >
             {/* LABELLED, like the workspace action beside it. A bare glyph in a circle asks the person to
                 guess, and this control is the one place they can talk to the agent — it says what it is. */}

@@ -1,5 +1,5 @@
 'use client';
-import { PRIVATE_AGENT_PATH, privateSignInEnabled } from '../../lib/private-sign-in';
+import { PRIVATE_AGENT_PATH, homeSignInOptions } from '../../lib/private-sign-in';
 import { HomeFooter } from '../shared/HomeFooter';
 import { WorkingBar } from './WorkingBar';
 // Full-bleed entry experience shown by the portal gate when NOT authed (or mid relying-app
@@ -24,6 +24,7 @@ import { resumePartnerReview, reviewProviderHint } from './resume-partner-review
 import { askRemembered } from './remembered';
 import { CENTRAL_AUTH_DOMAIN, nameLabel, personalAuthOrigin, toAgentName, parseAgentSubdomain } from '../../lib/domain';
 
+const accountFirst = process.env.NEXT_PUBLIC_ACCOUNT_FIRST_HOME === '1';
 const googleEnabled = whitelabel.onboarding.credentialMethods.includes('google');
 const youversionEnabled = whitelabel.onboarding.credentialMethods.includes('youversion');
 const walletEnabled = whitelabel.onboarding.credentialMethods.includes('wallet');
@@ -740,12 +741,11 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
   // The wallet button is offered whenever the config names it; whether an injected provider is actually
   // present is a client-only check (set after mount to avoid an SSR/first-paint mismatch) that decides
   // what the CLICK does — the door never hides a configured way in because this browser lacks it.
-  const [privateHome, setPrivateHome] = useState(false);
+  const [options, setOptions] = useState({ enabled: false, google: false });
+  const privateHome = options.enabled;
   useEffect(() => {
-    if (!enrollApi && !reviewName) void privateSignInEnabled().then(setPrivateHome).catch(() => undefined);
+    if (!enrollApi && !reviewName) void homeSignInOptions().then(setOptions).catch(() => undefined);
   }, [enrollApi, reviewName]);
-  const [walletAvail, setWalletAvail] = useState(false);
-  useEffect(() => { setWalletAvail(hasWallet()); }, []);
   // Remote-persona arrival (uupg tracker demo — ?signer=remote&opener=<allowlisted>): the opener holds the
   // persona's key and signs over postMessage, so auto-run the REAL wallet ceremony — the SIWE message +
   // any deploy userOpHash route to the opener via wallet.ts provider(). One-shot per mount.
@@ -908,8 +908,20 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
           : `Sign in or get started. Your ${whitelabel.brand.name} name is how others find your agent — not something you need to remember to get back in.`}
       </p>
       {privateHome && !enroll && !appRequest && !reviewName && <p className="onboarding-sub">
-        New accounts can start without a deployment fee. <a href={PRIVATE_AGENT_PATH}>Open your private agent</a>
+        New accounts can start without a deployment fee. Use the same sign-in method to return to your agent. <a href={PRIVATE_AGENT_PATH}>More sign-in options</a>
       </p>}
+      {accountFirst && !enroll && !appRequest && !reviewName && (
+        <button className="btn-ghost onboarding-secondary"
+          disabled={!options.google || busy !== null}
+          title={options.google ? undefined : 'Google sign-in is unavailable on this estate.'}
+          onClick={() => {
+            if (!options.google || window.location.href !== window.location.origin + '/') {
+              setErr('Open Home directly to sign in with Google.'); return;
+            }
+            try { continueWithGoogle(undefined, undefined, true); }
+            catch { setErr('Enable browser storage to sign in with Google.'); }
+          }}>Continue with Google</button>
+      )}
       {offers('social') && <SocialConnect onGoogle={onGoogle} onYouVersion={onYouVersion} primary />}
       {enrollApi ? (
         <>
@@ -961,7 +973,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
             // NAMELESS home here — then the beat hands the session to the enroll flow. Never the name path.
             <button
               className="btn-ghost onboarding-secondary"
-              onClick={() => { if (walletAvail) void withWallet(); else setErr('No wallet found in this browser — install a wallet extension such as MetaMask, or continue another way.'); }}
+              onClick={() => { if (hasWallet()) void withWallet(); else setErr('No wallet found in this browser — install a wallet extension such as MetaMask, or continue another way.'); }}
               disabled={busy !== null}
             >
               {busy === 'wallet' ? (busyStep || 'Confirm in your wallet…') : 'Continue with a wallet'}
@@ -1001,10 +1013,10 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
           {walletEnabled && (
             <button
               className="btn-ghost onboarding-secondary"
-              onClick={() => { if (walletAvail) void withWallet(); else setErr('No wallet found in this browser — install a wallet extension such as MetaMask, or continue another way.'); }}
+              onClick={() => { if (hasWallet()) void withWallet(); else setErr('No wallet found in this browser — install a wallet extension such as MetaMask, or continue another way.'); }}
               disabled={busy !== null}
             >
-              {busy === 'wallet' ? (busyStep || 'Confirm in your wallet…') : 'Continue with a wallet'}
+              {busy === 'wallet' ? (busyStep || 'Confirm in your wallet…') : accountFirst ? 'Continue with MetaMask or another wallet' : 'Continue with a wallet'}
             </button>
           )}
           {phoneEnabled && (

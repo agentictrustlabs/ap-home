@@ -278,7 +278,7 @@ const nextContact = (revision = 0) => ({ ...contactRead, op: 'record.put', revis
   record: { v: 1, contact: { firstName: 'Jules', about: 'New bio' } } } as const);
 const profileResource = personProfileTerms.resource;
 
-async function profileFixture(t: { onTestFinished(fn: () => void): void }) {
+async function profileFixture(t: { onTestFinished(fn: () => void): void }, method: 'email' | 'google' = 'email') {
   const file = new URL('../../agent-runtime/test/private-agent-storage-fixture.ts', import.meta.url);
   const { settings, fixture } = await import(/* @vite-ignore */ file.href);
   const ledger = new DatabaseSync(':memory:'), tenant = 'ap1-estate';
@@ -295,7 +295,7 @@ async function profileFixture(t: { onTestFinished(fn: () => void): void }) {
     PRIVATE_AGENT_ACCOUNT: proofReader };
   const vault = f.vault(config);
   const source = fixture(ledger, vault);
-  const person = await source.person(owner);
+  const person = await source.person(owner, method);
   const profile = vi.spyOn(vault, 'profile');
   expect(await person.interact(contactRead)).toBeNull();
   expect(profile).not.toHaveBeenCalled();
@@ -311,8 +311,71 @@ async function profileFixture(t: { onTestFinished(fn: () => void): void }) {
   }) });
   // Use the production ordinary Vault adapter as the other side of the envelope test.
   const standard = createDemoVault(f.db, key);
-  return { ...f, gate: vault, config, get, put, request, checks, standard, verify, person, source };
+  return { ...f, gate: vault, config, get, put, request, checks, standard, verify, person, source, approved, ledger };
 }
+
+it('rejects a Google enrollment outside AP1 or with substituted identity, scope or custody before provisioning', async t => {
+  const f = setup(chainId, 'ap1-estate');
+  t.onTestFinished(() => f.sqlite.close());
+  const v = f.vault();
+  const custody = { iss: 'https://accounts.google.com', sub: 'synthetic-google-subject', rotation: 0, signer: address(8) };
+  const scope = { iss: 'https://ap1.agenticprimitives.net', aud: 'demo-sso', chainId, method: 'google',
+    issuer: custody.iss, sub: custody.sub };
+  const pin = { plan: enrollment.plan, subject: accountDigest(scope), method: scope.method, custody };
+  for (const changes of [
+    { custody: enrollment.custody }, { method: 'email' }, { method: 'passkey' }, { method: 'siwe-eoa' },
+    { custody: { ...custody, iss: 'https://other.example' } }, { custody: { ...custody, sub: 'another' } },
+    { custody: { ...custody, rotation: 1 } }, { custody: { ...custody, email: 'unrequested@example.test' } },
+    { subject: accountDigest({ ...scope, chainId: chainId + 1 }) },
+    { subject: accountDigest({ ...scope, iss: 'https://other.example' }) },
+    { subject: accountDigest({ ...scope, aud: 'other' }) },
+  ]) {
+    const candidate = { ...pin, ...changes };
+    expect(await v.put(owner, accountDigest(candidate), candidate)).toBe(false);
+  }
+  const absent = { plan: pin.plan, method: pin.method, subject: pin.subject };
+  expect(await v.put(owner, accountDigest(absent), absent)).toBe(false);
+  const outside = f.vault({ ESTATE_ID: 'other-estate', AKCS_TENANT_ID: 'other-estate' });
+  expect(await outside.put(owner, accountDigest(pin), pin)).toBe(false);
+  expect(f.calls).toEqual([]);
+  expect(f.rows()).toHaveLength(0);
+});
+
+it('seals the Google subject, verifies the approved grant and preserves the same canonical profile across deployment', async t => {
+  const f = await profileFixture(t, 'google');
+  const { iss, sub } = f.person.proof;
+  const summary = await f.person.act({ action: 'summary' });
+  expect(summary).toMatchObject({ action: 'summary', method: 'google', agent: owner, grants: [] });
+  expect(await f.person.act({ action: 'delegate', delegate, confirm: true, displayName: 'Jules' })).toBeNull();
+  expect(await f.put()).toEqual({ ok: true, revision: 1 });
+  const read = await f.get();
+  expect(read).toEqual({ ok: true, revision: 1, record: nextContact().record });
+  const req = f.request(), { grant } = req.authorization;
+  expect(grant).toMatchObject({ method: 'google', controller: null, owner, resource: profileResource });
+  expect(f.verify).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'delegation-grant',
+    digest: personProfileDigest(grant), wrapper: req.authorization.wrapper }));
+  expect(await f.gate.read(delegate, req.enrollment)).toBeNull();
+  expect(await f.gate.read(owner, req.enrollment)).toMatchObject({ method: 'google', custody: { iss, sub, rotation: 0 } });
+  const again = await f.source.person(owner, 'google');
+  expect(await again.interact(contactRead)).toBeNull();
+  const ledgerRows = ['pins', 'sessions', 'uses', 'profiles'].map(table =>
+    f.ledger.prepare('SELECT * FROM private_agent_' + table).all());
+  const persisted = JSON.stringify([f.rows(), f.audit(), ledgerRows, f.calls]);
+  const disclosed = JSON.stringify([summary, f.approved, req.authorization, read]);
+  for (const hidden of [iss, sub]) {
+    expect(persisted).not.toContain(hidden);
+    expect(disclosed).not.toContain(hidden);
+  }
+  f.checks.deny = true;
+  expect(await f.get()).toBeNull();
+  f.checks.deny = false;
+  f.checks.deployed = true;
+  expect(await f.get()).toBeNull();
+  expect(await f.put(1)).toBeNull();
+  expect((await f.standard.read({ owner, resource: profileResource }))?.data).toEqual(nextContact().record);
+  expect(f.rows().filter(row => row.owner_address === owner)).toHaveLength(1);
+  expect([...f.keys.keys()]).toEqual(['vault-kek:' + owner]);
+});
 
 it('keeps the exact canonical contact document accessible after deployment without promoting legacy private records', async t => {
   const f = await profileFixture(t);

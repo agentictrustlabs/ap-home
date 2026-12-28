@@ -63,7 +63,11 @@ export async function connectWalletAccounts(forceSelect = false, restrictTo?: Ad
     // on-chain. Falls back to the plain account picker.
     const eth_accounts = restrictTo ? { restrictReturnedAccounts: [restrictTo] } : {};
     try { await provider().request({ method: 'wallet_requestPermissions', params: [{ eth_accounts }] }); }
-    catch { /* user cancelled or wallet lacks the method → fall through to the normal request */ }
+    catch (error) {
+      // Never re-prompt or silently use the active account after the person declines the picker.
+      if ((error as { code?: number })?.code === 4001) throw new Error('Wallet connection cancelled.');
+      // Older providers can still offer their picker through eth_requestAccounts.
+    }
   }
   const accounts = (await provider().request({ method: 'eth_requestAccounts' })) as Address[];
   if (!accounts?.length) throw new Error('No wallet account selected.');
@@ -91,11 +95,11 @@ export function recallHomeEoa(name: string): Address | undefined {
 
 /** Prompt the injected wallet to select the app's chain (adding it first if unknown), so a SIWE
  *  message built for CHAIN_ID is signed on the matching network — MetaMask's SIWE UI refuses a chain
- *  mismatch. Best-effort: skipped for the remote-persona signer, and never blocks sign-in (a user who
- *  declines can still sign; Home verifies the message and talks to the chain server-side). Adds the
+ *  mismatch. A strict first-party sign-in stops on cancellation or a network mismatch. Other
+ *  callers retain best-effort selection. Skip the remote-persona signer. Adds the
  *  chain only with an http(s) RPC MetaMask can reach (the browser read-RPC); on a wallet's built-in
  *  chain (e.g. Base Sepolia) the switch alone suffices. */
-export async function ensureWalletChain(): Promise<void> {
+export async function ensureWalletChain(required = false): Promise<void> {
   if (remoteSignerActive()) return; // the opener's signer owns its own network
   const eth = provider();
   const hexId = `0x${CHAIN_ID.toString(16)}`;
@@ -118,14 +122,16 @@ export async function ensureWalletChain(): Promise<void> {
           rpcUrls: [DEFAULT_RPC_URL],
           nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
         }] });
-      } catch { /* user declined the add — non-fatal */ }
-    }
+      } catch (error) { if (required) throw error; }
+    } else if (required) throw e;
   }
+  if (required && await eth.request({ method: 'eth_chainId' }) !== hexId)
+    throw new Error('Select the estate network in your wallet and try again.');
 }
 
-export async function connectWallet(forceSelect = false): Promise<Address> {
+export async function connectWallet(forceSelect = false, requireChain = false): Promise<Address> {
   const address = (await connectWalletAccounts(forceSelect))[0]!;
-  await ensureWalletChain(); // put the wallet on CHAIN_ID before any SIWE / deploy signature
+  await ensureWalletChain(requireChain); // put the wallet on CHAIN_ID before any SIWE / deploy signature
   return address;
 }
 

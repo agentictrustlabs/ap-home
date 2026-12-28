@@ -206,7 +206,10 @@ function Gate({ children }: { children: ReactNode }) {
   );
 }
 
-const ReservedGate = dynamic(() => import('../../src/components/portal/AgentHome').then(m => m.ReservedGate), {
+const ReservedGate = dynamic(() => import('../../src/components/portal/AgentHome').then(({ ReservedGate, PersonPageGuard }) =>
+  function VerifiedHome({ children }: { children: ReactNode }) {
+    return <ReservedGate><PortalShell><PersonPageGuard>{children}</PersonPageGuard></PortalShell></ReservedGate>;
+  }), {
   ssr: false, loading: () => <FullBleedSpinner />,
 });
 

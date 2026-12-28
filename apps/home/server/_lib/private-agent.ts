@@ -1,7 +1,7 @@
 // Dedicated credential, audience and cookie. A reserved session is never an
 // AgentSession, never reaches the recognition cache and has no signing API.
 import { addr, summary, command, reply, sessionParts } from '@ap-home/shared/private-agent';
-import type { PrivateAgentLogin } from '@ap-home/shared/private-agent';
+import type { PrivateAgentGate, PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import { CHAIN_ID } from '../../src/lib/chain';
 import type { FnContext } from './server-broker';
 import { isAllowedIssuerHost, resolveOrigin } from './origin';
@@ -10,10 +10,11 @@ import { privateScope } from './private-sign-in';
 const cookie = '__Host-ap-private';
 const seconds = () => Math.floor(Date.now() / 1000);
 const lifetime = 900;
+const privateCookie = (value: string, ttl: number) => cookie + '=' + value +
+  '; Max-Age=' + ttl + '; Path=/; Secure; HttpOnly; SameSite=Strict';
 function result(body: object, status = 200, value?: string, ttl = 0) {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-    ...(value === undefined ? {} : { 'set-cookie': cookie + '=' + value +
-      '; Max-Age=' + ttl + '; Path=/; Secure; HttpOnly; SameSite=Strict' }) } });
+    ...(value === undefined ? {} : { 'set-cookie': privateCookie(value, ttl) }) } });
 }
 const refused = () => result({ error: 'Private agent unavailable. Sign in again or contact your Home.' }, 403);
 
@@ -22,21 +23,50 @@ function postScope(ctx: FnContext, automatic = false) {
   return privateScope(ctx, automatic);
 }
 
+async function openSession(gate: PrivateAgentGate, input: PrivateAgentLogin) {
+  const opened = summary.parse(await gate.open(input));
+  const ttl = opened.expires - seconds();
+  if (ttl < 1 || ttl > lifetime || opened.method !== input.proof.kind || opened.agent !== input.agent) return null;
+  return { agent: opened.agent, value: opened.agent + '.' + opened.session, ttl };
+}
+
+/** Only the Google callback, after its single-use browser and provider checks.
+ * A cross-site 302 chain can lose a Strict cookie. Commit a first-party page
+ * before navigating to Home. Nothing from the callback enters the HTML. */
+export async function openGooglePrivateAgent(ctx: FnContext, input: PrivateAgentLogin): Promise<Response> {
+  try {
+    const { request, env } = ctx, url = new URL(request.url);
+    const gate = env.PRIVATE_AGENT_GATE;
+    if (!gate || request.method !== 'GET' || url.origin + url.pathname !== env.GOOGLE_REDIRECT_URI ||
+        input.proof.kind !== 'google' || input.iss !== url.origin || input.iss !== resolveOrigin(request, env) ||
+        input.aud !== (env.DEMO_SSO_AUD ?? 'demo-sso') || input.chainId !== CHAIN_ID) return refused();
+    const session = await openSession(gate, input);
+    if (!session) return refused();
+    return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>Open Home</title>' +
+      '<meta http-equiv="refresh" content="0;url=/"><body><a href="/">Open Home</a></body></html>', {
+      headers: {
+        'set-cookie': privateCookie(session.value, session.ttl),
+        'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  } catch { return refused(); }
+}
+
 /** Called only after the existing broker has authenticated the specific method. */
 export async function openPrivateAgent(ctx: FnContext, input: PrivateAgentLogin, mode?: 'automatic'): Promise<Response> {
   try {
     const gate = ctx.env.PRIVATE_AGENT_GATE;
     const scope = postScope(ctx, mode === 'automatic');
-    if (!scope || !gate || scope.iss !== input.iss || scope.aud !== input.aud ||
+    if (!scope || !gate || input.proof.kind === 'google' || scope.iss !== input.iss || scope.aud !== input.aud ||
         input.chainId !== CHAIN_ID || !addr.safeParse(input.agent).success) return refused();
     const returning = ctx.request.headers.get('x-home-return');
     if (returning !== null && (mode !== 'automatic' || input.proof.kind !== 'email' ||
         (returning !== 'existing' && returning !== 'eip155:' + CHAIN_ID + ':' + input.agent) ||
         await gate.state({ iss: scope.iss, chainId: CHAIN_ID, agent: input.agent }) !== 'reserved')) return refused();
-    const opened = summary.parse(await gate.open(input));
-    const ttl = opened.expires - seconds();
-    if (ttl < 1 || ttl > lifetime || opened.method !== input.proof.kind || opened.agent !== input.agent) return refused();
-    return result({ status: 'reserved', agent: opened.agent }, 200, opened.agent + '.' + opened.session, ttl);
+    const session = await openSession(gate, input);
+    return session ? result({ status: 'reserved', agent: session.agent }, 200, session.value, session.ttl) : refused();
   } catch { return refused(); }
 }
 

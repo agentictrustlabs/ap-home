@@ -32,7 +32,7 @@ export const definitions: Record<RecordKind, Definition> = {
     fields: profileFields,
   },
   contact: {
-    heading: 'Contacts', subject: 'contact', titleLabel: 'Name', example: 'Person or organization',
+    heading: 'Friends', subject: 'contact', titleLabel: 'Name', example: 'Person or organization',
     description: 'Keep a private address book. Adding a contact sends no invitation and grants no access.',
     fields: [
       { key:'organization', label:'Organization' },
@@ -42,7 +42,7 @@ export const definitions: Record<RecordKind, Definition> = {
     ],
   },
   note: {
-    heading: 'Library notes', subject: 'note', titleLabel: 'Title', example: 'What is this note about?',
+    heading: 'Library', subject: 'note', titleLabel: 'Title', example: 'What is this note about?',
     description: 'Collect reading notes, references and ideas for your own use.',
     fields: [
       { key:'tags', label:'Tags', placeholder:'Reading, research' },
@@ -50,7 +50,7 @@ export const definitions: Record<RecordKind, Definition> = {
     ],
   },
   task: {
-    heading: 'Tasks', subject: 'task', titleLabel: 'Task', example: 'What do you want to do?',
+    heading: 'Work', subject: 'task', titleLabel: 'Task', example: 'What do you want to do?',
     description: 'Plan your next steps and mark them complete. Due dates appear here without sending reminders.',
     fields: [
       { key:'due', label:'Due date', type:'date' },
@@ -59,7 +59,7 @@ export const definitions: Record<RecordKind, Definition> = {
     ],
   },
   memory: {
-    heading: 'Personal memory', subject: 'memory', titleLabel: 'Topic', example: 'A preference, decision or lesson',
+    heading: 'Memory', subject: 'memory', titleLabel: 'Topic', example: 'A preference, decision or lesson',
     description: 'Save details you want to remember. An assistant can use these only if you share them separately.',
     fields: [
       { key:'context', label:'Context', placeholder:'Where does this apply?' },
@@ -67,7 +67,7 @@ export const definitions: Record<RecordKind, Definition> = {
     ],
   },
   playbook: {
-    heading: 'Playbooks', subject: 'playbook', titleLabel: 'Title', example: 'Prepare a meeting agenda',
+    heading: 'Playbook', subject: 'playbook', titleLabel: 'Title', example: 'Prepare a meeting agenda',
     description: 'Draft instructions for your agent. Saving a playbook here leaves it inactive and grants no permissions.',
     fields: [
       { key:'goal', label:'Goal', placeholder:'What should the result look like?' },

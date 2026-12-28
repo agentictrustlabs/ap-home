@@ -3,24 +3,17 @@
 import { useEffect, useState, type ReactNode, type ComponentType } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import type { Hex } from 'viem';
-import type { PrivateRecordKind, PrivateRecordMeta } from '@ap-home/shared/private-agent';
+import type { PrivateRecordKind } from '@ap-home/shared/private-agent';
 import { closePrivateSession, resumePrivateSession, type ReservedSession } from '../../home/private-sign-in';
 import { verificationElapsed, signalPrivateChange } from '../../lib/private-sign-in';
-import { listRecords, RECORD_CHANGE } from '../../home/agent-records';
-import { CHAIN_ID } from '../../lib/chain';
-import { whitelabel } from '../../whitelabel/config';
-import { Button, Card, Chip, ErrorNote, LinkButton, PageHead, Section, Toolbar } from '../../ui';
-import { BrandShield } from '../shared/BrandShield';
+import { personRouteAvailable } from './person-availability';
+import { Button, Card, LinkButton, PageHead, Toolbar } from '../../ui';
 import { useSession, ReservedSessionProvider } from '../../context/session';
-import { PortalFrame } from './PortalFrame';
-import { BotIcon, CheckCircleIcon, DatabaseIcon, HistoryIcon, HomeIcon, IdCardIcon, LinkIcon, LockIcon,
-  SearchIcon, SettingsIcon, ShieldIcon, UserIcon, MailIcon, ChevronRightIcon } from '../shared/Icons';
-import { PrivateAgentActions } from '../PrivateAgentActions';
+import { BotIcon, CheckCircleIcon, DatabaseIcon, HistoryIcon, IdCardIcon,
+  SettingsIcon, UserIcon, MailIcon } from '../shared/Icons';
 import { AgentRecords } from './AgentRecords';
-import { AgentCredentials } from './AgentCredentials';
-import { AgentIdentity, AgentSettings, PersonalSearch, type Shortcut } from './AgentHomeTools';
-import type { NavGroup, NavItem } from './nav';
+import { PersonalSearch } from './AgentHomeTools';
+import type { NavItem } from './nav';
 
 function item(href: string, label: string, Icon: NavItem['Icon']): NavItem {
   return { id: href, href, label, Icon, status: 'live' };
@@ -28,24 +21,14 @@ function item(href: string, label: string, Icon: NavItem['Icon']): NavItem {
 
 export const collections = {
   profile: item('/profile', 'Profile', UserIcon),
-  contact: item('/friends', 'Contacts', MailIcon),
-  task: item('/work', 'Tasks', CheckCircleIcon),
+  contact: item('/friends', 'Friends', MailIcon),
+  task: item('/work', 'Work', CheckCircleIcon),
   note: item('/library', 'Library', DatabaseIcon),
   memory: item('/memory', 'Memory', HistoryIcon),
   playbook: item('/playbook', 'Playbook', BotIcon),
   credential: item('/credentials', 'Credentials', IdCardIcon),
   setting: item('/settings', 'Settings', SettingsIcon),
 } satisfies Record<PrivateRecordKind, NavItem>;
-const { profile, contact, task, note, memory, playbook, credential, setting } = collections;
-const today = item('/', 'Today', HomeIcon), search = item('/search', 'Search', SearchIcon);
-const grants = item('/grants', 'Grants', LinkIcon), security = item('/security', 'Security', ShieldIcon);
-const groups: NavGroup[] = [
-  { items: [today, search] },
-  { heading: 'Personal', items: [task, note, contact, memory, playbook] },
-  { heading: 'Your agent', items: [profile, credential, grants, security, setting] },
-];
-const tabs = [today, task, note, credential];
-const agentLabel = (agent: string) => agent.slice(0, 6) + '…' + agent.slice(-4);
 
 // Authenticate before rendering any routed children. A stale private cookie
 // must never trigger the ordinary session's automatic onboarding.
@@ -111,115 +94,31 @@ export function ReservedGate({ children }: { children: ReactNode }) {
     </Toolbar></Card>
   </main>;
   return <ReservedSessionProvider key={session.agent} reserved={session} signOut={signOut}>
-    <PersonNavigation>{children}</PersonNavigation>
+    {children}
   </ReservedSessionProvider>;
 }
 
-// The only background collection reads. Other pages request data on demand.
-function useFirst(agent: Hex, kind: 'setting') {
-  const [value, setValue] = useState<PrivateRecordMeta | null | 'error'>();
-  useEffect(() => {
-    let generation = 0;
-    const read = () => {
-      const request = ++generation;
-      void listRecords(agent, kind).then(rows => {
-        if (generation === request) setValue(rows.length > 1 ? 'error' : rows[0] ?? null);
-      }).catch(() => { if (generation === request) setValue('error'); });
-    };
-    const changed = (event: Event) => { if ((event as CustomEvent).detail === kind) read(); };
-    read();
-    window.addEventListener(RECORD_CHANGE, changed);
-    return () => { ++generation; window.removeEventListener(RECORD_CHANGE, changed); };
-  }, [agent, kind]);
-  return value;
-}
-
-// Only these routes have session-aware pages. In particular, never mount
-// enrollment, app approval or custody screens from a deep link in this mode.
-const available = new Set([...groups.flatMap(group => group.items.map(i => i.href)), '/agent', '/records']);
-function PersonNavigation({ children }: { children: ReactNode }) {
-  const { reserved, personName: name, signOut } = useSession();
+export function PersonPageGuard({ children }: {children: ReactNode}) {
   const pathname = usePathname();
   const params = useSearchParams();
-  if (!reserved) return null;
-  const short = agentLabel(reserved.agent);
-  return <PortalFrame reserved groups={groups} tabs={tabs} personName={name} topbar={
-    <header className="portal-topbar">
-      <div className="portal-topbar-l"><Link className="portal-brand" href="/" prefetch={false} aria-label="Today">
-        <BrandShield size={26} /><span className="portal-brand-name">{whitelabel.brand.name}</span>
-      </Link><Chip>Personal</Chip></div>
-      <div className="portal-topbar-r">
-        <Link className="personal-name" href="/profile" prefetch={false}><bdi>{name || short}</bdi></Link>
-        <Button size="sm" onClick={signOut}>Sign out</Button>
-      </div>
-    </header>
-  } footer={<Link href="/security" prefetch={false} className="nav-item">
-    <LockIcon size={17} />Private · {short}</Link>}>
-    {params.size ? <Unavailable request /> : available.has(pathname) ? children : <Unavailable />}
-  </PortalFrame>;
+  if (params.size) return <Unavailable request />;
+  return personRouteAvailable(pathname) ? children : <Unavailable />;
 }
 
 // Each page chooses its supported operations before mounting hooks that
 // depend on a regular session. The URL, navigation and router stay the same.
-type PersonalSection = Exclude<PrivateRecordKind, 'profile'> | 'security' | 'grants' | 'search';
+type PersonalSection = Exclude<PrivateRecordKind, 'profile' | 'credential' | 'setting'> | 'search' | 'records';
 export function withPersonalSection(section: PersonalSection, Connected: ComponentType) {
   return function SessionPage() {
-    const { reserved, personName } = useSession();
+    const { reserved } = useSession();
     if (!reserved) return <Connected />;
-    const { agent, method } = reserved;
-    switch (section) {
-      case 'credential': return <>
-        <PageHead title="Credentials" description="Store a private copy or inspect what another app is asking for." />
-        <AgentCredentials agent={agent} chainId={CHAIN_ID} />
-      </>;
-      case 'setting': return <PersonalSettings />;
-      case 'security': return <AgentIdentity session={reserved} />;
-      case 'search': return <PersonalSearch agent={agent} collections={collections} />;
-      case 'grants': return <>
-        <PageHead title="Grants" description="Manage one-time access to your display name." />
-        <PrivateAgentActions method={method} agent={agent} defaultName={personName ?? undefined} />
-      </>;
-      default: return <AgentRecords key={agent + section} agent={agent} kind={section} />;
-    }
+    const { agent } = reserved;
+    return <div className="person-records">
+      {section === 'search' || section === 'records'
+        ? <PersonalSearch agent={agent} collections={collections} records={section === 'records'} />
+        : <AgentRecords key={agent + section} agent={agent} kind={section} />}
+    </div>;
   };
-}
-
-export function PersonalSettings() {
-  const { reserved } = useSession();
-  return reserved ? <Preferences agent={reserved.agent} /> : null;
-}
-function Preferences({ agent }: {agent: Hex}) {
-  const current = useFirst(agent, 'setting');
-  return <AgentSettings agent={agent} current={current} />;
-}
-
-export function PersonalShortcuts({ session }: { session: ReservedSession }) {
-    const { personName: name } = useSession();
-    const preference = useFirst(session.agent, 'setting');
-    const shortcuts: Record<Shortcut, NavItem> = { Tasks: task, Library: note, Contacts: contact, Credentials: credential };
-    const favorite = preference && preference !== 'error' ? Object.values(shortcuts).find(x => x.label === preference.title) : undefined;
-    const actions = [task, note, contact, credential, grants, playbook];
-    if (favorite) actions.unshift(...actions.splice(actions.indexOf(favorite), 1));
-    return <>
-      <Card className="personal-overview">
-        <div className="personal-greeting"><span className="personal-mark"><LockIcon size={20} /></span>
-          <div><h2>{name ? <>Welcome, <bdi>{name}</bdi></> : 'Your agent'}</h2>
-          <p>You can use your profile and personal records now. Your account stays undeployed.</p></div>
-        </div>
-        <Toolbar>
-          <Link href="/profile" prefetch={false} className="ui-btn ui-btn--primary">{!name ? 'Set up profile' : 'View profile'}</Link>
-          <Link href="/security" prefetch={false} className="ui-btn ui-btn--secondary">Agent details</Link>
-        </Toolbar>
-        {session.elapsedMs !== undefined && <p className="ui-row-meta" role="status">Verified and opened in {(session.elapsedMs / 1000).toFixed(2)} seconds.</p>}
-      </Card>
-      {preference === 'error' && <ErrorNote>Some personal details could not be loaded. Refresh to retry.</ErrorNote>}
-      <Section title="Quick access">
-        <div className="personal-shortcuts">{actions.map(({ Icon, href, label }) =>
-          <Link key={href} prefetch={false} href={href} className="ui-card">
-            <Icon size={21} /><span>{label}</span><ChevronRightIcon size={16} />
-          </Link>)}</div>
-      </Section>
-    </>;
 }
 
 function Unavailable({ request }: { request?: boolean }) {

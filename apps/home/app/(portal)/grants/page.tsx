@@ -1,5 +1,5 @@
 'use client';
-import { withPersonalSection } from '../../../src/components/portal/AgentHome';
+import { ReservedGrants, grantsDescription } from '../../../src/components/portal/ReservedSections';
 // Grants (spec 400 W2, B4) — every grant you have issued; revoke here.
 import { SectionShell } from '../../../src/components/portal/SectionShell';
 import { GrantsPanel } from '../../../src/components/portal/GrantsPanel';
@@ -9,7 +9,7 @@ import { useSession } from '../../../src/context/session';
 function GrantsPage() {
   const { session } = useSession();
   return (
-    <SectionShell title="Grants" description="Every grant you have issued — apps reading your records (Claude and other connections among them), your friends, a coach, a runtime you custody — who holds each, what it permits, and whether the chain still honours it. Revoke here; it is refused everywhere after.">
+    <SectionShell title="Grants" description={grantsDescription}>
       <GrantsPanel />
       {/* spec 422 §6.1 (W1 move; W4 folds these into the list above): the site / membership / stewardship grants
           the person issued to organizations and apps, each revocable — they used to sit on /security. */}
@@ -18,4 +18,7 @@ function GrantsPage() {
   );
 }
 
-export default withPersonalSection('grants', GrantsPage);
+export default function GrantsRoute() {
+  const { reserved, personName } = useSession();
+  return reserved ? <ReservedGrants session={reserved} personName={personName ?? undefined} /> : <GrantsPage />;
+}

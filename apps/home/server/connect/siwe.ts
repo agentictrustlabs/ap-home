@@ -8,6 +8,7 @@
 // exists (possibly created via another demo) → RECONNECT (issue a custody-grade
 // session + record the facet). If not → bootstrap. This is one mechanism (derive +
 // on-chain confirm), and it fixes the AA25 "re-deploy an existing SA" failure.
+import { HOME_SIWE_STATEMENT } from '@ap-home/shared/private-agent';
 import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { deviceSetup, setupRequested } from '../_lib/full-home';
@@ -82,7 +83,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (scope && (!/^0x[0-9a-fA-F]{130}$/.test(body.signature) ||
       body.message !== buildMessage({ address: v.parsed.address, domain: url.host, uri, chainId: CHAIN_ID,
         nonce: parsedNonce, issuedAt: v.parsed.issuedAt, statement: setupRequested(request) ? SETUP_SIWE_STATEMENT : explicit ? PRIVATE_SIWE_STATEMENT :
-          'Sign in to Agentic Connect — proving you control this wallet.' }))) return privateFailure();
+          HOME_SIWE_STATEMENT }))) return privateFailure();
 
   const eoa = v.address;
   // A demo persona's key is a wallet too; its session says it was a demo key (spec 448 rule 3).

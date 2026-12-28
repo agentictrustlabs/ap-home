@@ -19,6 +19,7 @@ export type ProfileEnv = {
     verify(input: { plan: Enrollment['plan']; purpose: 'delegation-grant'; digest: Hex; wrapper: Hex }): Promise<boolean>;
   };
 };
+const ap1Home = 'https://ap1.agenticprimitives.net';
 const resource = personProfileTerms.resource;
 const classification = 'internal';
 const now = () => Math.floor(Date.now() / 1000);
@@ -54,10 +55,19 @@ function view(raw: unknown) {
   };
 }
 
+// The grant contains only the enrollment commitment. Rebuild the sign-in
+// subject from the encrypted pin, with the provider distinct from Home.
+export function validGoogleEnrollment(pin: Enrollment): boolean {
+  const { custody } = pin;
+  return pin.method === 'google' && !!custody && 'sub' in custody &&
+    pin.subject === accountDigest({ iss: ap1Home, aud: 'demo-sso', chainId: pin.plan.chainId,
+      method: pin.method, issuer: custody.iss, sub: custody.sub });
+}
+
 export function validProfileAccess(env: ProfileEnv, owner: Hex, auth: PersonProfileAccess): boolean {
   const grant = auth.grant;
   return env.ESTATE_ID === 'ap1-estate' && String(grant.chainId) === env.CHAIN_ID &&
-    grant.iss === 'https://ap1.agenticprimitives.net' && grant.owner === owner && grant.kmsKeyRef === akcsVaultKeyRef(owner) &&
+    grant.iss === ap1Home && grant.owner === owner && grant.kmsKeyRef === akcsVaultKeyRef(owner) &&
     env.VAULT_KEY_SERVER_DELEGATE?.toLowerCase() === grant.delegate && grant.created <= now() && now() < grant.expires;
 }
 
@@ -96,7 +106,8 @@ export async function accessProfile(env: ProfileEnv, input: PersonProfileRequest
   if (!reader || !validProfileAccess(env, owner, authorization) || accountDigest(pin) !== enrollment ||
       pin.method !== grant.method || pin.plan.address !== owner || pin.plan.chainId !== grant.chainId ||
       grant.resource !== 'vault:' + command.recordType || !grant.operations.includes(command.op)) return null;
-  if (grant.method === 'email' && (!pin.custody || pin.subject !== accountDigest({ iss: grant.iss,
+  if (grant.method === 'google' && !validGoogleEnrollment(pin)) return null;
+  if (grant.method === 'email' && (!pin.custody || !('hash' in pin.custody) || pin.subject !== accountDigest({ iss: grant.iss,
     aud: 'demo-sso', chainId: grant.chainId, method: grant.method, hash: pin.custody.hash }))) return null;
   if (grant.method === 'siwe-eoa' && pin.subject !== accountDigest({ iss: grant.iss, aud: 'demo-sso',
     chainId: grant.chainId, method: grant.method, eoa: grant.controller })) return null;

@@ -47,7 +47,7 @@ export function privateAgentStorage(env: PrivateAgentStorageEnv, sql: Membership
         ]);
         const person = enrolled.parse(enrollment), g = signedGrant.parse(record), { plan } = person;
         if (digest(person) !== before.plan || person.subject !== before.subject || person.method !== 'email' ||
-            !person.custody || digest({ ...scope, method: 'email', hash: person.custody.hash }) !== person.subject ||
+            !person.custody || !('hash' in person.custody) || digest({ ...scope, method: 'email', hash: person.custody.hash }) !== person.subject ||
             plan.address !== owner || plan.chainId !== chainId || plan.factory !== factory ||
             plan.initializationDigest !== keccak256(plan.factoryCalldata) || g.delegate !== actor ||
             g.grant !== grant || g.expires !== expires || g.created > now() || expires !== g.created + 900 ||

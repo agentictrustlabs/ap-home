@@ -1,0 +1,95 @@
+// Render the actual page boundaries in a reserved session. A deployed reader
+// or component reaching this session throws before it can ask for any data.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { chromium, expect } from '@playwright/test';
+
+const home = new URL('../', import.meta.url);
+const { build } = createRequire(createRequire(new URL('../../package.json', home)).resolve('tsx'))('esbuild');
+
+test('Credentials, Grants and Security keep the Home controls within a reserved session', async t => {
+  const { outputFiles } = await build({
+    stdin: { resolveDir: fileURLToPath(home), loader: 'tsx', contents: `
+      import { createRoot } from 'react-dom/client';
+      import { flushSync } from 'react-dom';
+      import Credentials from './app/(portal)/credentials/page';
+      import Grants from './app/(portal)/grants/page';
+      import Security from './app/(portal)/security/page';
+      const root = createRoot(document.getElementById('root'));
+      const pages = { Credentials, Grants, Security };
+      window.show = (page, session) => {
+        window.sessionForTest = session;
+        const Page = pages[page];
+        flushSync(() => root.render(<Page/>));
+      };
+    ` },
+    platform: 'browser', bundle: true, write: false, jsx: 'automatic', loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+    plugins: [{ name: 'unavailable', setup(builder) {
+      builder.onResolve({ filter: /\/(context\/session|security-grade|home\/(credentials|control-plane|private-sign-in|full-home)|connect-client|lib\/(chain|credential-badge-sources)|profile-store|CredentialBadges|CredentialRequests|PersonalCredentials|OrganizationMembership|GrantsPanel|DelegationsList)$/ },
+        x => x.path.startsWith('.') ? { path: 'fixture', namespace: 'fixture' } : undefined);
+      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
+        function fail() { throw Error('Unexpected deployed operation'); }
+        export const CHAIN_ID = 3432073, membershipEnabled = true, useSession = () => ({ reserved: window.sessionForTest }),
+          sendPrivateCode = fail, sessionGrade = fail, credentialWords = fail, readCredentialSet = fail,
+          listControlEvents = fail, rotationAvailability = fail, listPersonRecords = fail, readPersonRecord = fail,
+          libraryBadgeReader = fail, CredentialBadges = fail, CredentialRequests = fail, PersonalCredentials = fail,
+          OrganizationMembership = fail, GrantsPanel = fail, DelegationsList = fail;
+      ` }));
+    } }],
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+  page.setDefaultTimeout(3000);
+  const origin = 'https://home.example.test', agent = '0x' + 'b'.repeat(40);
+  const session = { agent, method: 'email', expires: Math.floor(Date.now() / 1000) + 600 };
+  const calls = [], errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', route => {
+    const r = route.request();
+    if (r.url() === origin + '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    const path = new URL(r.url()).pathname;
+    calls.push(path);
+    if (r.method() === 'POST' && r.headers()['x-home-agent'] === agent) {
+      if (path === '/connect/private-agent' && r.postDataJSON().action === 'summary')
+        return route.fulfill({ json: { ...session, action: 'summary', chainId: 3432073, grants: [] } });
+      if (path === '/a2a/interactions/' + agent + '/personal.record' && r.postDataJSON().command.action === 'list')
+        return route.fulfill({ json: { op: 'personal.record', result: { action: 'list', kind: 'credential', records: [] } } });
+    }
+    return route.abort();
+  });
+  await page.goto(origin);
+  await page.addScriptTag({ content: outputFiles[0].text });
+  const button = name => page.getByRole('button', { name, exact: true });
+  async function show(name, method = 'email') {
+    await page.evaluate(([name, session]) => window.show(name, session), [name, { ...session, method }]);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(name);
+    assert.ok(await page.locator('.home-unavailable[aria-disabled=true]').count());
+    assert.equal(await page.locator('.home-unavailable :is(button:enabled,a[href])').count(), 0);
+  }
+  await show('Credentials');
+  for (const label of ['Check now', 'Verify my email', 'Claim a name', 'Check membership', 'Share'])
+    await expect(button(label)).toBeDisabled();
+  await expect(button('Import credential')).toBeEnabled();
+  await expect(button('Review a request')).toBeEnabled();
+  await show('Grants');
+  await expect(button('Revoke')).toBeDisabled();
+  await expect(button('Review grant')).toBeEnabled();
+  for (const method of ['passkey', 'siwe-eoa']) {
+    await show('Grants', method);
+    await expect(button('Review grant')).toBeDisabled();
+    await expect(button('Read display name once')).toBeEnabled();
+  }
+  await show('Security');
+  await expect(page.locator('a[href]')).toHaveAttribute('href', '/grants');
+  await expect(page.getByText('did:sa:eip155:3432073:' + agent, { exact: true })).toBeVisible();
+  await button('Review deployment').click();
+  await expect(button('Send setup code')).toBeDisabled();
+  await button('Keep using private agent').click();
+  await expect(button('Review deployment')).toBeVisible();
+  assert.deepEqual(calls, ['/a2a/interactions/' + agent + '/personal.record', '/connect/private-agent']);
+  assert.deepEqual(errors, []);
+});

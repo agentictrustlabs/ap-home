@@ -5,7 +5,7 @@ import { checkedPersonReply, personCommand, personProfileAccess, personProfileDi
   personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
 import type { PersonProfileReply } from '@ap-home/shared/person-profile';
 import { messageFor } from '../src/private-agent-ap1.js';
-import { fixture } from './private-agent-storage-fixture.js';
+import { fixture, settings } from './private-agent-storage-fixture.js';
 
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
 const get = { op: 'record.get', recordType: 'impact-profile' } as const;
@@ -160,4 +160,50 @@ it('keeps the email signing intent constrained and catches wrong replies and doc
   const result = await interact({ op: 'personal.grant', command: { action: 'delegate', delegate: f.owner,
     displayName: 'Example', confirm: true } });
   expect(result).toMatchObject({ op: 'personal.grant', result: { action: 'delegate', record: { delegate: f.owner } } });
+});
+
+it('enables profile access only for the enrolled Google subject and current session', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.onTestFinished(() => db.close());
+  const f = fixture(db);
+  f.vault.profile = async q => q.command.op === 'record.get' ? { ok: true, revision: 0, record: null }
+    : { ok: true, revision: q.command.revision + 1 };
+  const { input, proof, interact, act } = await f.person(f.actor, 'google');
+  if (proof.kind !== 'google') throw Error('Google proof required');
+  const subject = { iss: proof.iss, sub: proof.sub, rotation: proof.rotation };
+  const state = await act({ action: 'summary' });
+  expect(state).toMatchObject({ action: 'summary', method: 'google', grants: [] });
+  expect(JSON.stringify(state)).not.toContain(proof.sub);
+  const { issuer: iss, audience: aud, chainId } = settings;
+  const request = { iss, aud, chainId, agent: input.agent, proof };
+  expect(await f.gate.open(request)).toBeNull();
+  for (const invalid of [{ iss: 'https://other.example' }, { rotation: 1 }, { sub: 'bad#input' }, { hash: proof.sub }])
+    expect(await f.gate.open({ ...request, proof: { ...proof, ...invalid, nonce: random() } as never })).toBeNull();
+  // The fixture intentionally uses the same controller for both subjects.
+  // Even that controller may not replace the pin with an email enrollment.
+  await expect(f.person(f.actor)).rejects.toThrow('test private login failed');
+  await f.person(f.owner);
+  expect(await act({ action: 'delegate', delegate: f.owner, displayName: 'Alex', confirm: true })).toBeNull();
+  expect(await interact(get)).toBeNull();
+  async function review() {
+    const prepared = await interact({ op: 'profile.prepare' });
+    if (!prepared || !('op' in prepared) || prepared.op !== 'profile.prepare') throw Error('Review refused');
+    expect(prepared.grant).toMatchObject({ method: 'google', owner: f.actor, controller: null });
+    expect(JSON.stringify(prepared)).not.toContain(proof.sub);
+    const intent = { kind: 'profile', agent: f.actor, grant: prepared.grant } as const;
+    expect(messageFor(subject, intent, prepared.grant.created)).toBe(prepared.digest);
+    expect(() => messageFor({ hash: subject.sub, rotation: 0 }, intent, prepared.grant.created)).toThrow();
+    return { op: 'profile.enable', confirm: true, nonce: prepared.grant.nonce } as const;
+  }
+  expect(await interact({ ...await review(), signature: random() })).toBeNull();
+  const enabled = await review();
+  const other = await f.person(f.actor, 'google');
+  expect(await other.interact(enabled)).toBeNull();
+  expect(await interact(enabled)).toMatchObject({ enabled: true });
+  expect(await interact(enabled)).toBeNull();
+  expect(await interact(put)).toEqual({ ok: true, revision: 1 });
+  expect(await interact(get)).toMatchObject({ ok: true });
+  expect(await other.interact(get)).toBeNull();
+  expect(await act({ action: 'logout' })).toEqual({ action: 'logout' });
+  expect(await interact(get)).toBeNull();
 });

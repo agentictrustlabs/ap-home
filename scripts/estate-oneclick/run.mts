@@ -1201,9 +1201,11 @@ const steps: Record<string, Step> = {
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',
         // Ring 0 spec 469 §4 — the runtime and the Home answer for people's own web addresses together, or neither does.
         ...(d.extras?.AGENT_WEB_ZONE ? { NEXT_PUBLIC_AGENT_WEB_ZONE: d.extras.AGENT_WEB_ZONE } : {}),
-        // Google refuses a Home it has not been told about, so a new Home offers email only until Google is set up
-        // (then delete this setting on the Vercel project). NEXT_PUBLIC_ENABLE_DEMO_PEOPLE is set by demo-people.mts.
-        NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',
+        // Spec 470. Preserve AP1's reviewed build choices on a hosted rebuild.
+        // Google is offered only on direct Home and checked at request time.
+        ...(cloudHome && request.id === 'ap1-estate' && d.homeHost === 'ap1.agenticprimitives.net'
+          ? { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1' }
+          : { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email' }),
         // A hosted rebuild must not restore an earlier demo roster.
         ...deriveHomeVars(d), DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false', NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: 'false',
         ...gateVars.plain,

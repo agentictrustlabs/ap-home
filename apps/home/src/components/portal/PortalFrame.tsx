@@ -4,25 +4,34 @@ import { usePathname } from 'next/navigation';
 import type { ComponentProps, ReactNode } from 'react';
 import { ReadyProvider } from '../../ui/ready';
 import { HomeFooter } from '../shared/HomeFooter';
+import { whitelabel } from '../../whitelabel/config';
+import { useSession } from '../../context/session';
+import { nameLabel } from '../../lib/domain';
+import { portalNavigation } from './nav';
+import { PortalTopbar } from './PortalTopbar';
 import { PortalSidebar } from './PortalSidebar';
 import { PortalBottomNav } from './PortalBottomNav';
 
-type Props = ComponentProps<typeof PortalSidebar> & ComponentProps<typeof PortalBottomNav> & {
-  topbar: ReactNode;
+type Props = {
+  workspace?: Parameters<typeof portalNavigation>[1];
+  header?: Omit<ComponentProps<typeof PortalTopbar>, 'brandName'>;
+  dock?: ReactNode;
   notice?: ReactNode;
   overlay?: ReactNode;
   children: ReactNode;
-  reserved?: boolean;
 };
 
-export function PortalFrame({ groups, panes, workspaceName, personName, footer, tabs,
-  topbar, notice, children, overlay, reserved }: Props) {
+// Both authentication paths use the same navigation, menus, panes and layout.
+// The connected services supply live badges, workspace details and overlays.
+export function PortalFrame({ workspace, header, dock, notice, children, overlay }: Props) {
   const pathname = usePathname();
-  const navigation = { groups, panes, workspaceName };
-  return <div className={reserved ? 'portal-root personal-home' : 'portal-root'} data-testid={reserved ? 'personal-home' : undefined}>
-    {topbar}
+  const { reserved, personName, agentName } = useSession();
+  const { tabs, ...navigation } = portalNavigation(whitelabel, workspace, !!reserved);
+  return <div className="portal-root" data-testid={reserved ? 'personal-home' : undefined}>
+    <PortalTopbar brandName={whitelabel.brand.name} {...header} />
+    {dock}
     <div className="portal-body">
-      <PortalSidebar {...navigation} personName={personName} footer={footer} />
+      <PortalSidebar {...navigation} personName={personName ?? (agentName ? nameLabel(agentName) : null)} />
       <main className="portal-main">
         {notice}
         <ReadyProvider key={pathname}>{children}</ReadyProvider>

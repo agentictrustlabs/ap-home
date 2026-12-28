@@ -5,6 +5,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { chainedAuditSinkFor } from './audit-chain.js';
 import { custodyDerivationOpts, type AkcsEnv } from './akcs.js';
 import { deriveSubjectCustodian } from './custody-oidc.js';
+import { custodyIdentity } from './private-agent-principal.js';
 import { privateAgentCustodian } from './private-agent-custodian.js';
 import { principal, purpose, messageFor, settings, type AccountService } from './private-agent-ap1.js';
 import { createPrivateAgentReader } from './private-agent-reader.js';
@@ -37,7 +38,7 @@ export async function ap1Signer(env: Env, raw: Subject) {
   if (!auditSink || !env.A2A_INTERNAL_MARKER?.trim() || !env.A2A_CUSTODY_ROOT_KEY ||
       env.A2A_KMS_BACKEND !== 'agentic-kms' || env.A2A_RELAYER_KMS_BACKEND !== 'agentic-kms')
     throw Error('private_custody_unavailable');
-  return deriveSubjectCustodian({ iss: 'email', sub: subject.hash }, env.A2A_CUSTODY_ROOT_KEY, {
+  return deriveSubjectCustodian(custodyIdentity(subject), env.A2A_CUSTODY_ROOT_KEY, {
     ...custodyDerivationOpts(env), auditSink, rotation: subject.rotation,
   });
 }

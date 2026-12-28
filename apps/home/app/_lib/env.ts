@@ -51,7 +51,9 @@ export function makeEnv(): Env {
     LINKEDIN_REDIRECT_URI: t(process.env.LINKEDIN_REDIRECT_URI) || t(process.env.VITE_LINKEDIN_REDIRECT_URI),
     GOOGLE_CLIENT_ID: t(process.env.GOOGLE_CLIENT_ID),
     GOOGLE_CLIENT_SECRET: t(process.env.GOOGLE_CLIENT_SECRET),
-    GOOGLE_REDIRECT_URI: t(process.env.GOOGLE_REDIRECT_URI),
+    GOOGLE_REDIRECT_URI: t(process.env.GOOGLE_REDIRECT_URI) ??
+      (process.env.NEXT_PUBLIC_ACCOUNT_FIRST_HOME === '1' && process.env.NEXT_PUBLIC_HOME_ORIGIN
+        ? process.env.NEXT_PUBLIC_HOME_ORIGIN + '/oidc/google/callback' : undefined),
     YOUVERSION_CLIENT_ID: t(process.env.YOUVERSION_CLIENT_ID),
     YOUVERSION_REDIRECT_URI: t(process.env.YOUVERSION_REDIRECT_URI),
     // Google × KMS custody (spec 235): the callback asks demo-a2a to derive the member's

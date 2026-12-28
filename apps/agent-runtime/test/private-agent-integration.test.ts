@@ -1,5 +1,5 @@
 // Spec 470 T25. Real local factory and verifier. Simulate the trusted broker
-// after the email challenge, the encrypted record store and resource consent.
+// after the email and Google challenges, the encrypted record store and resource consent.
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -72,7 +72,7 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     };
     vault.profile = async ({ owner, enrollment, expires, command, authorization }) => {
       // The Vault suite checks real storage. Here, a second read-only proof
-      // verifies that all three methods authorize the same exact resource.
+      // verifies that all four methods authorize the same exact resource.
       const plan = (await vault.read(owner, enrollment) as { plan: Parameters<PrivateAgentPorts['reader']['verify']>[0]['plan'] }).plan;
       return expires > chain.clock.now && command.op === 'record.get' &&
         await reader.verify({ plan, purpose: 'delegation-grant', digest: personProfileDigest(authorization.grant),
@@ -129,24 +129,37 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     expect(await gate.open(original)).toBeNull();
     expect(await gate.open(await email(1, 1))).toBeNull();
     expect(await gate.open({ ...await email(2), agent: maya.agent })).toBeNull();
+    // The same string as the email hash, but in the Google subject namespace.
+    // Ordinary KMS derivation and the real undeployed-account reader must agree.
+    const social = { iss: 'https://accounts.google.com', sub: original.proof.hash, rotation: 0 } as const;
+    const socialKey = await custodian(social);
+    const googleLogin = { iss, aud, chainId,
+      agent: lower((await account.describeAgentAccount({ salt: 0n, custodians: [socialKey.cSub] })).address),
+      proof: { kind: 'google', ...social, nonce: random() } } as const;
+    expect(googleLogin.agent).not.toBe(maya.agent);
+    const google = await open(googleLogin);
+    expect(await state(google.agent)).toBe('reserved');
+    expect(await gate.open(googleLogin)).toBeNull();
+    expect(await gate.open({ ...googleLogin, agent: maya.agent, proof: { ...googleLogin.proof, nonce: random() } })).toBeNull();
     const challenge = random(), passkey = softPasskey();
     const pk = await open({ iss, aud, chainId, agent: lower((await account.describeAgentAccount({ salt: 0n, passkey })).address),
       proof: { kind: 'passkey', x: toHex(passkey.x, { size: 32 }), y: toHex(passkey.y, { size: 32 }),
         credentialIdDigest: passkey.credentialIdDigest, challenge, signature: await passkey.signDigest(challenge) } });
     const eoa = privateKeyToAccount(generatePrivateKey()), nonce = random().slice(2);
     const message = buildMessage({ domain: new URL(iss).host, uri: iss, address: eoa.address, chainId, nonce,
-      statement: 'Sign in to Agentic Connect — proving you control this wallet.', issuedAt: new Date().toISOString() });
+      statement: 'Sign in to Agentic Connect to prove you control this wallet.', issuedAt: new Date().toISOString() });
     const siwe = await open({ iss, aud, chainId, agent: lower((await account.describeAgentAccount({ salt: 0n, custodians: [eoa.address] })).address),
       proof: { kind: 'siwe-eoa', eoa: lower(eoa.address), nonce, message, signature: await eoa.signMessage({ message }) } });
     gate = createPrivateAgentGate(ports);
     expect(() => createPrivateAgentGate({ ...ports, audience: 'another-service' })).toThrow('private_agent_configuration_changed');
     expect(() => createPrivateAgentGate({ ...ports, factory: address() })).toThrow('private_agent_configuration_changed');
     expect((await open(await email(1))).agent).toBe(maya.agent);
+    expect((await open({ ...googleLogin, proof: { ...googleLogin.proof, nonce: random() } })).agent).toBe(google.agent);
     const common = await email(1);
     expect((await Promise.all([gate.open(common), gate.open(common)])).filter(Boolean).length).toBe(1);
-    for (const who of [maya, pk, siwe]) expect(await who.act(listNotes)).toEqual(emptyNotes);
+    for (const who of [maya, pk, siwe, google]) expect(await who.act(listNotes)).toEqual(emptyNotes);
     const profile = { op: 'record.get', recordType: 'impact-profile' } as const;
-    for (const who of [maya, pk, siwe]) {
+    for (const who of [maya, pk, siwe, google]) {
       expect(await who.interact(profile)).toBeNull();
       const prepared = await who.interact({ op: 'profile.prepare' });
       if (!prepared || !('op' in prepared) || prepared.op !== 'profile.prepare') throw Error('Review not created');
@@ -172,6 +185,8 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     }
     const read = (from: Person, to: Person, id: Hex) => to.act({ action: 'read', owner: from.agent, grant: id });
     expect(await give(pk, maya)).toBeNull();
+    expect(await give(google, maya)).toBeNull();
+    expect(await read(maya, google, await grant(maya, google))).toEqual({ action: 'read', displayName: 'Maya' });
     const id = await grant(maya, pk);
     expect(await give(maya, pk)).toBeNull();
     expect(await read(maya, siwe, id)).toBeNull();
@@ -238,7 +253,7 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
       process.stdout.write('Private Home cohort ' + JSON.stringify({ distinct: ids.size, concurrency: 8, elapsedMs,
         reads, writes: writes - setupWrites, p50: milliseconds[999], p95: milliseconds[1899] }) + '\n');
     }
-    for (const { agent } of [maya, pk, siwe]) expect(await client.getCode({ address: agent })).toBeUndefined();
+    for (const { agent } of [maya, pk, siwe, google]) expect(await client.getCode({ address: agent })).toBeUndefined();
     expect((await client.getBlock({ blockTag: 'latest' })).hash === start.hash).toBe(true);
     expect(writes - setupWrites).toBe(0);
     if (process.env.AP_PRIVATE_TIMINGS === '20') {

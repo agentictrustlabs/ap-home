@@ -1,12 +1,12 @@
 'use client';
-import { withPersonalSection } from '../../../src/components/portal/AgentHome';
+import { ReservedCredentials, credentialsDescription } from '../../../src/components/portal/ReservedSections';
 // Your badges — the verifiable credentials your agent holds (the person's page; an organization's is
 // `org/[org]/credentials`). Read from your own vault over your session and from your Library.
 import { useMemo } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
 import { PersonalCredentials } from '../../../src/components/portal/PersonalCredentials';
-import { OrganizationMembership } from '../../../src/components/portal/OrganizationMembership';
+import { membershipEnabled, OrganizationMembership } from '../../../src/components/portal/OrganizationMembership';
 import { CredentialRequests } from '../../../src/components/portal/CredentialRequests';
 import { CredentialBadges, type BadgeSources } from '../../../src/components/portal/CredentialBadges';
 import { useSession } from '../../../src/context/session';
@@ -28,7 +28,7 @@ function CredentialsPage() {
     };
   }, [agentAddress, token]);
   return (
-    <SectionShell title="Credentials" description="Verifiable credentials other agents issued to you, and what backs each one.">
+    <SectionShell title="Credentials" description={credentialsDescription}>
       {sources && <CredentialRequests />}
       {sources && <PersonalCredentials />}
       {sources && <OrganizationMembership />}
@@ -37,4 +37,7 @@ function CredentialsPage() {
   );
 }
 
-export default withPersonalSection('credential', CredentialsPage);
+export default function CredentialsRoute() {
+  const { reserved } = useSession();
+  return reserved ? <ReservedCredentials session={reserved} membershipEnabled={membershipEnabled} /> : <CredentialsPage />;
+}

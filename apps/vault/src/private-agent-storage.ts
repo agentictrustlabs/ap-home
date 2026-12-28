@@ -12,7 +12,7 @@ import { addr, enrolled, signedGrant, privateRecordCommand, privateRecordKind, p
   type PrivateRecordCommand, type PrivateRecordMeta, type PrivateRecordReply } from '@ap-home/shared/private-agent';
 import { personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
 import type { PersonProfileReply } from '@ap-home/shared/person-profile';
-import { accessProfile, validProfileAccess, type ProfileEnv } from './person-profile-vault.js';
+import { accessProfile, validGoogleEnrollment, validProfileAccess, type ProfileEnv } from './person-profile-vault.js';
 import { z } from 'zod';
 import { keccak256, sha256, stringToHex, type Hex } from 'viem';
 import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
@@ -64,8 +64,11 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     const enrollment = enrolled.safeParse(raw);
     if (enrollment.success) {
       const record = enrollment.data, plan = record.plan;
+      const custodyMatches = record.method === 'email' ? !!record.custody && 'hash' in record.custody
+        : record.method === 'google' ? env.ESTATE_ID === 'ap1-estate' && validGoogleEnrollment(record)
+        : !record.custody;
       if (plan.address !== owner || plan.chainId !== chain || plan.initializationDigest !== keccak256(plan.factoryCalldata) ||
-          (record.method === 'email') !== !!record.custody || accountDigest(record) !== id)
+          !custodyMatches || accountDigest(record) !== id)
         throw Error('private_vault_plan');
       return record;
     }

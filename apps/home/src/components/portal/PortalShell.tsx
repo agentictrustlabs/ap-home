@@ -6,16 +6,13 @@ import { PortalFrame } from './PortalFrame';
 import { useState, type ReactNode, useEffect} from 'react';
 import { ReadyProvider } from '../../ui/ready';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { whitelabel } from '../../whitelabel/config';
 import { useSession } from '../../context/session';
 import { useManagedAgents } from './ManagedAgents';
 import { parseWorkspacePath, orgHref } from '../../lib/workspace';
 import { orgStatusOf, STATUS_LABEL } from '../../lib/org-lifecycle';
-import { buildNav, buildSettingsPane, paneGroups, bottomNav } from './nav';
 import { useAskSelection, setAskSelection } from '../../home/ask-selection';
 import { takePendingCommand, type AskCommand } from '../../home/ask-command';
 import { useRegisteredName } from '../../lib/reverse-name';
-import { PortalTopbar } from './PortalTopbar';
 import { AskFlyout } from './ask/AskFlyout';
 import { HuddleProvider } from './huddle/HuddleProvider';
 import { HuddleDock } from './huddle/HuddleDock';
@@ -23,7 +20,17 @@ import { askIsAvailable } from '../../home/ask';
 import { useInboxView } from '../../home/use-inbox';
 import { nameLabel } from '../../lib/domain';
 
-export function PortalShell({ children, appsBadge }: { children: ReactNode; appsBadge?: number }) {
+type ShellProps = { children: ReactNode; appsBadge?: number };
+
+export function PortalShell(props: ShellProps) {
+  const { reserved } = useSession();
+  // The renderer is shared. Only mount inbox, calls, workspace resolution
+  // and Ask listeners when their service session is available.
+  if (reserved) return <PortalFrame>{props.children}</PortalFrame>;
+  return <ConnectedServices {...props} />;
+}
+
+function ConnectedServices({ children, appsBadge }: ShellProps) {
   const [askOpen, setAskOpen] = useState(false);
   // The person's menu and the Ask share the right edge: opening one closes the other.
   const [menuOpen, setMenuOpen] = useState(false);
@@ -86,7 +93,7 @@ export function PortalShell({ children, appsBadge }: { children: ReactNode; apps
   // A selection belongs to the screen it was made on: leaving the screen clears it (spec 361 I6).
   useEffect(() => { setAskSelection(null); }, [pathname]);
   const active = parseWorkspacePath(pathname ?? '/');
-  const { session, agentAddress, agentName, personName, settingUp } = useSession();
+  const { session, agentAddress, agentName, settingUp } = useSession();
   // While a new person's vault is being set up the shell asks for nothing kept in it: a refusal now would be taken as final.
   const reads = settingUp ? null : session;
   // 'any' (spec 342): the shell must name and route the workspace the URL points at, whatever the
@@ -104,25 +111,12 @@ export function PortalShell({ children, appsBadge }: { children: ReactNode; apps
   // An organization coordinates people by definition; a service agent does when it is a WORKSPACE. A
   // treasury or a registry has no roster, and a Members page that is always empty teaches nothing.
   const hasMembers = active.kind === 'org' || (active.kind === 'service' && activeAgent?.kind === 'workspace');
-  const groups = buildNav(whitelabel, {
-    apps: appsBadge,
-    inbox: inboxUnread > 0 ? inboxUnread : undefined,
-  }, active, rel, workspaceName, hasMembers, activeAgent?.governor);
   // "Has a name" means the NAMING SERVICE resolves to this agent — not that the managed-agent row has a
   // label. A workspace's row says "Northern Colorado Field", which is a display label and not a name
   // anything can resolve; keying off it would call a nameless agent named.
   const activeSa = active.kind === 'org' ? active.org : active.kind === 'service' ? active.agent : agentAddress;
   const registered = useRegisteredName((activeSa ?? null) as `0x${string}` | null);
   const hasName = active.kind === 'person' ? !!agentName : (!registered.loaded || !!registered.name);
-  const panes = {
-    stewardship: paneGroups('stewardship', active, rel),
-    settings: buildSettingsPane(active, rel, hasName),
-    // spec 422 — the person's Security pane, the same from every workspace (it is about her, not the agent).
-    security: paneGroups('security'),
-    connected: paneGroups('connected'),
-    developer: paneGroups('developer'),
-  };
-  const tabs = bottomNav(groups);
   // spec 342 — the workspace of a deactivated or deleted org still opens (a hidden row is a view
   // decision, not a locked door), but it must SAY why it is missing from everywhere else.
   const orgStatus = active.kind === 'org' && activeAgent ? orgStatusOf(activeAgent) : 'active';
@@ -181,12 +175,12 @@ export function PortalShell({ children, appsBadge }: { children: ReactNode; apps
     );
   return (
     <HuddleProvider>
-    <PortalFrame groups={groups} panes={panes} tabs={tabs} workspaceName={workspaceName}
-      personName={personName ?? (agentName ? nameLabel(agentName) : null)}
-      topbar={<>
-      <PortalTopbar brandName={whitelabel.brand.name} {...(canAsk ? { askOpen, onToggleAsk: () => openAsk(!askOpen) } : {})} menuOpen={menuOpen} onMenuOpenChange={(open) => { setMenuOpen(open); if (open) setAskOpen(false); }} />
-      <HuddleDock nameOf={nameOfAgent} />
-      </>}
+    <PortalFrame
+      workspace={{ active, rel, workspaceName, hasMembers, governor: activeAgent?.governor, hasName,
+        badges: { apps: appsBadge, inbox: inboxUnread > 0 ? inboxUnread : undefined } }}
+      header={{ ...(canAsk ? { askOpen, onToggleAsk: () => openAsk(!askOpen) } : {}), menuOpen,
+        onMenuOpenChange: (open) => { setMenuOpen(open); if (open) setAskOpen(false); } }}
+      dock={<HuddleDock nameOf={nameOfAgent} />}
       notice={orgStatus !== 'active' && active.kind === 'org' && (
             <div
               role="status"
