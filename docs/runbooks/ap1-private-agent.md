@@ -10,7 +10,7 @@ AP1 development estate · 28 December 2026 · [Spec 470 release scope](../../spe
 4. **Credentials** can keep an existing supported credential for this agent. Review its contents before saving. Imported copies remain marked **Unverified**. Inspecting a presentation request keeps it on the device and sends no presentation.
 5. Sign a second private agent into another browser profile. Copy its address privately to the first person. In the email session, open **Grants**, enter the display name and recipient, review them and choose **Approve one read**.
 6. Send the owner address and grant ID privately to the recipient. In **Grants**, choose **Read display name once**. A second read must fail. Repeat with a fresh grant and choose **Withdraw grant** before the recipient reads. The recipient must get no display name.
-7. Sign out and reconnect. The same records should be present. Deployment is optional. **Security** → **Review deployment** requires explicit approval and fresh proof for the same agent. Deployment is permanent and can incur fees. Custody changes, ordinary Home entitlements, estate credential issuance and public name registration keep their existing checks.
+7. Sign out and reconnect. The same records should be present. Deployment is optional. Where supported, **Security** → **Review deployment** requires explicit approval and fresh proof for the same agent. Deployment is permanent and can incur fees. Custody changes, ordinary Home entitlements, estate credential issuance and public name registration keep their existing checks.
 
 ## Other sign-in methods
 
@@ -28,7 +28,7 @@ The gate asks the runtime for a verified town checkpoint. Every account proof ru
 
 ### Person A2A and Vault
 
-[One Home](../../specs/470-person-a2a-home.md) uses the same Today and Profile pages for both account states. The reserved session has a limited menu. Only sign-in, session summary and sign-out use the connection service for ordinary use. Profile edits travel through the person's Interactions object at `/a2a/interactions/{address}/record.put`. Reads use `record.get`. Vault stores one encrypted `vault:impact-profile` for that address. The person can review or export an earlier private profile. Saving a draft is the only way to copy selected details into the shared record.
+[One Home](../../specs/470-person-a2a-home.md) uses the same Today and Profile pages for both account states. A reserved session keeps the same menu, with unavailable actions disabled. Only sign-in, session summary and sign-out use the connection service for ordinary use. Profile edits travel through the person's Interactions object at `/a2a/interactions/{address}/record.put`. Reads use `record.get`. Vault stores one encrypted `vault:impact-profile` for that address. The person can review or export an earlier private profile. Saving a draft is the only way to copy selected details into the shared record.
 
 The owner grants profile access for at most the current 15-minute session. The permission covers the two operations for that one record and forbids further delegation. The runtime checks a signed grant using ERC-6492 before deployment. Vault independently checks the grant, account and key binding. A stale revision requires a reload. After deployment, the usual Vault binding and storage permissions apply. The profile stays in place.
 
@@ -39,6 +39,22 @@ Personal collections and the single-read grant use `personal.record` and `person
 On the existing pilot deploy the compatible private service in `apps/agent-runtime/wrangler.private-agent.toml` first. Keep it unaddressable over HTTP. Deploy the runtime with `PERSON_ACCESS` targeting `PersonAccessGate`, then Vault with `PRIVATE_AGENT_ACCOUNT` targeting the runtime's `HomePrivateAgentProof`, then Home. Verify named entrypoints and the existing service bindings at each step. The private service depends on the original account and Vault entrypoints. It has two named service bindings and a SQLite Durable Object. Use the AP1 release declaration and mailbox receipt settings when building Home. Verify the existing services, estate build inputs, issuer and account configuration before promoting the build. Check the deployed Home’s `/connect/private-agent` for the enablement flag and exercise real sign-in separately.
 
 For a repair, preserve the private ledger, enrollment digests, grant withdrawals, vault objects and key references. Keep the Home binding and required flag together. Rolling Home back to a pre-pilot build after enrollment could send a reserved agent through automatic deployment. Use a gate-aware build and keep sign-in unavailable on an uncertain state until verified. Never copy session cookies, email codes, person identifiers or credential bodies into release records.
+
+## Home sign-in release on 28 December 2026
+
+The AP1 development release used commit `b9ca7569`. After installing the two Google OAuth settings as Worker secrets, the other bindings matched the original release. No account deployment or custody change is part of this release.
+
+| AP1 service | Active version at verification |
+| --- | --- |
+| Home | `93db0cd2-4356-4c33-8e9a-ea6d89354dad` |
+| Private service | `8ebda62f-996b-4c21-afed-a4c3b8fe5205` |
+| Runtime | `f9329f54-ba46-4d54-bff2-877963a6233d` |
+| Vault | `f85e5731-e19e-42bb-9d84-d87d88f3521e` |
+
+* Fresh Chromium sessions showed email, Google and wallet entry on the same screen. An initial request during rollout returned missing chunks. A fresh mobile load subsequently passed all 45 Home and static file checks. A cancelled wallet selection ended before a challenge was requested.
+* The direct Google button reached Google's sign-in page. The browser verified the expected client, exact callback, nonce, state and PKCE. No real Google user completed this check. The Google return, active session, profile permission and refusal cases were tested with a simulated identity provider.
+* The final Chromium exercise used an injected MetaMask-compatible provider and real signatures from a temporary EOA. The first visit took 8.09 seconds from button to Today, the second 6.14 seconds. Both visits used the same Smart Agent. Each required one SIWE signature. The agent had no deployed code after either visit. These observations exclude human response time and do not measure the MetaMask extension.
+* A separate temporary EOA approved profile access. The check confirmed a denied read before approval, successful person A2A write and read through Vault, refused stale write and denied read after withdrawal. The account remained undeployed.
 
 ## Person A2A release on 28 December 2026
 
