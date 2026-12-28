@@ -30,6 +30,7 @@ import {
 } from '../apps/home/src/lib/delegation.js';
 import { MCP_SERVER_ID } from '../apps/home/src/lib/inbox-delivery.js';
 import { personaSession } from './lib/home-session.mts';
+import { CHURCH_GRANT_SCOPES } from '../apps/shared/src/index.ts';
 
 const HOME = (process.env.HOME_URL ?? 'https://www.faithnet.me').replace(/\/$/, '');
 const A2A = process.env.A2A_BASE ?? 'https://demo-a2a-production.richardpedersen3.workers.dev';
