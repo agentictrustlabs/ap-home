@@ -45,7 +45,7 @@ import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { accreditation } from './accredit.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
+import { azArgs, readStatus, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
@@ -1423,11 +1423,51 @@ const steps: Record<string, Step> = {
       //    from the first declaration, and the runtime gets no `AKCS_ISSUER_TOKEN`.
       const pinned = operatorPins(['publication.keys']);
       const listener = pinned ? listenerIssuerKeys(pinned) : null;
+      // A direct signer can be commissioned before the operator has an accreditation UID.
+      // Register its existing public facets only. No caller token is installed on the runtime.
+      const direct = argv.includes('--direct');
+      if (direct && (ONLY !== 'issuer' || OWN || listener || !TOWN.deployment)) {
+        throw Error('--direct requires --only issuer on a hosted descriptor town without listener pins');
+      }
+      const vaultMode = direct || !!listener;
+      if (!vaultMode && d.issuer?.statusMode === 'vault') {
+        throw Error('A vault issuer needs its publication keys or --only issuer --direct. Refusing to switch to bootstrap.');
+      }
       let vault: IssuerVault;
       let issuerToken: string | undefined;
       if (listener) {
         vault = { keys: listener.keys, caller: true };
         console.log(`  issuing keys: on the isolated listener (${ESTATE_ISSUER_SUITES.map((s) => `${s} ${listener.keys[s]}`).join(', ')}); the shared key service is not asked`);
+      } else if (direct) {
+        const id = request.id;
+        if (DRY) {
+          would(`verify ${id}'s tenant, two issuing keys and revision key, then read the two public keys`);
+          would(`issuerOnChain: declare Connect ${agent} a service and anchor both signed public facets`);
+          would(`deploy ${names.runtime} in vault status mode without a runtime signing token`);
+          return { state: 'done', detail: 'direct signer preview: no credentials, transactions or deployment changes' };
+        }
+        const settings = wranglerVars(TOML_PATHS.runtime, id);
+        const vaultSettings = wranglerVars(TOML_PATHS.vault, id);
+        // The token issuer in the signed descriptor and the key service's public origin
+        // are different identifiers. Both deployed clients must agree on the latter.
+        const base = new URL(settings.AKCS_BASE_URL!);
+        if (base.protocol !== 'https:' || base.origin !== settings.AKCS_BASE_URL ||
+            base.origin !== vaultSettings.AKCS_BASE_URL || settings.AKCS_TENANT_ID !== id || vaultSettings.AKCS_TENANT_ID !== id)
+          throw Error('direct issuer key service or tenant differs between the runtime and vault');
+        const st = readStatus(cvm, TOWN.kms, id);
+        if (!st.tenant || st.label !== tenantLabel || !settings.AKCS_INTERACTIONS_KEY_ID || !settings.AKCS_RELAY_KEY_ID ||
+            settings.AKCS_INTERACTIONS_KEY_ID !== st.keys[id + '-interactions-session'] || settings.AKCS_RELAY_KEY_ID !== st.keys[id + '-relay'])
+          throw Error('direct issuer custody does not match the approved request');
+        const { estateIssuerKeyId } = await import('../../apps/shared/src/estate-issuer-names.ts');
+        const facets = [estateIssuerKeyId(id, 'es256-vc-jose'), estateIssuerKeyId(id, 'es256-sd-jwt')] as const;
+        const shape = { estate: id, tenantId: id, facets, publicationKeyId: `issuer-publication:${facets[0].split(':').at(-1)}` };
+        const keys = publicationKeyWork(parsePublicationKeyState(cvm(publicationKeyCommands(TOWN.kms, shape).status)), {
+          ...shape, declared: { jose: st.keys[estateIssuerKeyName(id, 'es256-vc-jose')]!, sdJwt: st.keys[estateIssuerKeyName(id, 'es256-sd-jwt')]! },
+        });
+        if (!keys.revision || !keys.jose || !keys.sdJwt || new Set([keys.jose, keys.sdJwt, keys.revision]).size !== 3)
+          throw Error('direct issuer requires three distinct existing keys');
+        vault = { keys: { 'es256-vc-jose': keys.jose, 'es256-sd-jwt': keys.sdJwt }, caller: true };
+        issuerToken = mintEstateToken(cvm, TOWN.kms, id, tenantLabel, `${id}-issuer`);
       } else if (DRY) {
         vault = withEgress(az, cvm, TOWN.kms, request.id, () => ensureIssuerVault(cvm, TOWN.kms, request.id, tenantLabel), ISSUER_KEY_SUFFIXES);
         if (vault.caller) issuerToken = 'dry';
@@ -1455,6 +1495,11 @@ const steps: Record<string, Step> = {
       else if (DRY) jwks = Object.fromEntries(ESTATE_ISSUER_SUITES.map((s) => [s, { kty: 'EC', crv: 'P-256', x: createHash('sha256').update(`x${s}`).digest('base64url'), y: createHash('sha256').update(`y${s}`).digest('base64url') }])) as typeof jwks;
       else jwks = await (await import('../lib/vault-accounts.mts')).issuerPublicJwks(rv, issuerToken!, keys);
       const now = new Date();
+      if (direct && d.issuer && (!declared || ESTATE_ISSUER_SUITES.some(suite => {
+        const prior = declared.facets.find(f => f.suite === suite);
+        const jwk = prior?.document.facet.publicKeyJwk;
+        return prior?.akcsKeyId !== keys[suite] || jwk?.x !== jwks[suite].x || jwk?.y !== jwks[suite].y;
+      }))) throw Error('direct registration cannot replace declared issuer keys');
       const facets = ESTATE_ISSUER_SUITES.map((suite) => ({
         suite, akcsKeyId: keys[suite],
         facet: estateIssuerFacet({ agent, estate: request.id, suite, publicKeyJwk: jwks[suite], validFrom: facetValidFrom(declared?.facets as never, suite, jwks[suite], now) }),
@@ -1492,7 +1537,7 @@ const steps: Record<string, Step> = {
         const deployment = TOWN.deployment
           ?? ((await import('@ap-home/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
         const { issuerOnChain } = await import('../lib/issuer-chain.mts');
-        const base = { estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, agent, facets, declared, ...(listener ? { statusMode: 'vault' as const } : {}), log: (l: string) => console.log(`  ${l}`) };
+        const base = { estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, agent, facets, declared, ...(vaultMode ? { statusMode: 'vault' as const } : {}), log: (l: string) => console.log(`  ${l}`) };
         const seen = await issuerOnChain({ ...base, run: false });
         const pending = issuerWork({ keys, caller: true, agentTyped: seen.agentTyped, facets: seen.facets as Record<EstateIssuerSuite, FacetState>, declared: true, deployed: true, tokenInstalled: true });
         if (pending.some((w) => w === 'agent-type' || w.startsWith('sign:') || w.startsWith('anchor:'))) {
@@ -1522,7 +1567,7 @@ const steps: Record<string, Step> = {
       if (issuer.statusMode === 'bootstrap' && work.includes('token')) { if (!issuerToken) throw new Error('a bootstrap issuer needs its caller token'); putSecret('runtime', 'AKCS_ISSUER_TOKEN', issuerToken); state.issuerTokenInstalled = true; save(); }
       // Over the listener's keys the runtime holds no status caller: one a bootstrap declaration installed is removed
       // before the deploy, or the runtime would refuse its own settings once the issuer host is bound.
-      if (listener && state.issuerTokenInstalled) {
+      if (vaultMode && state.issuerTokenInstalled) {
         wrangler(['secret', 'delete', 'AKCS_ISSUER_TOKEN', '--env', request.id, '-c', TOML_PATHS.runtime], { input: 'y\n' });
         state.issuerTokenInstalled = false;
         save();
@@ -1537,16 +1582,16 @@ const steps: Record<string, Step> = {
       // 5. The check (§8.3): what a stranger's software would do, from the Home's public URLs and this build's own
       //    chain reads.
       await waitForHealth(`${d.hosts.runtime}/health`);
-      const { checkIssuerPublication, readIssuerResource } = await import('../lib/issuer-check.mts');
+      const { checkIssuerPublication, readIssuerResource, readAfterIssuerDeploy } = await import('../lib/issuer-check.mts');
       const check = await checkIssuerPublication({
         issuer, homeOrigin: `https://${d.homeHost}`, rpcUrl: localVars().RPC_URL, usv: rv.UNIVERSAL_SIGNATURE_VALIDATOR,
-        fetchText: readIssuerResource,
+        fetchText: work.includes('deploy-runtime') ? readAfterIssuerDeploy : readIssuerResource,
       });
       // Over the listener's keys the lists are signed on the operator's host, after issuer-host and issuer-enrol: this
       // step checks the DID document against the chain and stops there.
-      if (listener) {
+      if (vaultMode) {
         if (!check.document.ok) throw new Error(`${check.did}: the DID document the Home serves does not match the chain (${check.document.reason})`);
-        state.notes = [...state.notes.filter((n) => !n.startsWith('Issuer:')), `Issuer: ${check.did}. Its DID document is at https://${d.homeHost}/a/${agent}/did.json. Its issuing keys are on the isolated listener; its status lists are published by the issuer host.`];
+        state.notes = [...state.notes.filter((n) => !n.startsWith('Issuer:')), `Issuer: ${check.did}. Its DID document is at https://${d.homeHost}/a/${agent}/did.json. Status publication requires the estate's enrolled publisher.`];
         return { state: 'done', detail: `${check.did} resolves and matches the chain (status mode vault). Its lists are published after issuer-host and issuer-enrol.` };
       }
       const outcome = issuerOutcome(check);

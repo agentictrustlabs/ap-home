@@ -5,6 +5,16 @@ membership record belongs in the person's private vault. The federation
 email record and issuer stay independent. A mailbox code proves a different
 fact from an accepted connection on an estate.
 
+## Register public keys for a hosted estate using direct signing
+
+Use this path for step 3 when the estate already has its own JOSE, SD-JWT and revision keys in the shared key service. Use the approved estate request and the signed town descriptor. The estate's existing issuer caller must be limited to status signing. Leave the listener pins unset during this step.
+
+```sh
+pnpm exec tsx scripts/estate-oneclick/run.mts --request <approved-request.json> --only issuer --direct --dry-run
+```
+
+Review the Connect address and chain before removing `--dry-run`. The live command checks the tenant and key purposes, declares Connect a service, anchors both signed public keys and deploys the runtime in vault mode. The runtime receives no signing token. Verify the Home DID against the chain. Continue with the scoped storage binding and accreditation steps. Status publication and issuance require the operator's own approved configuration.
+
 ## A new estate, in order
 
 From nothing to the first issued credential. Builder steps run from the

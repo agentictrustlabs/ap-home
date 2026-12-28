@@ -1,0 +1,11 @@
+{
+  "type": "ap.estate-issuance.v1",
+  "estate": "ap3-estate",
+  "approver": {
+    "keyId": "01a2be4e-259d-73a1-901d-f0c905d172cc",
+    "address": "0x6e5410c14592cbde0b2573fd941dc1fb6dc02a8f",
+    "keyName": "ap3-estate-issuance-approver",
+    "purpose": "issuance-approver:ap3-estate",
+    "caller": "ap3-estate-issuance-approver"
+  }
+}

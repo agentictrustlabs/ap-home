@@ -34,6 +34,11 @@ test('an issuer preview without listener pins preserves the release files and bu
     '--request', 'request.json', '--only', 'issuer', '--dry-run'], { cwd, encoding: 'utf8', env: { TOWN_PROFILE_FILE: 'town.json' } });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(result.stdout, /issuerOnChain/);
+  const direct = spawnSync(process.execPath, ['--import', import.meta.resolve('tsx'), resolve('scripts/estate-oneclick/run.mts'),
+    '--request', 'request.json', '--only', 'issuer', '--direct', '--dry-run'], { cwd, encoding: 'utf8', env: { TOWN_PROFILE_FILE: 'town.json' } });
+  assert.equal(direct.status, 0, direct.stderr + direct.stdout);
+  assert.match(direct.stdout, /vault status mode without a runtime signing token/);
+  assert.doesNotMatch(direct.stdout, /AKCS_ISSUER_TOKEN|create-key|bind-caller|mint-token/);
   for (const [path, text] of files) assert.equal(readFileSync(join(cwd, path), 'utf8'), text, path);
 });
 
