@@ -20,6 +20,12 @@ The display-name grant permits a single read for 15 minutes. Only an email owner
 
 The gate asks the runtime for a verified town checkpoint. Every account proof runs on pinned chain state through a read-only simulation. If the node advances while seals are checked, the runtime can wait for a newer verified checkpoint and repeat all checks once. A stale or conflicting observation, denied signature or missing service withholds the operation. No operator should submit a transaction as a retry. Only the initial account configuration can be used before deployment.
 
+### Profile routing gap
+
+Regular Home saves the profile through the person agent at `/a2a/interactions/{address}/record.put`. The interactions service checks the signed-in owner and the current storage grant before writing `vault:impact-profile`. The public name and the profile remain separate.
+
+The pilot sends personal record commands to `/connect/private-agent`. The private gate checks the session, enrolled agent and account state, then uses a private Vault binding. For the profile it writes `vault:content.artifact.private-home.profile.{id}`. This bypasses the required person A2A path. The prior record remains readable through the archive after deployment and does not populate `vault:impact-profile`. A successful encrypted save alone does not demonstrate person A2A integration. A disposable passkey agent on the corrected build saved a version 2 profile, reloaded it, deleted it and signed out without deploying. Its profile traffic used the private route.
+
 ## Operating the pilot
 
 Deploy the AP1 vault and runtime before the private service in `apps/agent-runtime/wrangler.private-agent.toml`. Keep that service unaddressable over HTTP. It has two named service bindings and a SQLite Durable Object. Use the AP1 release declaration and mailbox receipt settings when building Home. Verify the existing services, estate build inputs, issuer and account configuration before promoting the build. Check the deployed Home’s `/connect/private-agent` for the enablement flag and exercise real sign-in separately.
@@ -30,12 +36,12 @@ For a repair, preserve the private ledger, enrollment digests, grant withdrawals
 
 | AP1 service | Version |
 | --- | --- |
-| Home | `54e1ad3b-4b21-4bcf-b9b1-f918717e9c68` |
+| Home | `59b3520d-4a0c-4033-a8f4-a1eed79d7bb6` |
 | Private agent | `a028a667-c3d8-48bc-b75b-de60ed12640d` |
 | Runtime | `cfe02a87-ab5d-40e0-84b1-d4df95125709` |
 | Vault | `d7491fbb-5f73-458c-bae9-7c3663996a5f` |
 
-The Vault and private agent releases used `a7856f16`. The Home release used `485d5836`, including the subsequent upstream app permission changes. The runtime stayed at its existing version. For rollback, restore the previous gate-aware Home first. Preserve the encrypted records and their ledger even when the earlier interface cannot display them.
+The Vault and private agent releases used `a7856f16`. The initial Home release used `485d5836` (version `54e1ad3b-4b21-4bcf-b9b1-f918717e9c68`). The profile correction at `53a7baee` limits the editor to Display name, Location and About you. The reader retains previous private profiles and backups. The runtime stayed at its existing version. For rollback, restore the previous gate-aware Home first. Preserve the encrypted records and their ledger even when the earlier interface cannot display them.
 
 Chromium opened Today directly from an email code. The times below measure isolated AP1 trials on a synthetic email agent and a different virtual passkey agent. Email timings exclude mail delivery and typing.
 
