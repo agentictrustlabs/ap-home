@@ -26,7 +26,7 @@
 //   npx tsx scripts/estate-treasury.mts --estate <id> [--services-json <file>] [--gate 0x…] [--daily-cap 1000] [--limit 100000] [--check | --run]
 
 import { existsSync, readFileSync } from 'node:fs';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 import type { Hex } from 'viem';
 import { parseEstateServicesConfig, type EstateServicesConfig } from '../apps/home/src/lib/estate-services';
 import { EXIT, USAGE, configFindings, parseOptions, type Options } from './lib/estate-treasury.mts';

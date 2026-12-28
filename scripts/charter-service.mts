@@ -21,7 +21,7 @@
  */
 import { hashDelegation, buildDigestBindingCaveat, capabilityHandler, ROOT_AUTHORITY, type Delegation, type Caveat, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { resolve as resolvePath } from 'node:path';

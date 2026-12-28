@@ -24,7 +24,7 @@ import { fixture as fx, HOME, A2A, skipUnless } from './fixture.mts';
 
 const R = skipUnless(fx.acpRuntime, 'ACP runtime member (acpRuntime: its .svc and workspace)');
 const CHAIN_NAME = process.env.CHAIN_NAME ?? 'faithchain';
-const C = ((await import(`@agenticprimitives/contracts/deployments/${CHAIN_NAME}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
+const C = ((await import(`@ap-home/deployments/${CHAIN_NAME}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
 process.env.AP_RUNTIME_DIR ??= `/tmp/ap-runtime-pair-${process.pid}`;
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };

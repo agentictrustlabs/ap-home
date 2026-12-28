@@ -1,0 +1,12 @@
+{
+  "name": "@ap-home/deployments",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The contract addresses of the chains this repository deploys to. The published contracts package carries code, not deployments.",
+  "exports": {
+    ".": { "types": "./records/index.d.ts", "default": "./records/index.js" },
+    "./json/*": "./json/*.json",
+    "./*": { "types": "./records/*.d.ts", "default": "./records/*.js" }
+  }
+}

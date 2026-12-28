@@ -13,7 +13,7 @@ import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import type { Address, Hex } from 'viem';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 
 const HOME = 'https://www.faithnet.me';

@@ -21,7 +21,7 @@
  * IDEMPOTENT. An owner already bound over the `vault:*` namespace is skipped, the same test the ceremony makes.
  */
 import { buildVaultKeyUseCaveat, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 import { readFileSync } from 'node:fs';
 import { keccak256, toBytes, type Address, type Hex } from 'viem';
 
