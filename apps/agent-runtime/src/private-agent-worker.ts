@@ -41,7 +41,12 @@ export default class HomePrivateAgent extends WorkerEntrypoint<Env> implements P
   get #station() { return this.env.PRIVATE_AGENTS.getByName(station); }
   open(q: Query<'open'>) { return this.#station.open(q); }
   state(q: Query<'state'>) { return this.#station.state(q); }
-  act(q: Query<'act'>) { return this.#station.act(q); }
+  // Home may maintain a session. Only the person runtime binding may
+  // operate on records or grants, even if a legacy Home calls this directly.
+  async act(q: Query<'act'>) {
+    if (q?.command?.action !== 'summary' && q?.command?.action !== 'logout') return null;
+    return this.#station.act(q);
+  }
   archive(q: Query<'archive'>) { return this.#station.archive(q); }
 }
 
