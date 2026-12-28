@@ -5,6 +5,8 @@
   "homeProject": "faithnet-home",
   "zone": "faithnet.io",
   "town": "faithchain",
+  "_deployment": "Contracts generation 5 on the same chain (2026-12-28). The other estates on faithchain still use the `faithchain` record.",
+  "deployment": "faithchain-5",
   "kmsTenant": "faithnet",
   "_stage": "spec 448 §D — a DEVELOPMENT estate: its Home carries demo people (DEMO_PERSONAS_ENABLED) and their keys sign system ceremonies (DEMO_PERSONA_SYSTEM_SIGNING). The builder writes homeSettings to the Home. A production estate declares stage \"production\" and both settings \"false\"; `pnpm check:estate-shape` fails it otherwise.",
   "stage": "development",
@@ -73,7 +75,7 @@
   "_vaultSettings": "spec 448 (second live defect, 2026-12-02) — this DEVELOPMENT estate's vault serves a vault-key binding its owner signed under the previous contract generation until the owner re-binds, and only while that binding verifies NOW for the owner's account under the previous DelegationManager below (revocation, a recovery and expiry still end it). The previous manager is the generation-1 DelegationManager on faithchain (34348): Ring 0 packages/contracts/deployments-faithchain.json before fd4e511bf (gen-4 faithchain manifest); this vault declared it from 9e22179e (2026-08-28) until e5816ca5 (2026-11-11). A production estate never declares this (check:estate-shape fails it).",
   "vaultSettings": {
     "LEGACY_VAULT_KEY_BINDINGS": "allow-until-rebind",
-    "LEGACY_VAULT_KEY_DELEGATION_MANAGERS": "0x710cb1bF08C234Df397e0910331e0A29710EF4F7"
+    "LEGACY_VAULT_KEY_DELEGATION_MANAGERS": "0x710cb1bF08C234Df397e0910331e0A29710EF4F7,0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490"
   },
   "_auditArchive": "2026-12-03 — the vault archives audit_events older than 30 days to this R2 bucket (lock rule on prefix audit_events/), verifies by reading back, then prunes. Create the bucket + lock rule BEFORE deploying the vault: see apps/vault/docs/audit/guide.md (Retention).",
   "auditArchive": {

@@ -3,6 +3,8 @@ import { CONTRACTS as BASE_SEPOLIA } from './base-sepolia.js';
 export { BASE_SEPOLIA };
 import { CONTRACTS as FAITHCHAIN } from './faithchain.js';
 export { FAITHCHAIN };
+import { CONTRACTS as FAITHCHAIN_5 } from './faithchain-5.js';
+export { FAITHCHAIN_5 };
 import { CONTRACTS as HOPECHAIN } from './hopechain.js';
 export { HOPECHAIN };
 import { CONTRACTS as PAYMASTER_ANVIL } from './paymaster-anvil.js';
@@ -15,6 +17,7 @@ export { REGISTRIES_HOPECHAIN };
 const TABLE = {
   "base-sepolia": BASE_SEPOLIA,
   "faithchain": FAITHCHAIN,
+  "faithchain-5": FAITHCHAIN_5,
   "hopechain": HOPECHAIN,
   "paymaster-anvil": PAYMASTER_ANVIL,
   "registries-base-sepolia": REGISTRIES_BASE_SEPOLIA,

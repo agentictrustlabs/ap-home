@@ -130,7 +130,9 @@ test('the declared vault settings are what the vault deploys with: faithnet and 
     const vault = wranglerVars('apps/vault/wrangler.toml', d.id);
     assert.equal(vault.LEGACY_VAULT_KEY_BINDINGS, want.LEGACY_VAULT_KEY_BINDINGS, d.id);
     assert.equal(vault.LEGACY_VAULT_KEY_DELEGATION_MANAGERS, want.LEGACY_VAULT_KEY_DELEGATION_MANAGERS, d.id);
-    if (d.id === 'faithnet' || d.id === 'impact-agent') assert.deepEqual(want, legacyAllowed, d.id);
+    // faithnet has moved twice (generations 1 and 4), impact-agent once.
+    if (d.id === 'faithnet') assert.deepEqual(want, { ...legacyAllowed, LEGACY_VAULT_KEY_DELEGATION_MANAGERS: `${PREV_DM},0x3BBeCcC7a52E1CE04a3BF7E7404D3BCBF566C490` }, d.id);
+    else if (d.id === 'impact-agent') assert.deepEqual(want, legacyAllowed, d.id);
     else assert.deepEqual(want, {}, d.id);
   }
 });

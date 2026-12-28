@@ -16,6 +16,7 @@
 //    on-chain port confirms (audit P1-3). Default: empty in-memory (server passes a
 //    KV-backed port).
 
+import { HomeAccountClient } from './estate-account-client';
 import {
   createDirectory,
   type IdentityDirectory,
@@ -28,7 +29,6 @@ import {
   addressOf,
 } from '@agenticprimitives/identity-directory-adapters';
 import { AgentNamingClient } from './rooted-naming';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { Address } from '@agenticprimitives/types';
 import type { Hex } from 'viem';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from './chain';
@@ -51,7 +51,7 @@ export function buildRealDirectory(opts: RealDirectoryOpts = {}): IdentityDirect
     universalResolver: CONTRACTS.agentNameUniversalResolver,
   });
 
-  const accounts = new AgentAccountClient({
+  const accounts = new HomeAccountClient({
     rpcUrl,
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,

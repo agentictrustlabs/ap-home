@@ -1,5 +1,7 @@
 // Browser orchestration for the real wallet (SIWE) connect → resolve → bootstrap
 // → PII, all against the live broker + the deployed demo-a2a worker (via /a2a).
+import { accountMover, type GenerationReader } from './lib/account-generation';
+import { HomeAccountClient } from './lib/estate-account-client';
 import { sessionField } from './lib/home-session';
 import { AGENT_REGISTRY_URN, CLAIMABLE_TLDS, NEW_PERSON_TLD, candidateNamesForLabel, nameLabel } from './lib/domain';
 import { buildMessage } from '@agenticprimitives/connect-auth/siwe';
@@ -53,7 +55,7 @@ import { x402, computeMandateId, type PaymentMandate, type Hex32 } from '@agenti
 import { connectWallet, connectWalletAccounts, personalSign, rememberHomeEoa, recallHomeEoa, connectedAccountsSilent, rememberSessionCustodian, recallSessionCustodian } from './lib/wallet';
 import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
 import { ensureCsrfToken, csrfHeaders, resetCsrf } from './csrf';
-import { CONTRACTS, CONTRACTS_GENERATION, DEFAULT_RPC_URL, CHAIN, CHAIN_ID, PERMISSIONLESS_SUBREGISTRIES } from './lib/chain';
+import { CONTRACTS, CONTRACTS_GENERATION, DEFAULT_RPC_URL, CHAIN, CHAIN_ID, PERMISSIONLESS_SUBREGISTRIES, PREVIOUS_GENERATION } from './lib/chain';
 import { homeStanding, RETIRED_ACCOUNT_NOTICE } from './lib/home-standing';
 import { NAMING_COIN, TREASURY_BIRTHRIGHT_COINS, isPricedTld } from './lib/naming-price';
 /** Names here are registered on another chain (AP Commons): a charter can neither claim a name in its deploy batch
@@ -876,7 +878,7 @@ export async function isCustodianOf(sa: Address, candidate: Address): Promise<bo
 }
 
 function agentAccountClient(): AgentAccountClient {
-  return new AgentAccountClient({
+  return new HomeAccountClient({
     rpcUrl: DEFAULT_RPC_URL,
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,
@@ -2265,6 +2267,13 @@ const MINT_ABI = [
  * an account that does not custody anything here. One helper, so the next ceremony cannot forget it.
  */
 export async function personSignHash(person: Address, via: string, sessionToken: string): Promise<SignHash | { error: string }> {
+  const sign = await personCredentialSigner(person, via, sessionToken);
+  if ('error' in sign) return sign;
+  try { await moveAccountIfNeeded(person, sign); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+  return sign;
+}
+
+async function personCredentialSigner(person: Address, via: string, sessionToken: string): Promise<SignHash | { error: string }> {
   const viaLc = (via ?? '').toLowerCase();
   if (viaLc === 'google' || viaLc === 'youversion' || viaLc === 'email' || viaLc === 'phone') {
     return googleSignHash(person, sessionToken); // C_sub signs for the home SA (the whole KMS family)
@@ -3266,6 +3275,15 @@ export async function executeCalls(
   if (calls.length === 0) return { ok: true };
   return executeCall(sa, signHash, buildExecuteBatchCallData(calls), opts);
 }
+
+/** Bring `account` to this estate's current contracts if an earlier factory made it, signed by the credential that owns it.
+ *  Nothing to do, and nothing read, on an estate that never moved. */
+export const moveAccountIfNeeded = accountMover({
+  previous: PREVIOUS_GENERATION,
+  delegationManager: CONTRACTS.delegationManager,
+  reader: () => createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) }) as unknown as GenerationReader,
+  execute: (account, sign, calls) => executeCalls(account, sign, calls as unknown as ContractCall[]),
+});
 
 // ─── Spec 410 §1.2 — the ROTATION ceremony's chain primitives ───────────────────────────────────────────────
 // Rotation = add the new credential → retire the old → re-approve every standing approved-digest wire under the new

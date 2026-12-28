@@ -14,6 +14,7 @@ import {parseSessionWrappedSignature} from '@agenticprimitives/a2a';
 import { forwardToSelfHost , type SelfHostForwardAuth } from './self-hosted-read.js';
 import { feeCappedSend, UserOpFeeCapError } from './userop-fee-cap.js';
 import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from '@ap-home/shared/paymaster-service';
+import { EstateAccountClient, previousFactoriesOf } from '@ap-home/shared/estate-accounts';
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
 import { estateBadgeDeps } from './credential-issuer-deps.js';
@@ -684,6 +685,8 @@ export interface Env extends NetworkEnv, FederatedHomeEnv {
   TOWN_FINALITY_URL?: string;
   DELEGATION_MANAGER: string;
   AGENT_ACCOUNT_FACTORY: string;
+  /** The factories this estate ran before (Ring 0 spec 447): an account made by one of them keeps its address. */
+  PREVIOUS_ACCOUNT_FACTORIES?: string;
   TIMESTAMP_ENFORCER: string;
   ALLOWED_TARGETS_ENFORCER: string;
   ALLOWED_METHODS_ENFORCER: string;
@@ -7774,7 +7777,8 @@ export function paymasterSignaturesOf(env: Pick<Env, 'PAYMASTER_SERVICE' | 'PAYM
  * town's paymaster signature is asked to stay good for an hour (BROWSER_SIGNED_CONTEXT), not the gateway's ten minutes.
  */
 export function accountClient(env: Env, o: { signedInBrowser?: boolean } = {}): AgentAccountClient {
-  const client = new AgentAccountClient({
+  const client = new EstateAccountClient({
+    previousFactories: previousFactoriesOf(env.PREVIOUS_ACCOUNT_FACTORIES),
     rpcUrl: env.RPC_URL,
     chainId: Number(env.CHAIN_ID),
     entryPoint: env.ENTRY_POINT as Address,
@@ -9789,13 +9793,20 @@ app.post('/session/direct-deploy', async (c) => {
     const pub = createPublicClient({ chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
     const wallet = createWalletClient({ account: deployer, chain: chainFor(c.env), transport: http(c.env.RPC_URL) });
 
-    const predicted = (await pub.readContract({
-      address: c.env.AGENT_ACCOUNT_FACTORY as Address,
+    const predictAt = async (factory: Address): Promise<Address> => (await pub.readContract({
+      address: factory,
       abi: DIRECT_DEPLOY_FACTORY_ABI,
       functionName: 'getAddressForAgentAccount',
       // CA-F1: predict with the SAME timelockOverrides used at deploy below.
       args: [params, timelockOverrides, salt],
     })) as Address;
+    let predicted = await predictAt(c.env.AGENT_ACCOUNT_FACTORY as Address);
+    // An account one of the estate's earlier factories made for these inputs IS the account (estate-accounts.ts).
+    for (const factory of previousFactoriesOf(c.env.PREVIOUS_ACCOUNT_FACTORIES)) {
+      const earlier = await predictAt(factory);
+      const there = await pub.getBytecode({ address: earlier });
+      if (there && there !== '0x') { predicted = earlier; break; }
+    }
 
     // R5.12d / R5.12c gate: verify the CLIENT-SUPPLIED target is the
     // canonical SA derived from the validated init params. The factory
@@ -9807,7 +9818,8 @@ app.post('/session/direct-deploy', async (c) => {
     // `assertSaMatchesCustodianDerivation` helper.
     if (typeof body.smartAccountAddress === 'string') {
       try {
-        const aaClient = new AgentAccountClient({
+        const aaClient = new EstateAccountClient({
+          previousFactories: previousFactoriesOf(c.env.PREVIOUS_ACCOUNT_FACTORIES),
           rpcUrl: c.env.RPC_URL,
           chainId: Number(c.env.CHAIN_ID),
           entryPoint: c.env.ENTRY_POINT as Address,

@@ -623,6 +623,9 @@ export const townVarsFromDeployment = (dep: Deployment): { vars: Record<string, 
     if (v && typeof v === 'object') vars[name] = JSON.stringify(v);
     else missing.push(`${name} (${key})`);
   }
+  // The account core this deployment replaced in place (Ring 0 spec 447): accounts its factory made keep their addresses.
+  const before = (dep.previousGeneration as Record<string, unknown> | undefined)?.agentAccountFactory;
+  if (typeof before === 'string' && /^0x[0-9a-fA-F]{40}$/.test(before)) vars.PREVIOUS_ACCOUNT_FACTORIES = before;
   // Present only when the town's paymaster verifies signatures; absent is a setting too (no service), never "missing".
   const pm = paymasterServiceForDeployment(dep);
   if (pm) vars.PAYMASTER_SERVICE = pm;
@@ -741,7 +744,7 @@ const TOWN_EXACT = new Set([
   'AP_RUNTIME_AGENT', 'ARD_REGISTRY_ORIGIN', 'CHAIN_ID', 'COMPOSER_MAX_TOKENS', 'CONTRACTS_GENERATION',
   'CUSTODY_POLICY', 'DELEGATION_MANAGER', 'DEMO_SSO_AUD', 'DIGEST_BINDING_ENFORCER', 'ENTRY_POINT',
   'FEDERATION_DOORS', 'INFERENCE_URL', 'KB_RETRIEVAL', 'MOCK_USDC', 'ONTOLOGY_TERM_REGISTRY', 'PAYLOAD_CLASSES_ENFORCER', 'TREASURY_SPEND_POLICY',
-  'OPS_RECORDS_DEFAULT', 'PAYMASTER', 'PAYMASTER_SERVICE', 'PAYMASTER_VERIFYING_SIGNER', 'PAYMENT_ENFORCER',
+  'OPS_RECORDS_DEFAULT', 'PAYMASTER', 'PREVIOUS_ACCOUNT_FACTORIES', 'PAYMASTER_SERVICE', 'PAYMASTER_VERIFYING_SIGNER', 'PAYMENT_ENFORCER',
   'PERMISSIONLESS_SUBREGISTRIES', 'PERMISSIONLESS_SUBREGISTRY', 'PRICED_SUBREGISTRIES', 'PROFILE_RESOLVER',
   'PUBLIC_GRAPH_URL', 'QUORUM_ENFORCER', 'RECEIPT_ANCHOR_REGISTRY', 'RESOLVE_CONTEXT_DEFAULT',
   'SA_BUDGET_LIMIT_UNITS', 'TIMESTAMP_ENFORCER', 'UNIVERSAL_SIGNATURE_VALIDATOR', 'VALUE_ENFORCER',

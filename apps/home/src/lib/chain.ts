@@ -27,6 +27,7 @@ import type { Address } from '@agenticprimitives/types';
 import type { OversightContracts } from '@ap-home/shared';
 import { CONTRACTS as BASE_SEPOLIA } from '@ap-home/deployments/base-sepolia';
 import { CONTRACTS as FAITHCHAIN } from '@ap-home/deployments/faithchain';
+import { CONTRACTS as FAITHCHAIN_5 } from '@ap-home/deployments/faithchain-5';
 
 type DeploymentsDoc = Record<string, string | number | undefined> & { chainId?: number; deploymentEpoch?: string };
 
@@ -98,6 +99,14 @@ const COMMITTED: Record<number, DeploymentsDoc> = {
   34348: FAITHCHAIN as unknown as DeploymentsDoc,
 };
 
+/** NEXT_PUBLIC_DEPLOYMENT names the record when a chain carries more than one contract generation: the estates on it move
+ *  one at a time (estates/<id>.estate.json `deployment`). Unset: the chain's own record. An unknown name is an error. */
+const BY_NAME: Record<string, DeploymentsDoc> = { faithchain: FAITHCHAIN as unknown as DeploymentsDoc, 'faithchain-5': FAITHCHAIN_5 as unknown as DeploymentsDoc };
+const RECORD_NAME = process.env.NEXT_PUBLIC_DEPLOYMENT?.trim();
+const NAMED = RECORD_NAME ? BY_NAME[RECORD_NAME] : undefined;
+if (RECORD_NAME && !NAMED) throw new Error(`NEXT_PUBLIC_DEPLOYMENT names no record this build carries: ${RECORD_NAME}`);
+if (NAMED && Number(NAMED.chainId) !== CHAIN_ID) throw new Error(`NEXT_PUBLIC_DEPLOYMENT=${RECORD_NAME} is for chain ${NAMED.chainId}, but CHAIN_ID is ${CHAIN_ID}`);
+
 if (INJECTED && INJECTED.chainId != null && Number(INJECTED.chainId) !== CHAIN_ID) {
   throw new Error(`NEXT_PUBLIC_CONTRACTS_JSON is for chain ${INJECTED.chainId}, but CHAIN_ID is ${CHAIN_ID}`);
 }
@@ -116,7 +125,8 @@ if (INJECTED && INJECTED.chainId != null && Number(INJECTED.chainId) !== CHAIN_I
  * a deliberate per-key override still wins. Both documents are for the same chain — the guard above
  * refuses anything else — so overlaying them is well-defined.
  */
-const DEPLOYED: DeploymentsDoc = { ...(COMMITTED[CHAIN_ID] ?? {}), ...(INJECTED ?? {}) };
+// A named record is the whole answer: a pasted copy (NEXT_PUBLIC_CONTRACTS_JSON) never overrides it.
+const DEPLOYED: DeploymentsDoc = NAMED ?? { ...(COMMITTED[CHAIN_ID] ?? {}), ...(INJECTED ?? {}) };
 if (!COMMITTED[CHAIN_ID] && !INJECTED) {
   throw new Error(`no contract addresses for chain ${CHAIN_ID}: commit a deployments-<network>.json or set NEXT_PUBLIC_CONTRACTS_JSON`);
 }
@@ -170,6 +180,13 @@ export const CONTRACTS = {
   // The joint-agreement registry a two-party consent is verified by (/consent-sign computes its consent digest).
   attestationRegistry: addr('attestationRegistry'),
 } as const satisfies Record<string, Address>;
+
+/** The generation this estate moved from, in place: the bridge its accounts enter and the factory that made them. Null on
+ *  an estate that never moved. */
+export const PREVIOUS_GENERATION: { bridge: Address; factory: Address } | null = (() => {
+  const d = DEPLOYED as unknown as { generation5Bridge?: Address; previousGeneration?: { agentAccountFactory?: Address } };
+  return d.generation5Bridge && d.previousGeneration?.agentAccountFactory ? { bridge: d.generation5Bridge, factory: d.previousGeneration.agentAccountFactory } : null;
+})();
 
 /** Spec 445 (audit RUNC-1) — the contracts the organization's OVERSIGHT wire is built from, in the shape
  *  `@ap-home/shared` oversight-targets reads. `siteCaveats` mints from this and `verifyStewardship` recognises

@@ -5,10 +5,10 @@
 // client-supplied. The credential must control that agent on-chain (siwe →
 // isCustodian; passkey → isValidSignature). The agent NAME is the stable identity;
 // any custodian credential proves it. On success → custody-grade session for the agent.
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { verify as verifySiwe, parseMessage } from '@agenticprimitives/connect-auth/siwe';
 import { mintAgentSession } from '@agenticprimitives/connect';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { AgentNamingClient } from '../../src/lib/rooted-naming';
 import { toCanonicalAgentId } from '@agenticprimitives/identity-directory-adapters';
 import type { CredentialPrincipal, Hex } from '@agenticprimitives/types';
@@ -55,7 +55,7 @@ const onRequestPostImpl = async ({ request, env }: FnContext): Promise<Response>
   const agent = await naming.resolveName(name);
   if (!agent) return json({ error: `no workspace named "${name}"` }, 404);
 
-  const accounts = new AgentAccountClient({
+  const accounts = new HomeAccountClient({
     rpcUrl,
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,
