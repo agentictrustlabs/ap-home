@@ -70,4 +70,19 @@ describe('independent ISL scientist roster', () => {
     expect(demoPersonaFor(env, 'elena')?.sa).toBe(C);
     expect(demoPersonaFor({ ...env as object, DEMO_PERSONA_KEYS_ISL: '{}' } as never, 'elena')).toBeNull();
   });
+
+  it('a moved persona signs in as the new account and the earlier one stays reachable', () => {
+    const D = `0x${'d'.repeat(40)}`;
+    const handle = [...mergeRegistries(primary, undefined).values()].find((p) => p.sa === A)!.handle;
+    const m = mergeRegistries(primary, undefined, undefined, undefined, undefined, undefined, JSON.stringify({ [handle]: { sa: D, eoaPrivateKey: K3 } }));
+    expect(m.get(D)?.handle).toBe(handle);
+    expect(m.get(A)?.handle).toBe(`${handle}-before`);
+    expect(m.get(A)?.privateKey).toBe(mergeRegistries(primary, undefined).get(A)?.privateKey);
+    expect([...m.keys()].sort()).toEqual([A, B, D].sort());
+  });
+
+  it('a moved entry never re-keys an account that is already listed', () => {
+    const m = mergeRegistries(primary, undefined, undefined, undefined, undefined, undefined, JSON.stringify({ mallory: { sa: A, eoaPrivateKey: K3 } }));
+    expect(m).toEqual(mergeRegistries(primary, undefined));
+  });
 });
