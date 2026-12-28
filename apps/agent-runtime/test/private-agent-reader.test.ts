@@ -182,11 +182,14 @@ it.runIf(core)('checks a real disposable key, passkey, revocation and transition
     const prev = await client.getBlock({ blockNumber: start.number - 1n });
     const stale = { height: Number(prev.number), epoch: ap1.epoch, hash: prev.hash,
       stateRoot: prev.stateRoot, timestamp: Number(prev.timestamp) };
-    const verifiedHead = vi.fn(finality.verifiedHead).mockResolvedValueOnce(stale);
+    const verifiedHead = vi.fn(finality.verifiedHead).mockResolvedValueOnce(stale).mockResolvedValueOnce(stale);
     const advancing = create({ ...env, TOWN_FINALITY: { verifiedHead } }, config);
     expect(await advancing.verify(q)).toBe(true);
-    expect(verifiedHead).toHaveBeenCalledTimes(3);
+    expect(verifiedHead).toHaveBeenCalledTimes(4);
     verifiedHead.mockClear().mockResolvedValue(stale);
+    expect(await advancing.verify(q)).toBe(false);
+    expect(verifiedHead).toHaveBeenCalledTimes(5);
+    verifiedHead.mockClear().mockResolvedValueOnce(stale).mockResolvedValueOnce({ ...stale, hash: random() });
     expect(await advancing.verify(q)).toBe(false);
     expect(verifiedHead).toHaveBeenCalledTimes(2);
     expect(reads).toBeGreaterThan(0);

@@ -148,7 +148,7 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
       try { return await trusted.verifiedHead(); }
       catch { throw Error('finality_unavailable'); }
     },
-  } });
+  } }, fetch, { tries: 5, pauseMs: 450 });
   // Only identical verified block hashes can share code checks. No session,
   // subject, signature, address selection or answer survives an operation.
   let rootsAt: Hex | undefined, grantsAt: Hex | undefined;
@@ -170,7 +170,19 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
         const n = (v as { number?: string })?.number;
         return typeof n === 'string' && /^0x[1-9a-f][0-9a-f]{0,15}$/.test(n) && BigInt(n) > BigInt(point.height);
       };
-    fresh(point);
+      // The node can publish a block before the separate seal verifier
+      // has caught up. Only an identical, still-fresh checkpoint can wait.
+      async function catchUp() {
+        for (let i = 0; i < 4; i++) {
+          const next = await finality.verifiedHead();
+          fresh(next);
+          if (next.height > point.height) return advance(next);
+          requireValid(next.height === point.height && next.hash === point.hash &&
+            next.stateRoot === point.stateRoot && next.timestamp === point.timestamp);
+          if (i < 3) await new Promise(resolve => setTimeout(resolve, 500));
+        }
+        throw Error('private_reader_unavailable');
+      }
       const at = { blockHash: point.hash, requireCanonical: true } as const;
       const block = (tag: string): Question => ({ method: 'eth_getBlockByNumber', params: [tag, false] });
       const roots: CodePin[] = rootsAt === point.hash ? [] : [factory, bootstrap, custody, target];
@@ -184,7 +196,7 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
       requireValid(network === toHex(ap1.chainId) && (genesis as { number: string }).number === '0x0' &&
         (genesis as { hash: string }).hash === ap1.genesisHash);
       atHead(numbered, point);
-      if (retry && ahead(latest)) return advance(await finality.verifiedHead());
+      if (retry && ahead(latest)) return catchUp();
       atHead(latest, point);
       const deployed = runtime !== '0x';
       if (deployed) requireValid(!init && codeHash(runtime) === ap1.proxyCodeHash && word === expected(target.address));
@@ -213,7 +225,7 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
       if (retry && exit.height > point.height) return advance(exit);
       requireValid(exit.hash === point.hash && exit.height === point.height && exit.timestamp === point.timestamp &&
         exit.stateRoot === point.stateRoot);
-      if (retry && ahead(current)) return advance(await finality.verifiedHead());
+      if (retry && ahead(current)) return catchUp();
       atHead(current, point);
       return deployed ? 'deployed' as const : 'undeployed' as const;
     }
