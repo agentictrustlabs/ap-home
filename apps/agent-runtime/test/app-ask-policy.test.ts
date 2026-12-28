@@ -58,4 +58,18 @@ describe('a step an app was registered for', async () => {
     for (const extra of [{ session: 's' }, { presented: [] }, { supplied: [] }, { runRef: 'r' }, { standingApprovals: [] }, { faithCollaboration: {} }])
       expect(appGrantedStep({ ...ask, ...extra }, at, declared)).toBeNull();
   });
+  it('holds a Library step to the folder it was registered for', async () => {
+    const { confineToFolder } = await import('../src/app-ask-policy.js');
+    const at = { delegate, person }, lib = JSON.stringify({ [delegate]: ['library.file.save@seed-bible', 'library.file.read@seed-bible'] });
+    const save = (args: Record<string, unknown>) => ({ ...ask, plan: { steps: [{ toolId: 'library.file.save', args: { name: 'JHN.3.jsonld', text: '{}', ...args } }] } });
+    expect(appGrantedStep(save({ folder: 'seed-bible' }), at, lib)).toBe('library.file.save');
+    expect(appGrantedStep(save({ folder: 'seed-bible/highlights', accessPolicy: 'private' }), at, lib)).toBe('library.file.save');
+    for (const args of [{}, { folder: '' }, { folder: 'field' }, { folder: 'seed-bible-2' }, { folder: '/seed-bible' }, { folder: 'seed-bible/../field' }, { folder: 'seed-bible//x' }, { folder: 'seed-bible', accessPolicy: 'public' }])
+      expect(appGrantedStep(save(args), at, lib), JSON.stringify(args)).toBeNull();
+    expect(appGrantedStep({ ...save({ folder: 'seed-bible' }), background: true }, at, lib)).toBeNull();
+    expect(appGrantedStep({ ...ask, background: true, plan: { steps: [{ toolId: 'library.file.read', args: { folder: 'seed-bible', name: 'a' } }] } }, at, lib)).toBe('library.file.read');
+    const body = save({ folder: 'seed-bible', id: 'someone-elses-doc' });
+    confineToFolder(body, 'library.file.save');
+    expect(body.plan.steps[0]!.args).toEqual({ name: 'JHN.3.jsonld', text: '{}', folder: 'seed-bible' });
+  });
 });
