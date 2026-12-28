@@ -50,7 +50,7 @@ import { fixture as fx, HOME, A2A } from './fixture.mts';
 const DRY = process.argv.includes('--dry-run');
 // The chain's contracts, from the published package (`CHAIN_NAME` picks the deployment; faithchain is both estates').
 const CHAIN_NAME = process.env.CHAIN_NAME ?? 'faithchain';
-const C = ((await import(`@agenticprimitives/contracts/deployments/${CHAIN_NAME}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
+const C = (await import('../deployments/index.js')).getDeployments(CHAIN_NAME) as unknown as Record<string, string> & { chainId: number };
 const CHAIN = Number(C.chainId);
 const DM = C.delegationManager as Address;
 const ENFORCERS = { delegationManager: DM, timestamp: C.timestampEnforcer, allowedTargets: C.allowedTargetsEnforcer, allowedMethods: C.allowedMethodsEnforcer, value: C.valueEnforcer, payment: C.paymentEnforcer, digestBinding: C.digestBindingEnforcer } as const;

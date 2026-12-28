@@ -13,7 +13,7 @@ import { oversightCheckInputs } from '@ap-home/shared';
 import { buildDemoStewardGrant, type ChainRecord } from '../../../scripts/demo-steward-grant.mts';
 import { DEMO_STEWARD_GRANT_DAYS, DEMO_STEWARD_GRANT_MAX_DAYS, demoStewardGrantDays } from '../../../scripts/estate-shape.mts';
 
-const record = JSON.parse(readFileSync(createRequire(import.meta.url).resolve('@agenticprimitives/contracts/deployments-json/faithchain'), 'utf8')) as ChainRecord & Record<string, string>;
+const record = JSON.parse(readFileSync(createRequire(import.meta.url).resolve('../../../deployments/faithchain.json'), 'utf8')) as ChainRecord & Record<string, string>;
 const HER = '0x' + 'a'.repeat(40) as `0x${string}`;
 const STEWARD = '0x' + '5'.repeat(40) as `0x${string}`;
 const NOW = 1_796_300_000;

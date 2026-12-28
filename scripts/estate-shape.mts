@@ -34,7 +34,7 @@ export type EstateDeclaration = {
   /** Publish only the three named infrastructure accounts under this estate's canonical zone (spec 450 §5.1). */
   publishWorkloadIdentities?: boolean;
   town: string;
-  /** The chain's deployment record in the pinned `@agenticprimitives/contracts` (`deployments-<deployment>.json`) when it is
+  /** The reviewed deployment record in `deployments/<deployment>.json` when it is
    *  not named like the town (hopenet's chain is `hopechain`). The record is where CHAIN_ID, CONTRACTS_GENERATION and every
    *  contract address come from — a generation somebody remembered cost a day of `BadArgsLength` (one-click trap 10). */
   deployment?: string;
@@ -469,16 +469,15 @@ export const deployedHomeSettingFindings = (d: EstateDeclaration, reported: Reco
 export const ESTATES_DIR = 'estates';
 
 /**
- * The chain's deployment record for an estate, from the pinned contracts release — or null when that release does not
- * carry it yet (a NEW chain's record ships in the release after its deployment; 1.0.0-alpha.35 was cut twenty minutes
- * before hopechain's landed). Null is "unverified", never "fine": the caller says so.
+ * Prefer the deployment from the verified town descriptor. For local checks use
+ * the reviewed network file. Missing records remain explicitly unverified.
  */
 export const deploymentRecord = (d: EstateDeclaration): { file: string; record: Deployment | null } => {
   const name = d.deployment ?? d.town;
   // A town that publishes a descriptor: its record is the one the build checked against the town's signature
   // (scripts/estate-oneclick/town.mts sets DEPLOYMENT and DEPLOYMENT_FILE), not one shipped in the npm package.
   const own = process.env.DEPLOYMENT_FILE && process.env.DEPLOYMENT === name ? process.env.DEPLOYMENT_FILE : null;
-  const file = own ?? join('node_modules', '@agenticprimitives', 'contracts', `deployments-${name}.json`);
+  const file = own ?? join('deployments', `${name}.json`);
   try { return { file, record: JSON.parse(readFileSync(file, 'utf8')) as Deployment }; } catch { return { file, record: null }; }
 };
 

@@ -20,7 +20,7 @@
  * Idempotent: a steward link whose wire still verifies is left alone.
  */
 import { hashDelegation, buildCaveat, encodeTimestampTerms, encodeValueTerms, encodeAllowedTargetsTerms, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '../deployments/index.js';
 import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
 import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
 

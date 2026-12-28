@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { dirname } from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '../deployments/index.js';
 import { createPublicClient, http, type Hex } from 'viem';
 
 const opt = (key: string) => { const i = process.argv.indexOf(`--${key}`); return i < 0 ? undefined : process.argv[i + 1]; };

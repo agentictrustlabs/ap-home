@@ -4,7 +4,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {definitionDigest,validateAgentHarnessDefinition} from '@agenticprimitives/capability-claims';
-import {CONTRACTS as C} from '@agenticprimitives/contracts/deployments/faithchain';
+import C from '../deployments/faithchain.json';
 import {hashDelegation,buildCaveat,encodeTimestampTerms,buildVaultRecordScopeCaveat,mintDelegationToken,ROOT_AUTHORITY,type Delegation} from '@agenticprimitives/delegation';
 import {generatePrivateKey,privateKeyToAccount} from 'viem/accounts';
 const home='https://www.faithnet.me',runtime='https://a2a.faithnet.io';

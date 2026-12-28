@@ -13,7 +13,10 @@ afterEach(() => vi.restoreAllMocks());
 function spyChains() {
   const seen: Record<string, number[]> = {};
   for (const m of ['resolveName', 'reverseResolve', 'getRecords', 'recordExists', 'readDerivedType'] as const) {
-    vi.spyOn(PackageNamingClient.prototype, m).mockImplementation(function (this: PackageNamingClient) {
+    const original = PackageNamingClient.prototype[m];
+    vi.spyOn(PackageNamingClient.prototype, m).mockImplementation(function (this: PackageNamingClient, ...args: unknown[]) {
+      // Let the package route rooted reads before observing the destination.
+      if (this.rooted && m !== 'readDerivedType') return Reflect.apply(original, this, args) as never;
       (seen[m] ??= []).push(this.opts.chainId);
       return Promise.resolve(m === 'resolveName' ? AGENT : m === 'readDerivedType' ? { agentType: 'person', serviceRole: null, agentKind: null, agentSubtype: null } : m === 'getRecords' ? {} : m === 'recordExists' ? true : 'maya.me') as never;
     });

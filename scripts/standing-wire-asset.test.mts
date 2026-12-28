@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { standingWireAsset, GENERATION1_FAITHCHAIN_MOCK_USDC } from './lib/standing-wire-asset.mts';
 
 // The REAL pinned generation-4 records (the files `--deployment-file` is given in the runbooks).
-const record = (chain: string) => JSON.parse(readFileSync(`node_modules/@agenticprimitives/contracts/deployments-${chain}.json`, 'utf8')) as Record<string, unknown>;
+const record = (chain: string) => JSON.parse(readFileSync(`deployments/${chain}.json`, 'utf8')) as Record<string, unknown>;
 
 test('a deployment file without --asset gives THAT record\'s mockUsdc (faithchain gen 4), never generation 1\'s', () => {
   const r = standingWireAsset({ deployment: record('faithchain'), deploymentFile: 'deployments-faithchain.json' });

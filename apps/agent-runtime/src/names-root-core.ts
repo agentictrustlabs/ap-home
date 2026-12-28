@@ -3,7 +3,7 @@
  * while the agent's TYPE (`atl:agentType`, the profile resolver) and its account stay on the town's chain. This is
  * `AgentNamingClient` with that split: when the deployment names a root chain other than the client's own, the four
  * NAME reads (resolveName, reverseResolve, getRecords, recordExists) go to the root's registry and universal
- * resolver; readDerivedType and every write stay on this chain. checkTypedName / resolveTyped / getConnectionInfo /
+ * resolver; readDerivedType stays local and the package refuses local name writes on a rooted chain. checkTypedName / resolveTyped / getConnectionInfo /
  * findUniqueLabel compose those reads, so they follow. No root named ⇒ exactly the package's client.
  *
  * Found by the AIMS gates on fr-estate-5: the runtime answered "no Smart Agent for mayawz8m49.me" for a name that
@@ -31,18 +31,10 @@ export function namesRootFrom(v: { rpcUrl?: unknown; chainId?: unknown; registry
 /** The package client with the root split. Which root (if any) comes from the subclass `rootedNamingClient` makes. */
 export class RootedNamingClient extends PackageNamingClient {
   static rootOf: () => NamesRoot | null = () => null;
-  private readonly atRoot: PackageNamingClient | null;
   constructor(opts: AgentNamingClientOpts) {
-    super(opts);
-    const r = (this.constructor as typeof RootedNamingClient).rootOf();
-    this.atRoot = r && r.chainId !== opts.chainId
-      ? new PackageNamingClient({ rpcUrl: r.rpcUrl, chainId: r.chainId, registry: r.registry, universalResolver: r.universalResolver })
-      : null;
+    const root = new.target.rootOf();
+    super(root ? { ...opts, root } : opts);
   }
-  override resolveName(name: string) { return this.atRoot ? this.atRoot.resolveName(name) : super.resolveName(name); }
-  override reverseResolve(agent: `0x${string}`) { return this.atRoot ? this.atRoot.reverseResolve(agent) : super.reverseResolve(agent); }
-  override getRecords(name: string) { return this.atRoot ? this.atRoot.getRecords(name) : super.getRecords(name); }
-  override recordExists(node: `0x${string}`) { return this.atRoot ? this.atRoot.recordExists(node) : super.recordExists(node); }
 }
 
 /** The class, over a function that says what root (if any) this deployment names. */

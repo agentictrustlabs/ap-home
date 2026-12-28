@@ -8,7 +8,7 @@
 // KMS-custodied exactly like Google — the demo-a2a bridge derives the custodian from (iss, sub), so the
 // only differences from the Google handler are the provider module, the env vars, and `via=youversion`.
 import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
-import { completeLogin, oidcFacetId, type OidcLoginAttemptStore, type OidcLoginAttemptV1 } from '@agenticprimitives/connect-auth/youversion';
+import { completeLogin, oidcFacetId, type OidcLoginAttemptStore, type OidcLoginAttemptV1 } from './provider';
 import { newAuthCode, validateRedirectUri, importJwks, mintAgentSession } from '@agenticprimitives/connect';
 import { verifySession } from '../../_lib/home-session';
 import type { CanonicalAgentId, CredentialPrincipal } from '@agenticprimitives/types';

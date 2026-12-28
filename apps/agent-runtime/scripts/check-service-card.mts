@@ -2,7 +2,7 @@
 import { writeFileSync } from 'node:fs';
 import { createPublicClient, http, type Address } from 'viem';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
-import { CONTRACTS } from '@agenticprimitives/contracts/deployments/faithchain';
+import CONTRACTS from '../../../deployments/faithchain.json';
 import { verifyCardAgainstOnChainBinding } from '@agenticprimitives/agent-profile/a2a';
 import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 const [name, uri, out] = process.argv.slice(2);

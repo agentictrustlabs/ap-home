@@ -18,7 +18,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { buildCaveat, encodeAllowedMethodsTerms, encodeAllowedTargetsTerms, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { createPublicClient, hashMessage, http, toFunctionSelector, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '../deployments/index.js';
 import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation:
 // a generation-1 literal here kept chartering against a factory the estate had left (spec 445 estate reset, 2026-11-11).

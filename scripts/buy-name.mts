@@ -23,7 +23,7 @@
 import { buildPricedClaimCalls, buildSetPrimaryNameCall, buildSetAddressAttributeCall, buildSetBytes32AttributeCall, buildSetStringAttributeCall, buildDeclareAgentTypeCalls, derivedTypeForTld, rootClassForDerivedType, namehash, priceOf, PREDICATE_ID, AGENT_KIND_ID, type ClaimTicketV1 } from '@agenticprimitives/agent-naming';
 import { agentProfileResolverAbi } from '@agenticprimitives/agent-profile';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
-import { CONTRACTS } from '@agenticprimitives/contracts/deployments/faithchain';
+import CONTRACTS from '../deployments/faithchain.json';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';

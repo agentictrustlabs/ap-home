@@ -1,4 +1,4 @@
-// Spec 459 §4.7 — names under my name: nodes for any depth (computed locally until N7 lands), labels, the registry's
+// Spec 459 §4.7 — names under my name: nodes for any depth, labels, the registry's
 // child index read back as names, and the one register call the parent's owner makes.
 import { describe, expect, it } from 'vitest';
 import { decodeFunctionData, type Address, type Hex } from 'viem';
@@ -13,9 +13,9 @@ describe('nodes', () => {
     expect(nodeOf('alice.me')).toBe(pkgNamehash('alice.me'));
     expect(nodeOf('Alice.ME')).toBe(pkgNamehash('alice.me'));
   });
-  it('computes three-label nodes the package still refuses (spec 459 §4.7 N7)', () => {
-    expect(() => pkgNamehash('family.alice.me')).toThrow();
-    expect(nodeOf('family.alice.me')).toMatch(/^0x[0-9a-f]{64}$/);
+  it('keeps the same registry node after upgrading the naming package', () => {
+    expect(nodeOf('family.alice.me')).toBe('0x5214e0b6ff9e11880f23accf295969c297331dc9f4f557569afd2de839c060d8');
+    expect(nodeOf('a.family.alice.me')).toBe('0x293b2ec5f180046ed52fbb11c7a8099237e8ad7d6020f67fcb9eef3bc4cc2b59');
   });
 });
 

@@ -13,7 +13,7 @@
  */
 import { buildCaveat, encodeAllowedTargetsTerms, encodeAllowedMethodsTerms, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { skillSelector } from '@agenticprimitives/a2a';
-import { CONTRACTS } from '@agenticprimitives/contracts/deployments/faithchain';
+import CONTRACTS from '../deployments/faithchain.json';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { writeFileSync, chmodSync } from 'node:fs';
 import type { Address, Hex } from 'viem';

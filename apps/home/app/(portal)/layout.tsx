@@ -51,7 +51,7 @@ function Gate({ children }: { children: ReactNode }) {
   const [mounted, setMounted] = useState(false);
   const pathname = usePathname();
   const walletApproval = mounted && pathname === '/wallet-record' && appRequestOf()?.act === 'wallet-record';
-  const focusedApproval = walletApproval || pathname === '/approve-networking';
+  const focusedApproval = walletApproval || pathname === '/credential-review' || pathname === '/approve-networking';
   const [enroll, setEnroll] = useState(false);
   const [pendingEnroll, setPendingEnroll] = useState(false);
   // spec 257 W3 — a one-shot "Welcome back" beat shown the first time a fresh Google sign-in

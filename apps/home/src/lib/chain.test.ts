@@ -1,7 +1,7 @@
 // A pasted contracts JSON must never be able to DELETE a committed contract (2026-09-03: the Ask surface
 // went missing on a chain where its enforcer was live, because the Home's hand-pasted copy predated it).
 import { describe, expect, it } from 'vitest';
-import { CONTRACTS as FAITHCHAIN } from '@agenticprimitives/contracts/deployments/faithchain';
+import FAITHCHAIN from '../../../../deployments/faithchain.json';
 
 describe('the deployment table this build targets', () => {
   it('carries every contract the committed faithchain deployment has — a stale paste cannot drop one', async () => {

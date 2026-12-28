@@ -21,7 +21,7 @@
 import { buildCaveat, buildVaultRecordScopeCaveat, encodeTimestampTerms, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { definitionDigest, validateAgentHarnessDefinition, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
-import { CONTRACTS } from '@agenticprimitives/contracts/deployments/faithchain';
+import CONTRACTS from '../deployments/faithchain.json';
 import { toHex, type Address, type Hex } from 'viem';
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';

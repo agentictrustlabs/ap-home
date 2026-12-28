@@ -15,7 +15,7 @@ import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { agentProfileResolverAbi, buildRegisterProfileCall, hashAgentCard } from '@agenticprimitives/agent-profile';
 import { buildRegisterEntryCall, hashBindingProofBody, type RegistryId, type RegistryEntryId } from '@agenticprimitives/registry-kit';
 import { urnToBytes32 } from '@agenticprimitives/registry-kit';
-import { CONTRACTS } from '@agenticprimitives/contracts/deployments/faithchain';
+import CONTRACTS from '../deployments/faithchain.json';
 import { createPublicClient, http, keccak256, toBytes, parseAbi, type Address, type Hex } from 'viem';
 import { readFileSync, writeFileSync } from 'node:fs';
 

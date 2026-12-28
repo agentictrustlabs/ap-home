@@ -31,7 +31,7 @@
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { agentProfileResolverAbi } from '@agenticprimitives/agent-profile';
-import { CONTRACTS } from '@agenticprimitives/contracts/deployments/faithchain';
+import CONTRACTS from '../deployments/faithchain.json';
 import { createPublicClient, encodeFunctionData, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';
