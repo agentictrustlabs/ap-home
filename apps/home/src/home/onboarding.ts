@@ -6,6 +6,7 @@
 // (this device), a wallet (SIWE/EOA custodian), or Google (a per-subject KMS-derived custodian
 // the server signs with — see spec 235). The operations are via-parameterized so the journey
 // branches on the chosen credential.
+import { PREVIOUS_GENERATION } from '../lib/chain';
 import { rememberAppRequest } from '../lib/app-request';
 import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
@@ -23,6 +24,7 @@ import {
   signupWithName,
   signupWalletNoName,
   passkeySignHash,
+  moveAccountIfNeeded,
   googleSignHash,
   connectCustodianCached,
   approveGrantHashes,
@@ -603,6 +605,13 @@ export async function openHome(
  *  Exported so portal surfaces (e.g. the spec-257 W4 "Claim your public name" card) can sign a
  *  userOp with the member's CURRENT credential without re-deriving the signer logic. */
 export async function signHashFor(via: Via, sender?: Address, auth?: Auth): Promise<SignHash> {
+  const sign = await credentialSigner(via, sender, auth);
+  // An account made under this estate's earlier contracts moves before it signs anything else (lib/account-generation.ts).
+  if (sender) await moveAccountIfNeeded(sender, sign);
+  return sign;
+}
+
+async function credentialSigner(via: Via, sender?: Address, auth?: Auth): Promise<SignHash> {
   via = (String(via ?? '').toLowerCase() || 'passkey') as Via; // tolerate the display-form via from the session
   if (via === 'wallet') {
     // DEMO ACCOUNTS FIRST: a seeded demo person (Nathan, David…) has a wallet CREDENTIAL but no
@@ -1965,6 +1974,33 @@ export async function refreshStewardedGrantCoverage(input: {
     if (!r.ok) failed.push({ agent: o.agent, error: r.error });
   }
   return { checked: orgs.map((o) => o.agent), failed };
+}
+
+/**
+ * EVERY AGENT A PERSON STEWARDS MOVES WITH THEM (Ring 0 spec 447), on an estate whose contracts were replaced in place.
+ * Treasuries, services, workspaces and teams included: the coverage check above looks at organizations only. An agent
+ * that had storage switched on gets it renewed; one that never did is only moved. Promptless custody only, like the
+ * check above: a device is asked when its owner next uses that agent (`signHashFor` moves it first).
+ */
+export async function moveStewardedAgents(input: {
+  token: string; via: Via; promptless: boolean;
+  list: (token: string) => Promise<Array<{ agent: Address; relationship?: string }>>;
+  sign?: typeof signHashFor; activate?: typeof activateInteractionsIfNeeded;
+  status?: (agent: Address) => Promise<{ granted?: boolean; current?: boolean }>;
+}): Promise<{ failed: Array<{ agent: Address; error: string }> }> {
+  if (!PREVIOUS_GENERATION || !input.promptless) return { failed: [] };
+  const status = input.status ?? (async (a) => (await fetch(`/a2a/interactions/${a.toLowerCase()}/status`)).json());
+  const failed: Array<{ agent: Address; error: string }> = [];
+  for (const { agent } of (await input.list(input.token)).filter((r) => (r.relationship ?? 'steward') === 'steward')) {
+    try {
+      await (input.sign ?? signHashFor)(input.via, agent, { token: input.token });
+      const st = await status(agent);
+      if (!st.granted || st.current !== false) continue;
+      const r = await (input.activate ?? activateInteractionsIfNeeded)(agent, input.via, { token: input.token }, false, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS);
+      if (!r.ok) failed.push({ agent, error: r.error });
+    } catch (e) { failed.push({ agent, error: e instanceof Error ? e.message : String(e) }); }
+  }
+  return { failed };
 }
 
 /**

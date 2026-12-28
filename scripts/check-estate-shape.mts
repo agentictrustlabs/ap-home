@@ -40,8 +40,10 @@ if (!decls.length) { console.error(`no estate declaration${only ? ` for ${only}`
 console.log(`spec 441 — ${decls.length} estate(s) declared: ${decls.map((d) => d.id).join(', ')}\n`);
 
 // ── the town's baseline: two estates of one town must agree ───────────────────────────────────────────
+// Estates are compared by the DEPLOYMENT they declare, not by the chain alone: a chain whose contracts were replaced in
+// place carries two account cores while its estates move one at a time (Ring 0 spec 447).
 const byTown = new Map<string, string[]>();
-for (const d of decls) byTown.set(d.town, [...(byTown.get(d.town) ?? []), d.id]);
+for (const d of decls) { const on = d.deployment ? `${d.town}/${d.deployment}` : d.town; byTown.set(on, [...(byTown.get(on) ?? []), d.id]); }
 for (const [town, ids] of byTown) {
   if (ids.length < 2) continue;
   const envs = ids.map((id) => ({ id, vars: wranglerVars(RUNTIME_TOML, id) }));

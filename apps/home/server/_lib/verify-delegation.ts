@@ -11,13 +11,13 @@
 //      terms meant no window was enforced at all.
 // Its comment also described the terms as `abi.encode(uint128, uint128)` while the encoder emits
 // `uint256` — the hazard of hand-decoding bytes one package away from the code that writes them.
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import {
   hashDelegation,
   verifyLiveDelegation,
   type Delegation,
   type EnforcerAddressMap,
 } from '@agenticprimitives/delegation';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { ObservedCheckAnswer } from '@agenticprimitives/delegation';
 import { actReadsOf, isConfirmedEvidence, observedDelegationChecks } from '@ap-home/shared/authority-observations';
 import { ESTATE_NAME } from '../../src/lib/domain';
@@ -67,7 +67,7 @@ export async function verifyDelegation(
   };
   const digest = hashDelegation(delegation, CHAIN_ID, CONTRACTS.delegationManager as Address);
 
-  const accounts = new AgentAccountClient({
+  const accounts = new HomeAccountClient({
     rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL),
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,

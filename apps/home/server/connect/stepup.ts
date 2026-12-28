@@ -8,10 +8,10 @@
 //   - passkey:  isValidSignature(agent, challenge, blob) — the passkey is a custodian
 // On success, mint a custody-grade AgentSession for the agent. If the credential is NOT
 // a custodian of that agent → 403 (add it first from a custody session).
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { verify as verifySiwe, parseMessage } from '@agenticprimitives/connect-auth/siwe';
 import { mintAgentSession, importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { addressOf } from '@agenticprimitives/identity-directory-adapters';
 import type { CredentialPrincipal, Hex } from '@agenticprimitives/types';
 import { getServer, json, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
@@ -48,7 +48,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const agentId = g.session.sub;
   const agent = addressOf(agentId);
 
-  const accounts = new AgentAccountClient({
+  const accounts = new HomeAccountClient({
     rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL),
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,

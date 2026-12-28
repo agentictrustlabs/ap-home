@@ -9,6 +9,7 @@
 // challenge), then RECONNECT (mint a custody-grade session + record the facet). If the
 // SA doesn't exist yet → bootstrap. No KV facet needed — so an SA created in any flow is
 // recognized, and a freshly-deployed one isn't re-deployed (no AA25).
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { mintAgentSession } from '@agenticprimitives/connect';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
@@ -54,7 +55,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     role: 'custody-grade',
   };
 
-  const accounts = new AgentAccountClient({
+  const accounts = new HomeAccountClient({
     rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL),
     chainId: CHAIN_ID,
     entryPoint: CONTRACTS.entryPoint,

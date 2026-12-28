@@ -20,7 +20,8 @@ import { coldVerdictFor } from '../src/gateway-mount';
 
 const AFFECTED = account('pokersite');
 const UNAFFECTED = account('alice.me');
-const FAITHNET = wranglerVars(new URL('../wrangler.toml', import.meta.url).pathname, 'faithnet');
+// Faithnet's declaration, over the contracts the capture was recorded on (faithnet moved to generation 5 on 2026-12-28).
+const FAITHNET = { ...wranglerVars(new URL('../wrangler.toml', import.meta.url).pathname, 'faithnet'), ...CAP.contracts };
 const TEST_ONE = wranglerVars(new URL('../wrangler.toml', import.meta.url).pathname, 'test-one');
 const envOf = (vars: Record<string, string>, over: Record<string, string | undefined> = {}): AuthorityEnv =>
   ({ ...vars, RPC_URL: CAP.rpc, ...over }) as AuthorityEnv;

@@ -261,7 +261,7 @@ describe('every op the runtime builds goes through the one build path', () => {
         if (m[1] === 'acct') expect(src).toMatch(/const acct = accountClient\(env\);/);
       }
       // The one other client in src only checks an address; it never builds.
-      const others = [...src.matchAll(/new AgentAccountClient\(/g)].length;
+      const others = [...src.matchAll(/new (?:Agent|Estate)AccountClient\(/g)].length;
       if (f === 'index.ts') expect(others).toBe(2); else expect(others, f).toBe(0);
     }
     expect(sites.length).toBeGreaterThanOrEqual(12);

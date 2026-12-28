@@ -92,6 +92,11 @@ beforeEach(() => {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url.endsWith('/jwks')) return new Response(JSON.stringify(jwks), { headers: { 'content-type': 'application/json' } });
+    // Before an account signs, the Home asks the chain whether it still has to move to the current contracts. These
+    // accounts have no code here, so there is nothing to move.
+    if (typeof init?.body === 'string' && init.body.includes('"eth_getCode"')) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: (JSON.parse(init.body) as { id: number }).id, result: '0x' }), { headers: { 'content-type': 'application/json' } });
+    }
     const r = route?.(url, init);
     if (r) return r;
     return new Response(JSON.stringify({ ok: false }), { status: 404 });

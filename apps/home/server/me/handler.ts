@@ -6,10 +6,10 @@
 // importJwks + verifyAgentSession — app-layer verify per spec 227 §7/U1), then
 // gates on the session's assurance (P1-E). Token via `Authorization: Bearer` or
 // `?token=`. Exact `aud` match (P1-F); fail-closed everywhere.
+import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
 import { principalIsDemo } from '../_lib/demo-provenance';
-import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import type { Address } from '@agenticprimitives/types';
 import { getServer, json, type FnContext } from '../_lib/server-broker';
 import { isOwnConnectOrigin } from '../_lib/origin';
@@ -90,7 +90,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       // read — which this endpoint then reported as "not deployed", trapping a deployed member at secure-home.
       const rpcUrl = env.RPC_URL || DEFAULT_RPC_URL;
       try {
-        const accounts = new AgentAccountClient({ rpcUrl, chainId: CHAIN_ID, entryPoint: CONTRACTS.entryPoint, factory: CONTRACTS.agentAccountFactory });
+        const accounts = new HomeAccountClient({ rpcUrl, chainId: CHAIN_ID, entryPoint: CONTRACTS.entryPoint, factory: CONTRACTS.agentAccountFactory });
         deployed = await accounts.isDeployed(addr);
       } catch (e) {
         // ADR-0013 — a failed read is SAID, never read as an answer. The gate keeps the member out of the portal
