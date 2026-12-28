@@ -26,6 +26,8 @@ authority (ADR-0041); the vault is the record and DO storage a serving plane (AD
   key service's issuing key (`ES256_ISSUE_SHA256` under issuance evidence, `src/credential-issuer-deps.ts`) →
   `credential.issued:<digest>` (never claim values) → the vouch `federation.projection-submission:live-credential:*`
   in the org's vault → `credential.anonymous:<digest>` delivered into the MEMBER's vault by her own grant.
+- **Account memberships** (spec 470, `src/organization-member-issue.ts`) use an explicit profile and request digest
+  on `credential.issue`. Requires an approved organization issuer and a holder grant. No production bindings.
 - **Routed asks** (`src/subject-hop-credential.ts`): over the wire an ask carries the app delegation it was admitted
   under, or nothing — a Home session never rides to another host (spec 397 §11.5) except a named peer. A target whose
   card declares the pairwise asker (spec 442 §4.1) is asked under her pseudonym derived from `identity.pairwise-secret`,
