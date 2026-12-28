@@ -104,3 +104,83 @@ test('one verified email opens the private summary without provisioning or a sec
     await page.close();
   }
 });
+
+test('setting up full Home needs a new code, a deliberate deployment approval and the same confirmed account', async t => {
+  const script = await browserBundle();
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  const origin = 'https://home.example.test', agent = '0x'+'a'.repeat(40), other = '0x'+'b'.repeat(40);
+  for (const outcome of ['different-agent','denied','unconfirmed','verified']) {
+    const page = await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:844}});
+    page.setDefaultTimeout(5000);
+    const calls = [], errors = [];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.context().addCookies([{ name:'__Host-ap-private', value:'fixture', secure:true, httpOnly:true, sameSite:'Strict', url:origin }]);
+    await page.route('**/*',async route=>{
+      const r = route.request(), path = new URL(r.url()).pathname;
+      assert.equal(r.url(),origin+path);
+      if (path === '/private-agent' || path === '/you')
+        return route.fulfill({contentType:'text/html',body:'<meta name="referrer" content="same-origin"><div id="root"></div>'});
+      const headers = await r.allHeaders(), body=r.postDataJSON();
+      assert.equal(headers.origin,origin);
+      assert.equal(headers.referer,origin+'/private-agent');
+      assert.equal(headers['x-home-private'],'reserved-v1');
+      assert.equal(headers.authorization,undefined);
+      if (path === '/connect/private-agent') {
+        calls.push(body.action);
+        if (body.action==='summary') return route.fulfill({json:{action:'summary',method:'email',agent,
+          expires:Math.floor(Date.now()/1000)+60,chainId:34348,grants:[]}});
+        if (body.action==='logout') return route.fulfill({json:{action:'logout'}});
+      }
+      assert.equal(headers['x-home-setup'],'deploy-v1');
+      assert.equal(headers['x-home-agent'],agent);
+      assert.equal(body.email,'same@example.test');
+      calls.push(path);
+      if (path === '/connect/email/start') return route.fulfill({json:{ok:true,delivery:'sent'}});
+      if (path === '/connect/email/verify') {
+        assert.equal(body.otp,'123456');
+        return outcome==='denied' ? route.fulfill({status:403,json:{error:'refused'}})
+          : route.fulfill({json:{status:'issued',token:'setup-token',agent:outcome==='different-agent'?other:agent,setup:true,via:'email',custody:true}});
+      }
+      errors.push(path);
+      return route.abort();
+    });
+    await page.exposeFunction('performSetup',(auth,opts)=>{
+      calls.push('deploy');
+      assert.deepEqual(auth,{token:'setup-token'});
+      assert.deepEqual(opts,{reservedEmailAgent:agent});
+      return {ok:true,home:{address:agent,name:''}};
+    });
+    await page.exposeFunction('profile',token=>{
+      calls.push('confirmed');
+      assert.equal(token,'setup-token');
+      return {agent:'eip155:34348:'+agent,deployed:outcome!=='unconfirmed'};
+    });
+    await page.goto(origin+'/private-agent');
+    await page.addScriptTag({content:script});
+    const click = name=>page.getByRole('button',{name,exact:true}).click();
+    await click('Set up full Home');
+    await expect(page.getByText(/can submit transactions and incur fees/)).toBeVisible();
+    await page.getByLabel('Same email address').fill('Same@example.test');
+    await expect(page.getByRole('button',{name:'Send setup code'})).toBeDisabled();
+    assert.deepEqual(calls,['summary']);
+    await page.getByRole('checkbox').check();
+    await click('Send setup code');
+    await page.getByLabel('New six-digit code').fill('123456');
+    assert.deepEqual(calls,['summary','/connect/email/start']);
+    await click('Verify and deploy');
+    if (outcome === 'verified') {
+      await page.waitForURL(origin+'/you');
+      assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('test-session'))),
+        {token:'setup-token',via:'email',deploymentEpoch:'fixture1'});
+      assert.deepEqual(calls,['summary','/connect/email/start','/connect/email/verify','deploy','confirmed','logout']);
+    } else {
+      await expect(page.getByText(/Setup could not be confirmed/)).toBeVisible();
+      assert.equal(page.url(),origin+'/private-agent');
+      assert.equal(await page.evaluate(()=>localStorage.length),0);
+      assert.equal(calls.includes('deploy'),outcome==='unconfirmed');
+    }
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
+});
