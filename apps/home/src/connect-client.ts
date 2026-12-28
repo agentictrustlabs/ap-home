@@ -1,5 +1,6 @@
 // Browser orchestration for the real wallet (SIWE) connect → resolve → bootstrap
 // → PII, all against the live broker + the deployed demo-a2a worker (via /a2a).
+import { OWNER_CHOOSES_HOME_ROUTE, routeChange } from './lib/home-routing';
 import { sessionField } from './lib/home-session';
 import { AGENT_REGISTRY_URN, CLAIMABLE_TLDS, NEW_PERSON_TLD, candidateNamesForLabel, nameLabel } from './lib/domain';
 import { buildMessage } from '@agenticprimitives/connect-auth/siwe';
@@ -3215,6 +3216,10 @@ const ATL_CAPABILITIES: Hex = keccak256(toBytes('atl:capabilities'));
 /** The estate an agent belongs to, as its estate agent's NAME (`imbnet.estate`). */
 const ATL_ESTATE: Hex = keccak256(toBytes('atl:estate'));
 
+export async function readEstateDeclaration(sa: Address): Promise<string> {
+  return (await readProfileString(sa, ATL_ESTATE)).trim().toLowerCase();
+}
+
 async function readProfileString(sa: Address, predicate: Hex): Promise<string> {
   const pc = createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
   return (await pc.readContract({
@@ -3376,23 +3381,29 @@ export async function declareEstate(
   sa: Address,
   estateName: string,
   signHash: SignHash,
-  opts: { displayName?: string } = {},
+  opts: { displayName?: string; action?: 'publish' | 'withdraw' } = {},
 ): Promise<{ ok: true; txHash?: Hex; already?: true } | { ok: false; error: string }> {
   const value = (estateName ?? '').trim().toLowerCase();
   if (!value) return { ok: false, error: 'no estate name configured for this Home' };
+  const mode = opts.action ?? 'automatic';
+  if (mode === 'automatic' && OWNER_CHOOSES_HOME_ROUTE) return { ok: false, error: 'owner_choice_required' };
   const resolver = CONTRACTS.agentProfileResolver;
+  let current: string | null = null;
   let registered = false;
   try {
     const pc = createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
     registered = (await pc.readContract({ address: resolver, abi: agentProfileResolverAbi, functionName: 'isRegistered', args: [sa] })) as boolean;
     if (registered) {
-      const current = (await pc.readContract({ address: resolver, abi: agentProfileResolverAbi, functionName: 'getStringProperty', args: [sa, ATL_ESTATE] })) as string;
-      if ((current ?? '').trim().toLowerCase() === value) return { ok: true, already: true };
-    }
-  } catch { /* unreadable → attempt the write; the chain is the judge, not this read */ }
+      current = (await pc.readContract({ address: resolver, abi: agentProfileResolverAbi, functionName: 'getStringProperty', args: [sa, ATL_ESTATE] })) as string;
+      current = current.trim().toLowerCase();
+    } else current = '';
+  } catch { /* Legacy automation retries. An owner choice requires a successful read. */ }
+  const change = routeChange(mode, current, value);
+  if (change === 'deny') return { ok: false, error: 'route_unavailable' };
+  if (change === 'unchanged') return { ok: true, already: true };
   const calls: ContractCall[] = [];
   if (!registered) calls.push(buildRegisterProfileCall({ profileResolver: resolver, agent: sa, displayName: opts.displayName ?? '' }));
-  calls.push({ to: resolver, value: 0n, data: encodeFunctionData({ abi: agentProfileResolverAbi, functionName: 'setStringProperty', args: [sa, ATL_ESTATE, value] }) });
+  calls.push({ to: resolver, value: 0n, data: encodeFunctionData({ abi: agentProfileResolverAbi, functionName: 'setStringProperty', args: [sa, ATL_ESTATE, mode === 'withdraw' ? '' : value] }) });
   return executeCall(sa, signHash, buildExecuteBatchCallData(calls));
 }
 

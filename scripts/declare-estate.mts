@@ -16,6 +16,7 @@
 // whose key is NOT here cannot be declared for: the record is the agent's own statement, and nothing here
 // can make it on their behalf.
 
+import { homeRoutingPolicy } from '../apps/home/src/lib/home-routing.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
@@ -35,6 +36,10 @@ const personaFile = `demo/personas.${estate}.json`;
 for (const f of [keyFile, personaFile]) if (!existsSync(f)) { console.error(`${f} not found — this estate's keys are not on this machine`); process.exit(1); }
 const env = Object.fromEntries(readFileSync(keyFile, 'utf8').split('\n').filter((l) => l.includes('=') && !l.trim().startsWith('#'))
   .map((l) => { const i = l.indexOf('='); return [l.slice(0, i).trim(), l.slice(i + 1).trim().replace(/^'(.*)'$/, '$1')]; })) as Record<string, string>;
+// A demo operator's access to a key is not a person's publication decision.
+if ([env.NEXT_PUBLIC_HOME_ROUTING, process.env.NEXT_PUBLIC_HOME_ROUTING].some(v => homeRoutingPolicy(v) === 'owner-choice')) {
+  throw Error('Home routing belongs to each account owner. Use Visibility on that Home.');
+}
 const personas = JSON.parse(readFileSync(personaFile, 'utf8')) as Record<string, { sa: Address; eoaPrivateKey: Hex; name?: string }>;
 
 const RPC = env.RPC_URL;

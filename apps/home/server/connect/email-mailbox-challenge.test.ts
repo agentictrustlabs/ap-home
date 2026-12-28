@@ -415,3 +415,40 @@ describe('sign-in without the binding', () => {
     expect(s.state.checks).toHaveLength(0);
   });
 });
+
+describe('spec 470 private return by email', () => {
+  const returning = (env: Env, otp: string, expected: string) => {
+    const request = req('/connect/email/verify', { email: EMAIL, otp });
+    request.headers.set('x-home-return', expected);
+    return verify({ request, env } as never);
+  };
+  for (const path of ['mailbox', 'legacy'] as const) {
+    it(path + ' requires a correct code and existing address before opening the requested agent', async () => {
+      const svc = await service();
+      const env = path === 'mailbox' ? await bound(svc) : await baseEnv();
+      const nextCode = async () => {
+        expect((await begin(env)).status).toBe(200);
+        return path === 'mailbox' ? svc.mailed.at(-1)! : sent.at(-1)!.code;
+      };
+      const code = await nextCode();
+      expect((await returning(env, wrong(code), AGENT)).status).toBe(400);
+      expect((await returning(env, code, AGENT)).status).toBe(409);
+      expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBeNull();
+      expect(keys(env, 'recognition:')).toHaveLength(0);
+      expect(keys(env, 'mailbox-receipt:')).toHaveLength(0);
+      expect(keys(env, 'mailbox-confirmation:')).toHaveLength(0);
+      // A deliberate ordinary sign-in establishes the account for this test.
+      expect((await answer(env, await nextCode())).status).toBe(200);
+      const refused = await returning(env, await nextCode(), OTHER_AGENT);
+      expect(refused.status).toBe(409);
+      expect(refused.headers.get('set-cookie')).toBeNull();
+      expect(await refused.json()).not.toHaveProperty('token');
+      expect(await readEmailFacet(env.AUTH_CODES, EMAIL)).toBe(AGENT);
+      for (const expected of [AGENT, 'existing']) {
+        const r = await returning(env, await nextCode(), expected);
+        expect(r.status).toBe(200);
+        expect(await r.json()).toMatchObject({ status: 'issued', via: 'email', custody: true });
+      }
+    });
+  }
+});

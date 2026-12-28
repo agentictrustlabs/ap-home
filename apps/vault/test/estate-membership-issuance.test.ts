@@ -460,6 +460,27 @@ describe.runIf(sqliteAvailable)('a second credential type through the same harne
 });
 
 describe.runIf(sqliteAvailable)('silent issuance (Ring 0 spec 465 §6.2.0)', () => {
+  it('T18 cold start distinguishes the first scheduled update from the private delivery itself', async () => {
+    const { issue, publication, publicOutputs, pass } = await setup();
+    await publication.tick();
+    const empty = await publicOutputs();
+    pass(PERIOD);
+    await publication.tick();
+    expect(await publicOutputs()).toEqual(empty);
+    const first = await issue();
+    expect(first.reply.state).toBe('delivered');
+    expect(await publicOutputs()).toEqual(empty);
+    // The mixed profile only allows a single empty enrollment head. A public
+    // observer can detect the first non-empty period, without seeing who joined.
+    pass(PERIOD);
+    await publication.tick();
+    const after = await publicOutputs();
+    expect(after.chain.calls).toHaveLength(1);
+    expect(after.revision).not.toEqual(empty.revision);
+    expect(after.lists).toEqual(empty.lists);
+    expect(JSON.stringify(after)).not.toContain(member);
+    expect(JSON.stringify(after)).not.toContain(first.credential);
+  });
   it('issuance is silent in public: issuing a credential changes no on-chain commitment, no list byte and no revision', async () => {
     const { issue, publication, publicOutputs, submit, observations, pass } = await setup();
     // An issuer with a history: one member issued and published at a scheduled time.

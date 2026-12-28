@@ -30,6 +30,8 @@ const passkeyEnabled = whitelabel.onboarding.credentialMethods.includes('passkey
 const emailEnabled = whitelabel.onboarding.credentialMethods.includes('email');
 const phoneEnabled = whitelabel.onboarding.credentialMethods.includes('phone');
 import { useEnrollReq, type EnrollApi, usesSessionCeremony, isDeployTemplate } from './useEnrollReq';
+import { HomeRouteChoice } from './HomeRouteChoice';
+import { OWNER_CHOOSES_HOME_ROUTE } from '../../lib/home-routing';
 import { OnboardingJourney } from './OnboardingJourney';
 import { DemoPeopleFold } from './DemoPeopleFold';
 import { RecognizedEnroll } from './RecognizedEnroll';
@@ -159,6 +161,7 @@ type View =
 export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
   const api = useEnrollReq();
   const { openSession, session, phase } = useSession();
+  const [routeChosen, setRouteChosen] = useState(false);
   const triedReviewSession = useRef<typeof session>(null);
   const [reviewHint] = useState(() => typeof window !== 'undefined' ? reviewProviderHint() : undefined);
   const reviewProbe = useRef<Promise<boolean> | null>(null);
@@ -423,6 +426,11 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
         </button>
       </Shell>
     );
+  }
+  if (OWNER_CHOOSES_HOME_ROUTE && !routeChosen && phase === 'anon' &&
+      ['credential', 'enroll-entry', 'signin', 'journey', 'name', 'enroll-name'].includes(view.k)) {
+    return <Shell><HomeRouteChoice onContinue={() => setRouteChosen(true)}
+      canReturn={mode === 'entry' && view.k === 'credential' && emailEnabled} /></Shell>;
   }
   if (view.k === 'journey') {
     return (

@@ -4,6 +4,8 @@
 //   • email facet exists      → ISSUE a login-grade session (asserted; email is never custody-grade).
 //   • no facet                → BOOTSTRAP (a new person home needs to be created; client onboards).
 // The OTP record is keyed by SHA-256(email); the code is checked with bounded attempts (anti-brute-force).
+import { CHAIN_ID } from '../../src/lib/chain';
+import { isHomeAgent } from '../../src/lib/home-locator';
 import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
 import { getServer, resolveOrigin, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { mintAgentSession, importJwks } from '@agenticprimitives/connect';
@@ -47,6 +49,11 @@ async function sessionAgent(request: Request, env: FnContext['env']): Promise<Ca
 }
 
 export const onRequestPost = async ({ request, env }: FnContext): Promise<Response> => {
+  // Existing-only return is a restriction. No field here can authenticate
+  // the caller or select an account other than the one the OTP already opens.
+  const returning = request.headers.get('x-home-return');
+  if (returning !== null && (request.headers.has('authorization') ||
+      returning !== 'existing' && !isHomeAgent(returning, CHAIN_ID))) return json({ error: 'invalid_return' }, 400);
   const body = (await request.json().catch(() => null)) as { email?: string; otp?: string } | null;
   const email = (body?.email ?? '').trim().toLowerCase();
   const otp = (body?.otp ?? '').trim();
@@ -168,8 +175,16 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
 
   // The agent this sign-in opens is decided. Nothing has been written yet.
   const opens: CanonicalAgentId | null = kms.ok && (!facet || facet.toLowerCase() === kms.agentId.toLowerCase()) ? kms.agentId : facet;
-  const refused = await confirm?.(opens);
+  const expected = request.headers.get('x-home-return');
+  const mismatch = expected !== null && (!facet || !opens || opens.toLowerCase() !== facet.toLowerCase() ||
+    expected !== 'existing' && expected !== opens.toLowerCase());
+  // Consume a valid code before disclosing a mismatch. Do not create an agent-bound
+  // email receipt, repair a facet, or bootstrap a new account on that path.
+  const refused = await confirm?.(mismatch ? null : opens);
   if (refused) return refused;
+  if (mismatch) {
+    return json({ error: 'Cannot confirm this agent here. Check your Home and email before trying again.' }, 409);
+  }
 
   if (staleFacet) {
     console.warn('[email-verify] facet names a home from an earlier contract generation — unlinking it', { facet: staleFacet });

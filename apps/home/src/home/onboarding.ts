@@ -6,6 +6,7 @@
 // (this device), a wallet (SIWE/EOA custodian), or Google (a per-subject KMS-derived custodian
 // the server signs with — see spec 235). The operations are via-parameterized so the journey
 // branches on the chosen credential.
+import { OWNER_CHOOSES_HOME_ROUTE } from '../lib/home-routing';
 import { rememberAppRequest } from '../lib/app-request';
 import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
@@ -431,7 +432,7 @@ async function bornWithPlaybook(agent: string, auth?: Auth): Promise<boolean> {
  * declared leaves the agent saying nothing, which readers already treat as "unknown", never as a default.
  */
 export async function declareEstateIfConfigured(agent: Address, via: Via, auth?: Auth): Promise<void> {
-  if (!ESTATE_NAME) return; // this Home declares no estate; a reader is told so rather than guessing
+  if (OWNER_CHOOSES_HOME_ROUTE || !ESTATE_NAME) return; // this Home declares no estate; a reader is told so rather than guessing
   try {
     const signHash = await signHashFor(via, agent, auth);
     const r = await declareEstate(agent, ESTATE_NAME, signHash);
