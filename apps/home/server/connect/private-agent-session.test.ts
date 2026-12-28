@@ -285,3 +285,52 @@ describe('Private action route', () => {
     await response(await privateAgentAction(ctx(logout)), 403, clear);
   });
 });
+
+describe('Private personal record commands', () => {
+  const id = crypto.randomUUID(), kind = 'note';
+  const note = { id, title: 'A private note', body: '🪴'.repeat(8192), revision: 0 };
+  const save = { action: 'save', kind, record: note };
+  const get = { action: 'get', kind, id };
+  const list = { action: 'list', kind };
+  const remove = { action: 'remove', kind, id, revision: 1 };
+  const stored = { ...note, revision: 1 };
+  const meta = { id, title: note.title, revision: 1 };
+
+  it('permits bounded saves and only owner-selected commands and exact replies', async () => {
+    const { gate, selected } = fixture();
+    for (const [query, answer] of [
+      [save, { action: 'save', kind, record: stored }], [get, { action: 'get', kind, record: stored }],
+      [list, { action: 'list', kind, records: [meta] }], [remove, { action: 'remove', kind, id }],
+    ] as const) {
+      gate.act.mockResolvedValueOnce(answer);
+      expect(await response(await privateAgentAction(selected(query)), 200)).toEqual(answer);
+      expect(gate.act).toHaveBeenLastCalledWith({ iss, chainId, agent, session, command: query });
+    }
+  });
+
+  it('rejects cross-agent access, paths, padded payloads and oversize Unicode before dispatch', async () => {
+    const { ctx, gate, selected } = fixture();
+    for (const command of [get, save, list, remove]) await refused(await privateAgentAction(ctx(command)));
+    for (const query of [
+      { ...save, owner: agent }, { ...list, kind: 'credential.received' }, { ...get, id: '../plan' },
+      { ...save, record: { ...note, body: note.body + 'a' } }, { ...save, record: { ...note, revision: -1 } },
+      { ...save, record: { ...note, body: '\ud800' } }, { ...save, record: { ...note, title: '\nfoo' } },
+      { ...save, record: { ...note, resource: 'vault:profile' } }, { ...remove, revision: 0 },
+      ' '.repeat(1024) + JSON.stringify(list), ' '.repeat(200 * 1024) + JSON.stringify(save),
+    ]) await refused(await privateAgentAction(selected(query)));
+    expect(gate.act).not.toHaveBeenCalled();
+  });
+
+  it('withholds incorrect identifiers, extra fields, mismatched contents and false revision acknowledgments', async () => {
+    const { gate, selected } = fixture();
+    for (const [query, answer] of [
+      [save, { ...save, record: { ...stored, revision: 3 } }], [save, { ...save, record: { ...stored, body: 'changed' } }],
+      [get, { action: 'get', kind: 'contact', record: stored }], [get, { action: 'get', kind, record: { ...stored, id: crypto.randomUUID() } }],
+      [list, { ...list, records: [stored] }], [list, { ...list, records: [meta, meta] }],
+      [remove, { action: 'remove', kind, id: crypto.randomUUID() }],
+    ] as const) {
+      gate.act.mockResolvedValueOnce(answer);
+      await refused(await privateAgentAction(selected(query)));
+    }
+  });
+});

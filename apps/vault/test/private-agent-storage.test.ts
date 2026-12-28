@@ -61,7 +61,8 @@ function setup(testChain = chainId) {
     if (url === host + '/v1/data-keys/generate') {
       const keyId = keys.get(req.purpose);
       if (!keyId || req.aadContext.owner !== 'eip155:' + testChain + ':' + req.purpose.slice('vault-kek:'.length) ||
-          !req.aadContext.resource.startsWith('private-agent:') || req.aadContext.classification !== 'secret.high')
+          !(/^(private-agent:0x[a-f0-9]{64}|vault:content\.artifact\.private-home\.[a-z]+\.[a-f0-9-]{36})$/.test(req.aadContext.resource)) ||
+          req.aadContext.classification !== 'secret.high')
         throw Error('bad context');
       const wrappedDataKey = random(), plaintextDataKey = random();
       wraps.set(wrappedDataKey, { keyId, aad, plaintextDataKey });
@@ -169,4 +170,95 @@ it('releases exactly the approved text through the real gate, scoped signer, led
   expect(await second.read()).toBeNull();
   expect(f.rows()).toHaveLength(4);
   expect(JSON.stringify([f.rows(), f.audit()])).not.toContain(displayName);
+});
+
+const freshRecord = () => ({ id: crypto.randomUUID(), title: 'Private draft', body: 'Confidential text', revision: 0 });
+it('keeps each category separate and refuses stale edits, resurrection and missing evidence', async t => {
+  const f = setup(); t.onTestFinished(() => f.sqlite.close());
+  const vault = f.vault();
+  const deadline = Math.floor(Date.now() / 1000) + 800;
+  const call = (cmd: Parameters<typeof vault.personal>[3]) => vault.personal(owner, planId, deadline, cmd);
+  const record = freshRecord();
+  const save = { action: 'save', kind: 'note', record } as const;
+  expect(await call(save)).toBeNull();
+  expect(await vault.put(owner, planId, enrollment)).toBe(true);
+  expect(await vault.personal(owner, planId, deadline - 900, save)).toBeNull();
+  expect(await vault.personal(delegate, planId, deadline, save)).toBeNull();
+  expect(await call({ ...save, kind: '../profile' } as never)).toBeNull();
+  expect(await call({ ...save, owner } as never)).toBeNull();
+  const generations = ['profile','contact','note','task','memory','playbook','credential','setting'] as const;
+  for (const kind of generations) {
+    const created = await call({ ...save, kind });
+    expect(created).toEqual({ ...save, kind, record: { ...record, revision: 1 } });
+    expect(await call({ action: 'list', kind })).toEqual({ action: 'list', kind, records: [
+      { id: record.id, title: record.title, revision: 1 },
+    ] });
+    if (kind === 'profile' || kind === 'setting') expect(await call({ ...save, kind, record: freshRecord() })).toBeNull();
+  }
+  const material = JSON.stringify([f.rows(), f.audit()]);
+  expect(material).not.toContain(record.body);
+  expect(material).not.toContain(record.title);
+  expect(await call(save)).toBeNull();
+  const edit = { ...record, revision: 1, body: '🪴'.repeat(8192) };
+  expect(await call({ ...save, record: { ...edit, body: edit.body + 'a' } })).toBeNull();
+  const results = await Promise.all([call({ ...save, record: edit }), call({ ...save, record: { ...edit, title: 'Other' } })]);
+  expect(results.filter(Boolean)).toHaveLength(1);
+  const current = await call({ action: 'get', kind: 'note', id: record.id });
+  expect(current).toMatchObject({ record: { revision: 2, body: edit.body } });
+  const remove = { action: 'remove', kind: 'note', id: record.id, revision: 1 } as const;
+  expect(await call(remove)).toBeNull();
+  expect(await call({ ...remove, revision: 2 })).toEqual({ action: 'remove', kind: 'note', id: record.id });
+  expect(await call({ ...remove, revision: 2 })).toBeNull();
+  expect(await call(save)).toBeNull();
+  expect(await call({ action: 'get', kind: 'note', id: record.id })).toBeNull();
+  expect(await call({ action: 'list', kind: 'note' })).toEqual({ action: 'list', kind: 'note', records: [] });
+  expect(await call({ action: 'get', kind: 'memory', id: record.id })).toMatchObject({ record: { revision: 1 } });
+  f.sqlite.exec("UPDATE vault_objects SET rev=rev+1 WHERE resource LIKE 'vault:content.artifact.private-home.memory.%'");
+  expect(await call({ action: 'list', kind: 'memory' })).toBeNull();
+  expect(await call({ ...save, kind: 'memory', record: { ...record, revision: 2 } })).toBeNull();
+});
+
+it('limits simultaneous creates to the last free slot and releases a slot after a guarded deletion', async t => {
+  const f = setup(); t.onTestFinished(() => f.sqlite.close());
+  const vault = f.vault();
+  const deadline = Math.floor(Date.now() / 1000) + 800;
+  const save = (record = freshRecord()) => vault.personal(owner, planId, deadline, { action: 'save', kind: 'note', record });
+  expect(await vault.put(owner, planId, enrollment)).toBe(true);
+  const created = await Promise.all(Array.from({ length: 51 }, () => save()));
+  expect(created.filter(Boolean)).toHaveLength(50);
+  const list = await vault.personal(owner, planId, deadline, { action: 'list', kind: 'note' });
+  if (list?.action !== 'list') throw Error('missing private list');
+  expect(list.records).toHaveLength(50);
+  expect(await save()).toBeNull();
+  const { id } = list.records[0]!;
+  expect(await vault.personal(owner, planId, deadline, { action: 'remove', kind: 'note', id, revision: 1 })).toBeTruthy();
+  expect(await save()).toBeTruthy();
+});
+
+it('permits only the same enrolled agent to read a deployed archive through the separate path', async t => {
+  const file = new URL('../../agent-runtime/test/private-agent-storage-fixture.ts', import.meta.url);
+  const { settings, fixture } = await import(/* @vite-ignore */ file.href);
+  const ledger = new DatabaseSync(':memory:');
+  const f = setup(settings.chainId);
+  t.onTestFinished(() => { ledger.close(); f.sqlite.close(); });
+  const vault = f.vault({ CHAIN_ID: String(settings.chainId) });
+  const { gate, open, state, owner: other, actor } = fixture(ledger, vault);
+  const self = await open(actor), unrelated = await open(other);
+  const record = freshRecord();
+  const save = { action: 'save', kind: 'credential', record };
+  const get = { action: 'get', kind: 'credential', id: record.id };
+  const archived = { iss: settings.issuer, chainId: settings.chainId, agent: actor, command: get };
+  expect(await self(save)).toMatchObject({ record: { revision: 1 } });
+  expect(await unrelated(get)).toBeNull();
+  expect(await gate.archive(archived)).toBeNull();
+  expect(await self(get)).toMatchObject({ record: { body: record.body } });
+  state.deployed = true;
+  expect(await self(get)).toBeNull();
+  expect(await gate.archive(archived)).toEqual({ action: 'get', kind: 'credential', record: { ...record, revision: 1 } });
+  expect(await gate.archive({ ...archived, agent: other })).toBeNull();
+  expect(await gate.archive({ ...archived, command: save })).toBeNull();
+  expect(await gate.archive({ ...archived, session: hash(9) })).toBeNull();
+  expect(await gate.archive({ ...archived, chainId: 1 })).toBeNull();
+  ledger.exec('UPDATE private_agent_pins SET frozen=1');
+  expect(await gate.archive(archived)).toBeNull();
 });

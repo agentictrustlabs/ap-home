@@ -5,7 +5,9 @@ import { z } from 'zod';
 import { buildMessage, verify as verifySiwe } from '@agenticprimitives/connect-auth/siwe';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
-import { addr, command, descriptor, enrolled, signedGrant, type PrivateAgentGate, type PrivateMethod, type PrivateGrant } from '@ap-home/shared/private-agent';
+import { addr, command, descriptor, enrolled, signedGrant, checkedPrivateRecordReply, privateRecordRead,
+  type PrivateAgentGate, type PrivateMethod, type PrivateGrant, type PrivateRecordCommand, type PrivateRecordReply,
+} from '@ap-home/shared/private-agent';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
 import type { PrivatePurpose } from './private-agent-ap1.js';
@@ -25,6 +27,7 @@ type Controller = { kind: 'key'; signer: Hex } |
   { kind: 'passkey'; credentialIdDigest: Hex; x: Hex; y: Hex; rpIdHash: Hex };
 type Enrollment = z.infer<typeof enrolled>;
 type Grant = z.infer<typeof signedGrant>;
+const archiveRequest = z.strictObject({ iss: z.string(), chainId: z.int().positive(), agent: addr, command: privateRecordRead });
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
 const method = 'agent.profile.displayName.read';
 const ttl = 900;
@@ -45,6 +48,8 @@ export interface PrivateAgentPorts {
   vault: {
     put(owner: Hex, id: Hex, data: object): Promise<boolean>;
     read(owner: Hex, id: Hex): Promise<unknown>;
+    // Separate from the immutable plans and grants. No caller-selected paths.
+    personal?(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null>;
   };
   /** The resource independently enforces its own active consent and entitlement. */
   resource: { displayName(input: { owner: Hex; actor: Hex; grant: Hex; expires: number }): Promise<string | null> };
@@ -67,7 +72,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
   });
   const check = async (plan: Plan, id: Hex, wrapper: Hex, purpose: 'account-signature' | 'delegation-grant' = 'account-signature') =>
     await reader.verify({ plan, purpose, digest: id, wrapper }) === true;
-  async function load(agent: Hex) {
+  async function load(agent: Hex, required: 'deployed' | 'undeployed' = 'undeployed') {
     const id = account(agent), pin = ledger.pin(id);
     if (!pin || pin.frozen !== 0) return null;
     const ref = hash.parse(pin.plan);
@@ -75,7 +80,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
     if (digest(data) !== ref || data.subject !== pin.subject || data.plan.address !== agent ||
         data.plan.chainId !== chainId || data.plan.factory !== factory ||
         data.plan.initializationDigest !== keccak256(data.plan.factoryCalldata) ||
-        await reader.state(agent) !== 'undeployed' || !ledger.same(id, ref)) return null;
+        await reader.state(agent) !== required || !ledger.same(id, ref)) return null;
     return { ...data, id, ref };
   }
   const wire = (owner: Hex, g: Pick<Grant,'delegate'|'salt'|'created'|'expires'>): Delegation => ({
@@ -94,6 +99,21 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
   const inScope = (q: { iss: string; chainId: number; agent: Hex }) =>
     q.iss === iss && q.chainId === chainId && addr.safeParse(q.agent).success;
   return {
+    // Only the trusted Home broker may call this after verifying a current
+    // same-agent deployed custody session. The private cookie is never accepted.
+    async archive(raw) {
+      try {
+        const q = archiveRequest.parse(raw);
+        if (!inScope(q) || !vault.personal) return null;
+        const active = await load(q.agent, 'deployed');
+        if (!active) return null;
+        const deadline = now() + 60;
+        const result = await vault.personal(q.agent, active.ref, deadline, q.command);
+        if (!result || await reader.state(q.agent) !== 'deployed' || now() >= deadline ||
+            !ledger.same(active.id, active.ref)) return null;
+        return checkedPrivateRecordReply(q.command, result);
+      } catch { return null; }
+    },
     async state(q) {
       try {
         if (!inScope(q)) return 'unavailable';
@@ -176,6 +196,13 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
         if (!active) return null;
         const current = () => ledger.session(id, me, active.ref);
         if (!current()) return null;
+        if ('kind' in cmd) {
+          if (!vault.personal) return null;
+          const expires = ledger.expiry(id);
+          const result = await vault.personal(agent, active.ref, expires, cmd);
+          if (!result || await reader.state(agent) !== 'undeployed' || !current()) return null;
+          return checkedPrivateRecordReply(cmd, result);
+        }
         if (cmd.action === 'summary') {
           const grants: PrivateGrant[] = [];
           for (const row of ledger.grants(me)) {

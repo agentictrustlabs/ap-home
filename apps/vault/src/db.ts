@@ -299,7 +299,8 @@ export const revToken = (row: Pick<VaultObjectRow, 'rev' | 'deleted_at'> | null)
 export async function putVaultObjectRowGuarded(
   db: D1Database,
   row: Pick<VaultObjectRow, 'owner_address' | 'resource' | 'classification' | 'ciphertext_b64' | 'wrapped_dek_b64' | 'crypto_meta'>,
-  cond: { expectRev?: number; guard?: { resource: string; rev: number }; requireLive?: readonly string[] },
+  cond: { expectRev?: number; guard?: { resource: string; rev: number }; requireLive?: readonly string[];
+    createLimit?: { prefix: string; max: number } },
 ): Promise<void> {
   const owner = row.owner_address.toLowerCase();
   const TOKEN = (alias: string) => `COALESCE((SELECT CASE WHEN ${alias}.deleted_at IS NULL THEN ${alias}.rev ELSE -2 END FROM vault_objects ${alias} WHERE ${alias}.owner_address = ? AND ${alias}.resource = ?), -1)`;
@@ -307,6 +308,16 @@ export async function putVaultObjectRowGuarded(
   const params: unknown[] = [];
   if (cond.expectRev !== undefined) { conds.push(`${TOKEN('s')} = ?`); params.push(owner, row.resource, cond.expectRev); }
   if (cond.guard) { conds.push(`${TOKEN('g')} = ?`); params.push(owner, cond.guard.resource, cond.guard.rev); }
+  // Bound the live family in the same statement as the insert. Parallel
+  // creates at the last slot must never both observe space and commit.
+  if (cond.createLimit) {
+    const { prefix, max } = cond.createLimit;
+    if (cond.expectRev !== -1 || !row.resource.startsWith(prefix) || !/^[\x21-\x7d]+$/.test(prefix) ||
+        !Number.isSafeInteger(max) || max < 1) throw Error('vault_create_limit_invalid');
+    const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+    conds.push('(SELECT count(*) FROM vault_objects c WHERE c.owner_address=? AND c.resource>=? AND c.resource<? AND c.deleted_at IS NULL) < ?');
+    params.push(owner, prefix, end, max);
+  }
   // Every named record live AT THE MOMENT of the write — the paged index's root never commits naming a page that a
   // concurrent tombstone removed between a check and the write.
   const live = [...new Set(cond.requireLive ?? [])];

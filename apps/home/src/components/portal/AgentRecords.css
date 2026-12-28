@@ -1,0 +1,61 @@
+.agent-records {
+  max-width: 54rem;
+  overflow-wrap: anywhere;
+}
+.agent-record-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.agent-record-fields > div { min-width: 0; }
+.agent-record-fields textarea.ui-input {
+  resize: vertical;
+  height: auto;
+  line-height: 1.55;
+  padding-block: var(--sp-3);
+}
+.agent-record-fields input[type="checkbox"] {
+  width: 1.25rem;
+  height: 1.25rem;
+  accent-color: var(--color-action);
+}
+.agent-record-value { white-space: pre-wrap; }
+.agent-record-status:not(:empty) { margin-block: var(--sp-3); }
+.agent-record-open {
+  background: none;
+  color: inherit;
+  border: none;
+  padding: 0;
+  text-align: start;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  min-height: 2.5rem;
+  max-width: 100%;
+  gap: var(--sp-3);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.agent-record-open:hover span:last-child { text-decoration: underline; }
+.agent-record-open:disabled { cursor: default; }
+.agent-record-copies {
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+}
+.agent-record-copies summary {
+  cursor: pointer;
+  padding-block: 1rem;
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.agent-record-copies p { margin: 0 0 1rem; }
+.agent-record-copies ul { max-height: 14rem; overflow-y: auto; }
+.agent-records .ui-kv { margin-bottom: 1rem; }
+.agent-records .ui-toolbar:last-child { margin-bottom: 0; }
+.agent-records .ui-card-title { min-width: 0; }

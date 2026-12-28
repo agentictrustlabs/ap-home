@@ -60,6 +60,15 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
         return rows.get(key)!;
       },
     }, new LocalAesProvider({ sessionSecretHex: random().slice(2) }));
+    // The Vault suite tests real encrypted data operations. This assertion
+    // isolates session admission for each actual controller and deployment state.
+    const listNotes = { action: 'list', kind: 'note' } as const;
+    const emptyNotes = { ...listNotes, records: [] };
+    vault.personal = async (owner, ref, expires, cmd) => {
+      if (expires <= chain.clock.now || !rows.has('eip155:' + chainId + ':' + owner + '/private-agent:' + ref) ||
+          cmd.action !== 'list' || cmd.kind !== 'note') return null;
+      return emptyNotes;
+    };
     const iss = 'https://home.example', aud = 'demo-sso';
     const custody = { ...audit.env, A2A_CUSTODY_ROOT_KEY: root, A2A_CUSTODY_KMS_BACKEND: 'local-aes',
       A2A_ALLOW_LOCAL_MASTER_KEY: 'false', A2A_KMS_BACKEND: 'agentic-kms', A2A_RELAYER_KMS_BACKEND: 'agentic-kms' };
@@ -125,6 +134,9 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     expect((await open(await email(1))).agent).toBe(maya.agent);
     const common = await email(1);
     expect((await Promise.all([gate.open(common), gate.open(common)])).filter(Boolean).length).toBe(1);
+    for (const who of [maya, pk, siwe]) expect(await who.act(listNotes)).toEqual(emptyNotes);
+    const archive = { iss, chainId, agent: maya.agent, command: listNotes };
+    expect(await gate.archive!(archive)).toBeNull();
     type Person = Awaited<ReturnType<typeof open>>;
     const give = (from: Person, to: Person) => from.act({ action: 'delegate', delegate: to.agent, displayName: 'Maya', confirm: true });
     async function grant(from: Person, to: Person) {
@@ -218,6 +230,7 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     }
     await chain.later(901);
     expect(await maya.act({ action: 'summary' })).toBeNull();
+    expect(await maya.act(listNotes)).toBeNull();
     const again = await open(await email(1));
     if (original.proof.kind !== 'email') throw Error('Unexpected sign-in kind');
     const key = await custodian(original.proof);
@@ -229,6 +242,8 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     await chain.settle();
     expect(await state(again.agent)).toBe('deployed');
     expect(await again.act({ action: 'summary' })).toBeNull();
+    expect(await again.act(listNotes)).toBeNull();
+    expect(await gate.archive!(archive)).toEqual(emptyNotes);
     expect(await gate.open(await email(1))).toBeNull();
   } finally {
     vi.unstubAllEnvs();

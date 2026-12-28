@@ -6,14 +6,15 @@ import { CHAIN_ID } from '../lib/chain';
 import { loadPasskey, registerPasskey, signWithPasskey } from '../lib/passkey';
 import { connectWallet, personalSign } from '../lib/wallet';
 import { isRemotePersonaSession, remoteSignerActive } from '../lib/remote-signer';
-import { SETUP_HEADER, SETUP_INTENT, PRIVATE_AGENT_PATH, PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER, PRIVATE_SIWE_STATEMENT, verificationStart, verificationElapsed } from '../lib/private-sign-in';
+import { SETUP_HEADER, SETUP_INTENT, PRIVATE_AGENT_PATH, PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER, PRIVATE_SIWE_STATEMENT, verificationStart, verificationElapsed, signalPrivateChange } from '../lib/private-sign-in';
 
-export type ReservedSession = { agent: Hex; method: PrivateMethod; elapsedMs?: number; grants?: PrivateGrant[] };
+export type ReservedSession = { agent: Hex; method: PrivateMethod; elapsedMs?: number; expires?: number; grants?: PrivateGrant[] };
 const fail = (): never => { throw Error('private_sign_in_failed'); };
-async function call(path: string, body?: object, setupAgent?: Hex) {
+async function call(path: string, body?: object, setupAgent?: Hex, expected?: Hex) {
   const r = await fetch('/connect/' + path, {
     method: body ? 'POST' : 'GET', redirect: 'error', cache: 'no-store', credentials: 'same-origin', referrerPolicy: 'same-origin',
     headers: { [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN,
+      ...(expected && { 'x-home-agent': expected }),
       ...(setupAgent && { [SETUP_HEADER]: SETUP_INTENT, 'x-home-agent': setupAgent }),
       ...(body && { 'content-type': 'application/json' }) },
     ...(body && { body: JSON.stringify(body) }),
@@ -28,6 +29,7 @@ async function finish(method: PrivateMethod, path: string, body: object): Promis
   const result = await call(path, body);
   if (result.status !== 'reserved' || Object.keys(result).length !== 2 || typeof result.agent !== 'string' ||
       !/^0x(?!0{40}$)[0-9a-f]{40}$/.test(result.agent)) return fail();
+  signalPrivateChange();
   return { agent: result.agent as Hex, method, elapsedMs: verificationElapsed(start) };
 }
 
@@ -63,13 +65,13 @@ export async function privateSiweLogin() {
   const signature = await personalSign(address, message);
   return finish('siwe-eoa', 'siwe', { message, signature, aud });
 }
-export async function closePrivateSession() {
-  const result = await call('private-agent', { action: 'logout' });
+export async function closePrivateSession(expected?: Hex) {
+  const result = await call('private-agent', { action: 'logout' }, undefined, expected);
   if (result.action !== 'logout') return fail();
 }
 
 export async function resumePrivateSession(): Promise<ReservedSession> {
   const r = reply.parse(await call('private-agent', { action: 'summary' }));
   if (r.action !== 'summary' || r.chainId !== CHAIN_ID || r.expires <= Date.now() / 1000) return fail();
-  return { agent: r.agent, method: r.method, grants: r.grants };
+  return { agent: r.agent, method: r.method, expires: r.expires, grants: r.grants };
 }
