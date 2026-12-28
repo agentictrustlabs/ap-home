@@ -1144,7 +1144,7 @@ export async function issueWorkspaceOperatingDelegation(
 export interface SelfVaultGrantConfig {
   readonly server: string;
   readonly resources: readonly string[];
-  readonly ops: readonly ('read' | 'write')[];
+  readonly ops: readonly ('read' | 'write' | 'delete')[];
   /** The app's own signing key, when the app's agent is the one that presents this grant. Absent: the person holds it. */
   readonly delegate?: string;
 }
@@ -1193,7 +1193,7 @@ export function selfVaultCaveats(scope: { server: string; resources: readonly st
   return [
     buildCaveat(CONTRACTS.timestampEnforcer, encodeTimestampTerms(0, validUntil)),
     buildCaveat(CONTRACTS.valueEnforcer, encodeValueTerms(0n)),
-    buildVaultRecordScopeCaveat([{ server: scope.server, resources: [...scope.resources], ops: [...scope.ops] as ('read' | 'write')[] }]),
+    buildVaultRecordScopeCaveat([{ server: scope.server, resources: [...scope.resources], ops: [...scope.ops] as ('read' | 'write' | 'delete')[] }]),
   ];
 }
 

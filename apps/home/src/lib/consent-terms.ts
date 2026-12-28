@@ -101,7 +101,7 @@ export function consentLinesFor<T extends ConsentLines>(base: T, terms: ConsentT
   const add = (line: string) => { if (!t.canDo.includes(line)) t = { ...t, canDo: [...t.canDo, line] }; };
   if (terms.ask && terms.template !== 'ask-as-me') add(ASK_LINE);
   if (terms.readGrant.length) add(readLine(terms.readGrant));
-  if (terms.selfVault?.delegate) add(terms.selfVault.ops.includes('write') ? 'Read and save the records this app keeps in your own vault, and nothing else there' : 'Read the records this app keeps in your own vault, and nothing else there');
+  if (terms.selfVault?.delegate) add(terms.selfVault.ops.includes('write') ? terms.selfVault.ops.includes('delete') ? 'Read, save and remove the records this app keeps in your own vault, and nothing else there' : 'Read and save the records this app keeps in your own vault, and nothing else there' : 'Read the records this app keeps in your own vault, and nothing else there');
   return t;
 }
 

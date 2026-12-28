@@ -69,7 +69,7 @@ export interface RelyingApp {
   self_vault_grant?: {
     server: string;
     resources: string[];
-    ops: ('read' | 'write')[];
+    ops: ('read' | 'write' | 'delete')[];
     /** The app's own registered key, when its agent presents the grant to the vault itself (it signs every request).
      *  Absent: the grant names the person, and only something acting as the person can use it. */
     delegate?: string;

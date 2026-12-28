@@ -315,7 +315,7 @@ const faithImpact: WhiteLabelConfig = {
       ask_delegate: '0x1118623077cca9a36591e7c2fa3ac6cd8ed3aa91',
       ask_with_login: true,
       // Plain connect grants access to the member’s own church records, never an org vault.
-      self_vault_grant: { server: VAULT_SERVER_ID, resources: ['vault:church.*'], ops: ['read', 'write'], delegate: '0x1118623077cca9a36591e7c2fa3ac6cd8ed3aa91' },
+      self_vault_grant: { server: VAULT_SERVER_ID, resources: ['vault:church.*'], ops: ['read', 'write', 'delete'], delegate: '0x1118623077cca9a36591e7c2fa3ac6cd8ed3aa91' },
       provisioning: { communityMessaging: false },
       standingGrant: 'with-self-vault',
     },
