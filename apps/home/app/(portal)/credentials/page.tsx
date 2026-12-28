@@ -1,4 +1,5 @@
 'use client';
+import { withPersonalSection } from '../../../src/components/portal/AgentHome';
 // Your badges — the verifiable credentials your agent holds (the person's page; an organization's is
 // `org/[org]/credentials`). Read from your own vault over your session and from your Library.
 import { useMemo } from 'react';
@@ -13,7 +14,7 @@ import { listPersonRecords, readPersonRecord } from '../../../src/profile-store'
 import { libraryBadgeReader } from '../../../src/lib/credential-badge-sources';
 import { Empty } from '../../../src/ui';
 
-export default function CredentialsPage() {
+function CredentialsPage() {
   const { session, agentAddress } = useSession();
   const token = session?.token ?? null;
   const sources = useMemo<BadgeSources | null>(() => {
@@ -35,3 +36,5 @@ export default function CredentialsPage() {
     </SectionShell>
   );
 }
+
+export default withPersonalSection('credential', CredentialsPage);

@@ -380,7 +380,8 @@ export function subjectAuditSink(env: Env): AuditSink {
 }
 
 export { SessionStoreDO };
-export { HomePrivateAgentAccount } from "./private-agent-account.js";
+import { forwardPerson, selectsPersonSession } from './person-interactions.js';
+export { HomePrivateAgentAccount, HomePrivateAgentProof } from "./private-agent-account.js";
 export { A2aTaskDO } from './a2a-task-do.js';
 export { InteractionsDO } from './interactions-do.js';
 export { HuddleRoomDO } from './huddle-room-do.js';
@@ -467,6 +468,7 @@ export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberHom
   INFERENCE_APP_KEY?: string;
   /** Spec 434 §10.2 — the estate's heartbeat to its town: the one token the town holds; the estate's id as the town lists it. */
   TOWN_HEARTBEAT_TOKEN?: string;
+  PERSON_ACCESS?: import('@ap-home/shared/person-access').PersonAccessGate;
   ESTATE_ID?: string;
   /** From the declaration: whether demo people may act here. */
   DEMO_PERSONAS_ENABLED?: string;
@@ -11372,6 +11374,9 @@ app.all('/interactions/:principal/:op', async (c) => {
   // `internal.*` ops are the in-Worker delivery channel (spec 322 W3f) — never routable from outside.
   if (op.startsWith('internal.')) return c.json({ ok: false, error: 'internal op' }, 403);
   const stub = c.env.INTERACTIONS.get(c.env.INTERACTIONS.idFromName(principal));
+  if (selectsPersonSession(c.req.raw)) {
+    return forwardPerson(c.req.raw, c.env, principal, op, req => stub.fetch(req));
+  }
   // RAW body passthrough — the bridge-HMAC ops hash the exact received bytes (SEC-010); any
   // re-serialization here would invalidate every Home-server signature.
   return stub.fetch(new Request(`https://do/interactions/${principal}/${op}`, {

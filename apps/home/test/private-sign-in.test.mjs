@@ -15,9 +15,22 @@ async function browserBundle() {
       import { createRoot } from 'react-dom/client';
       import { EmailAuthCard } from './src/components/portal/EmailAuthCard';
       import { PrivateAgentSignIn } from './src/components/PrivateAgentSignIn';
-      import { AgentHome } from './src/components/portal/AgentHome';
+      import { ReservedGate, withPersonalSection } from './src/components/portal/AgentHome';
+      import { SessionProvider, useSession } from './src/context/session';
+      import HomeDashboard from './app/(portal)/page';
+      const ordinary = () => { throw Error('Ordinary page mounted in a reserved session'); };
+      const routes = {'/':HomeDashboard, '/security':withPersonalSection('security',ordinary),
+        '/settings':withPersonalSection('setting',ordinary), '/library':withPersonalSection('note',ordinary)};
+      function RoutedPage() {
+        const {reserved, session, profile, agentAddress, agentDeployed} = useSession();
+        if (!reserved || session || profile || reserved.agent!==agentAddress || agentDeployed)
+          throw Error('Private and normal sessions crossed');
+        const Page=routes[location.pathname]??ordinary;
+        return <Page/>;
+      }
       const root = createRoot(document.getElementById('root'));
-      root.render(document.body.hasAttribute('data-reserved') ? <AgentHome/> : location.pathname === '/' ? <EmailAuthCard/> : <PrivateAgentSignIn/>);
+      root.render(document.body.hasAttribute('data-reserved') ? <ReservedGate><RoutedPage/></ReservedGate>
+        : location.pathname === '/' ? <SessionProvider><EmailAuthCard/></SessionProvider> : <PrivateAgentSignIn/>);
     `},
     platform:'browser',bundle:true,write:false,jsx:'automatic',loader:{'.css':'empty'},
     define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},
@@ -28,19 +41,30 @@ async function browserBundle() {
         export const usePathname=()=>location.pathname, useSearchParams=()=>new URLSearchParams(location.search);
         export function SidebarFootMenu(){ throw Error('ordinary user menu'); }
       `}));
-      b.onResolve({filter:/\/(session|WorkingBar|onboarding|connect-client|chain-ready|domain|profile-store|whitelabel\/config|passkey|chain|wallet|remote-signer)$/},
+      b.onResolve({filter:/\/(WorkingBar|onboarding|connect-client|chain-ready|domain|whitelabel\/config|passkey|chain|wallet|remote-signer|server-client|estate-credentials-client|sso-cookie|oidc-clients|ensure-playbook|persona-custody|treasury-birthright|naming-price|rooted-naming|home-routing|reverse-name|PersonalEmailCredentials|CredentialRequests|TodayView|stewardship|csrf)$/},
         x=>x.path.startsWith('.') ? {path:'fixture',namespace:'test'} : undefined);
       b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:`
-        function forbidden(){ throw Error('Unexpected ordinary Home session or deployment'); }
-        export const useSession=()=>({openSession:forbidden}), WorkingBar=()=>null,
+        function forbidden(){ window.unexpectedOrdinary=true; throw Error('Unexpected ordinary Home session or deployment'); }
+        export const WorkingBar=()=>null, PersonalEmailCredentials=forbidden, CredentialRequests=forbidden, TodayView=forbidden,
+          AUD='fixture', cacheConnectionCustodian=forbidden, declareEstate=forbidden, listManagedAgents=forbidden,
+          exchangeCode=forbidden, estateCredentialsBegun=forbidden, finishEstateCredentials=forbidden,
+          requestEstateCredentials=forbidden, parseAgentSubdomain=forbidden, setSsoCookie=forbidden,
+          readSsoCookie=()=>null, clearSsoCookie=forbidden, isAllowedRelyingOrigin=forbidden,
+          clientAllowsRedirect=forbidden, clientAllowsTemplate=forbidden, getClient=forbidden,
+          ensurePlaybook=forbidden, activateInteractionsIfNeeded=forbidden, activateVaultIfNeeded=forbidden,
+          flushPendingPlaneGrants=forbidden, personPlanesInPlace=forbidden, moveStewardedAgents=forbidden,
+          refreshStewardedGrantCoverage=forbidden, resolveVia=forbidden, isDemoCustodyHome=forbidden,
+          ensurePersonTreasury=forbidden,isPricedTld=forbidden,namesRoot=forbidden,OWNER_CHOOSES_HOME_ROUTE=false,
+          PRIVATE_HOME_CREDENTIALS=true, ESTATE_NAME='fixture', NEW_PERSON_TLD='person', EXPLORER='',
+          reverseAgentName=forbidden, stewardedThings=forbidden, csrfHeaders=forbidden, ensureCsrfToken=forbidden,
           secureHomeNoName=async (auth, opts)=>window.performSetup ? window.performSetup(auth,opts) : forbidden(),
           personPlanesComing=forbidden,signHashFor=forbidden,
-          DEPLOYMENT_EPOCH='fixture1', SESSION_KEY='test-session', forgetActingAsReturn=()=>{},
+          DEPLOYMENT_EPOCH='fixture1',
           bootstrapWithPasskey=forbidden,bootstrapWithWallet=forbidden,deriveEoaSa=forbidden,
           derivePasskeySa=forbidden,isAgentDeployed=forbidden,passkeyLogin=forbidden,siweLogin=forbidden,
           addPasskeyCredential=forbidden,claimName=forbidden,fetchProfile=async token=>window.profile ? window.profile(token) : forbidden(),chainReady=()=>{},
-          CENTRAL_AUTH_DOMAIN='home.example.test', nameLabel=forbidden,seedImpactProfileFields=forbidden,
-          whitelabel={brand:{name:'Home'},footer:{credit:'',links:[]},onboarding:{credentialMethods:['email']}},
+          CENTRAL_AUTH_DOMAIN='home.example.test', nameLabel=forbidden,
+          whitelabel={brand:{name:'Home'},copy:{portalYouLabel:'Person'},footer:{credit:'',links:[]},onboarding:{credentialMethods:['email']}},
           loadPasskey=()=>null,registerPasskey=forbidden,signWithPasskey=forbidden,
           CHAIN_ID=34348,connectWallet=forbidden,personalSign=forbidden,remoteSignerActive=()=>false,
           isRemotePersonaSession=()=>false;
@@ -48,6 +72,32 @@ async function browserBundle() {
     }}],
   });
   return outputFiles[0].text;
+}
+
+async function personalRead(route,agent,calls,enabled) {
+  const r=route.request(), path=new URL(r.url()).pathname;
+  const headers=await r.allHeaders();
+  assert.equal(headers['x-home-private'],'reserved-v1');
+  assert.equal(headers['x-home-agent'],agent);
+  assert.equal(headers.authorization,undefined);
+  assert.equal(headers.origin,'https://home.example.test');
+  const prefix='/a2a/interactions/'+agent+'/';
+  assert.ok(path.startsWith(prefix));
+  const op=path.slice(prefix.length);
+  const body=r.postDataJSON();
+  calls.push(op);
+  if (op==='profile.status') {
+    assert.deepEqual(body,{});
+    return route.fulfill({json:{op,enabled,expires:enabled?Math.floor(Date.now()/1000)+60:null}});
+  }
+  if (op==='record.get') {
+    assert.ok(enabled,'no profile read before approval');
+    assert.deepEqual(body,{recordType:'impact-profile'});
+    return route.fulfill({json:{ok:true,revision:1,record:{v:1,contact:{firstName:'Sample',lastName:'agent'}}}});
+  }
+  assert.equal(op,'personal.record');
+  assert.deepEqual(body,{command:{action:'list',kind:'setting'}});
+  return route.fulfill({json:{op,result:{...body.command,records:[]}}});
 }
 
 test('one verified email opens Today or the explicit private page without provisioning or a second code', async t => {
@@ -68,6 +118,7 @@ test('one verified email opens Today or the explicit private page without provis
         const reserved = path !== '/private-agent' && (await r.allHeaders()).cookie;
         return route.fulfill({contentType:'text/html', body:'<body'+(reserved?' data-reserved':'')+'><div id="root"></div></body>'});
       }
+      if (path.startsWith('/a2a/')) return personalRead(route,agent,calls,false);
       const body=r.postDataJSON(), headers=await r.allHeaders();
       if (path==='/connect/private-agent') {
         assert.equal(headers['x-home-private'],'reserved-v1');
@@ -75,11 +126,6 @@ test('one verified email opens Today or the explicit private page without provis
         calls.push(body.action);
         if (body.action==='summary') return route.fulfill({json:{action:'summary',agent,method:'email',
           expires:Math.floor(Date.now()/1000)+60,chainId:34348,grants:[]}});
-        if (body.action==='list') {
-          assert.equal(headers['x-home-agent'],agent);
-          assert.ok(['profile','setting'].includes(body.kind));
-          return route.fulfill({json:{action:'list',kind:body.kind,records:[]}});
-        }
         if (body.action==='logout') return route.fulfill({json:{action:'logout'},headers:{
           'set-cookie':'__Host-ap-private=; Secure; HttpOnly; Path=/; Max-Age=0; SameSite=Strict'}});
 
@@ -128,7 +174,9 @@ test('one verified email opens Today or the explicit private page without provis
       await page.addScriptTag({content:script});
       await expect(page.getByTestId('email-auth-input')).toBeVisible();
     }
-    assert.deepEqual(calls,['/connect/email/start','/connect/email/verify','summary',...(explicit?[]:['list','list']),'logout']);
+    assert.deepEqual(calls.slice(0,3),['/connect/email/start','/connect/email/verify','summary']);
+    assert.deepEqual(calls.slice(3,-1).sort(),explicit?[]:['personal.record','profile.status']);
+    assert.equal(calls.at(-1),'logout');
     assert.deepEqual(errors,[]);
     await page.close();
   }
@@ -200,7 +248,7 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
     await click('Verify and deploy');
     if (outcome === 'verified') {
       await page.waitForURL(origin+'/you');
-      assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('test-session'))),
+      assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('agenticprimitives:demo-sso:session'))),
         {token:'setup-token',via:'email',deploymentEpoch:'fixture1'});
       assert.deepEqual(calls,['summary','/connect/email/start','/connect/email/verify','deploy','confirmed','logout']);
     } else {
@@ -229,8 +277,12 @@ test('private Home isolates normal routes and clears data on session changes, ex
     if (url.origin!==origin) { errors.push('external URL'); return route.abort(); }
     if (req.method()==='GET') return route.fulfill({contentType:'text/html',
       body:'<body data-reserved><div id="root"></div></body>'});
+    if (url.pathname.startsWith('/a2a/')) {
+      assert.ok(accepted,'no profile or record access after refusal');
+      return personalRead(route,agent,calls,true);
+    }
     if (url.pathname!=='/connect/private-agent') {errors.push('wrong path'); return route.abort();}
-    const {action,kind}=req.postDataJSON();
+    const {action}=req.postDataJSON();
     calls.push(action);
     const headers=await req.allHeaders();
     assert.equal(headers.authorization,undefined);
@@ -238,16 +290,20 @@ test('private Home isolates normal routes and clears data on session changes, ex
     if (!accepted) return route.fulfill({status:403,json:{}});
     if (action==='summary') return route.fulfill({json:{action,agent,method:'email',
       expires:Math.floor(Date.now()/1000)+seconds,chainId:34348,grants:[]}});
-    if (action==='list') {
-      assert.equal(headers['x-home-agent'],agent);
-      return route.fulfill({json:{action,kind,records:kind==='profile' ? [
-        {title:'Sample agent',revision:1,id:crypto.randomUUID()},
-      ]:[]}});
-    }
     errors.push(action);
     return route.abort();
   });
+  // A previous ordinary sign-in might still be stored on this origin.
+  // No reserved route can restore it, use it for a request or replace it.
+  const stored=JSON.stringify({token:'earlier-token',via:'email',deploymentEpoch:'fixture1'});
+  await page.addInitScript(value=>localStorage.setItem('agenticprimitives:demo-sso:session',value),stored);
+  const checkIsolation=async()=>{
+    assert.deepEqual(await page.evaluate(()=>[
+      localStorage.getItem('agenticprimitives:demo-sso:session'),Boolean(window.unexpectedOrdinary),
+    ]),[stored,false]);
+  };
   const open=async path=>{
+    if (page.url().startsWith(origin)) await checkIsolation();
     await page.goto(origin+path);
     await page.addScriptTag({content:script});
   };
@@ -274,5 +330,6 @@ test('private Home isolates normal routes and clears data on session changes, ex
   await expect(page.getByText(/Sign in again to continue/)).toBeVisible();
   await expect(page.getByTestId('personal-home')).toHaveCount(0);
   assert.deepEqual(errors,[]);
-  assert.ok(calls.every(action=>['summary','list'].includes(action)));
+  await checkIsolation();
+  assert.ok(calls.every(action=>['summary','personal.record','profile.status','record.get'].includes(action)));
 });

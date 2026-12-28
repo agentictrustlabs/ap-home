@@ -1,10 +1,12 @@
 'use client';
 
 import { SkeletonRows } from '../../../ui';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import {
   loadImpactProfile,
+  loadReservedImpactProfile,
+  saveReservedImpactProfile,
   persistContact,
   PROFILE_FIELDS,
   contactFieldFilled,
@@ -18,6 +20,8 @@ import {
 } from '../../../profile-store';
 import { useSession } from '../../../context/session';
 import { saveProfileForm } from '../../../home/profile-harness';
+import { disablePersonProfile, enablePersonProfile, personProfileEnabled } from '../../../home/person-interactions';
+import { LegacyPersonalProfile } from '../AgentRecordsLegacy';
 import { activateInteractionsIfNeeded, resolveVia, isKmsVia } from '../../../home/onboarding';
 import { BusyButton } from '../../shared/BusyButton';
 import { LocationFields } from './LocationFields';
@@ -39,7 +43,15 @@ export function PersonalInfoPanel({
   onSaved?: (contact: ImpactContactProfile) => void;
   onNeedsVaultKey?: () => void;
 }) {
-  const { session, profile: homeProfile, refreshPersonName } = useSession();
+  const { session, reserved, profile: homeProfile, refreshPersonName } = useSession();
+  const readGeneration = useRef(0);
+  const [revision, setRevision] = useState<number | null>(null);
+  const [approvalNeeded, setApprovalNeeded] = useState(false);
+  const [confirmOff, setConfirmOff] = useState(false);
+  const [turningOff, setTurningOff] = useState(false);
+  const [reloadRequired, setReloadRequired] = useState(false);
+  const reservedAgent = reserved?.agent;
+  const invalidSession = !!reserved && (!!session || agentAddress?.toLowerCase() !== reserved.agent || !!requiredKeys || !!appLabel);
   const [stored, setStored] = useState<ImpactStoredProfile | null>(null);
   const [contact, setContact] = useState<ImpactContactProfile>({});
   const [loading, setLoading] = useState(true);
@@ -62,16 +74,41 @@ export function PersonalInfoPanel({
   // Silent on KMS homes (server-signed); wallet/passkey need a user gesture, so callers that aren't
   // already inside a click gate on isKmsVia before calling this to avoid a blocked popup.
   const enableInteractions = useCallback(async (): Promise<boolean> => {
-    if (!agentAddress) return false;
+    if (!agentAddress || reservedAgent) return false;
     const via = resolveVia(homeProfile?.credential, session?.via);
     const auth = session?.token ? { token: session.token } : undefined;
     try { return (await activateInteractionsIfNeeded(agentAddress, via, auth)).ok; }
     catch { return false; }
-  }, [agentAddress, homeProfile?.credential, session?.via, session?.token]);
+  }, [agentAddress, reservedAgent, homeProfile?.credential, session?.via, session?.token]);
 
   const load = useCallback(async (autoEnable: boolean): Promise<void> => {
-    if (!agentAddress) return;
+    if (!agentAddress || invalidSession) return;
     setLoading(true); setNeedsVaultKey(false); setNeedsInteractions(false); setLoadError(null);
+    setSavedNotice(null); setReloadRequired(false);
+    if (reservedAgent) {
+      const generation = ++readGeneration.current;
+      const current = () => generation === readGeneration.current;
+      setRevision(null);
+      setApprovalNeeded(false);
+      try {
+        const enabled = await personProfileEnabled(reservedAgent);
+        if (!current()) return;
+        if (!enabled) {
+          setApprovalNeeded(true);
+          return;
+        }
+        const result = await loadReservedImpactProfile(reservedAgent);
+        if (!current()) return;
+        setStored(result.profile);
+        setContact(result.profile.contact ?? {});
+        setRevision(result.revision);
+      } catch {
+        if (current()) setLoadError('Home could not read this profile. Check your session and try again.');
+      } finally {
+        if (current()) setLoading(false);
+      }
+      return;
+    }
     try {
       const p = await loadImpactProfile(agentAddress);
       setStored(p); setContact(p.contact ?? {});
@@ -92,9 +129,51 @@ export function PersonalInfoPanel({
         }
       } else { setLoadError('Could not load your profile from your encrypted vault.'); }
     } finally { setLoading(false); }
-  }, [agentAddress, homeProfile?.credential, session?.via, session?.token, onNeedsVaultKey, enableInteractions]);
+  }, [agentAddress, reservedAgent, invalidSession, homeProfile?.credential, session?.via, session?.token, onNeedsVaultKey, enableInteractions]);
 
-  useEffect(() => { void load(true); }, [load]);
+  useEffect(() => {
+    void load(true);
+    return () => { ++readGeneration.current; };
+  }, [load]);
+
+  // Reserved owners make one explicit decision per session. A failure
+  // never switches transport or starts a normal enrollment ceremony.
+  async function approve() {
+    if (!reserved || invalidSession || enabling) return;
+    setEnabling(true);
+    setLoadError(null);
+    try {
+      const generation = readGeneration.current;
+      await enablePersonProfile(reserved);
+      if (generation === readGeneration.current) await load(false);
+    } catch {
+      setLoadError('Access was not confirmed. You can try again or leave Profile closed.');
+    } finally {
+      setEnabling(false);
+    }
+  }
+
+  async function turnOff() {
+    if (!reserved || invalidSession || turningOff || submitting) return;
+    setTurningOff(true);
+    setLoadError(null);
+    setSavedNotice(null);
+    try {
+      await disablePersonProfile(reserved.agent);
+      ++readGeneration.current;
+      setRevision(null);
+      setStored(null);
+      setContact({});
+      setApprovalNeeded(true);
+      setConfirmOff(false);
+      setReloadRequired(false);
+      void refreshPersonName();
+    } catch {
+      setLoadError('Home could not confirm that access ended. Try again or sign out.');
+    } finally {
+      setTurningOff(false);
+    }
+  }
 
   // User-gesture enable (wallet/passkey): the click satisfies the WebAuthn/wallet activation requirement.
   const handleEnableInteractions = useCallback(async (): Promise<void> => {
@@ -117,23 +196,45 @@ export function PersonalInfoPanel({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!agentAddress || missingRequired.length > 0) return;
+    if (!agentAddress || invalidSession || submitting || turningOff || confirmOff || missingRequired.length > 0 ||
+        (reserved && (revision === null || reloadRequired))) return;
     setSubmitting(true);
     setSavedNotice(null);
     setLoadError(null);
     try {
       const savedContact = persistContact(contact);
       const next: ImpactStoredProfile = { v: 1, contact: savedContact, attestations: stored?.attestations };
-      // Spec 361 I4 — through the capability the Ask uses, where this estate has one (profile-harness.ts). The document,
-      // location included, is written first: the capability MERGES, so the other order would overwrite the merge.
-      await saveProfileForm({ person: agentAddress, profile: next, session });
+      if (reserved) {
+        if (revision === null) return;
+        const { personProfileContact } = await import('@ap-home/shared/person-profile');
+        if (!personProfileContact.safeParse(savedContact).success) {
+          setLoadError('Check your entries. Each single-line field holds up to 256 characters, and About you holds 300.');
+          return;
+        }
+        const email = savedContact.email?.trim();
+        if (email) {
+          const { readValue } = await import('@agenticprimitives/ontology');
+          if (!readValue('EmailAddress', email).ok) {
+            setLoadError('Enter a complete email address, such as name@example.org.');
+            return;
+          }
+        }
+        const nextRevision = await saveReservedImpactProfile(reserved.agent, next, revision);
+        setRevision(nextRevision);
+      } else {
+        // Spec 361 I4. Store the document before the harness merges the editable scalars.
+        await saveProfileForm({ person: agentAddress, profile: next, session });
+      }
       setStored(next);
-      setContact(savedContact);
+      setContact(current => current === contact ? savedContact : current);
       setSavedNotice('Saved to your encrypted vault');
-      onSaved?.(savedContact);
+      if (!reserved) onSaved?.(savedContact);
       void refreshPersonName();
     } catch (err) {
-      if (err instanceof VaultKeyUnauthorizedError) {
+      if (reserved) {
+        setReloadRequired(true);
+        setLoadError('Save unconfirmed. Copy your changes before reloading. Someone may have edited the profile or your access may have expired.');
+      } else if (err instanceof VaultKeyUnauthorizedError) {
         setNeedsVaultKey(true);
         onNeedsVaultKey?.();
       } else if (err instanceof InteractionsNotEnabledError) {
@@ -150,7 +251,12 @@ export function PersonalInfoPanel({
     }
   }
 
+  if (invalidSession) {
+    return <div className="settings-banner settings-banner--error" role="alert">This profile is unavailable for the current session.</div>;
+  }
+
   if (loading) {
+    if (reserved) return <><p role="status">Checking profile access…</p><SkeletonRows rows={4} /></>;
     // STRUCTURE FIRST (owner, 2026-10-02): say WHY the wait (the encrypted-vault read) and skeleton the fields, so
     // the form reads as loading rather than a bare line.
     return (
@@ -159,6 +265,34 @@ export function PersonalInfoPanel({
         <SkeletonRows rows={4} />
       </>
     );
+  }
+
+  const stopAccess = reserved && !approvalNeeded && <div className="settings-field">
+    {confirmOff ? <>
+      <p>Turn off Home’s access to your profile for this session? Saved details stay in your vault. Unsaved edits will be discarded.</p>
+      <button className="btn" type="button" disabled={turningOff} onClick={()=>void turnOff()}>
+        {turningOff ? 'Turning off…' : 'Confirm turn off'}
+      </button>
+      <button className="btn ghost" type="button" disabled={turningOff} onClick={()=>setConfirmOff(false)}>Cancel</button>
+    </> : <button className="btn ghost" type="button" disabled={submitting} onClick={()=>setConfirmOff(true)}>Turn off profile access</button>}
+  </div>;
+
+  if (reserved && revision === null) {
+    return <div className="settings-banner settings-banner--info"><div>
+      {approvalNeeded && <>
+        <strong>Allow Home to read and update your profile?</strong>
+        <p>For up to 15 minutes during this session, Home can read and save your photo, description, name,
+          contact information, location and organization in your vault. Your agent uses its A2A connection and
+          account setup details to verify this permission.</p>
+        <p>After deployment, apps with existing Home grants may read the fields those grants cover.
+          This approval shares no information with other apps and does not deploy the account.</p>
+      </>}
+      {loadError && <p role="alert">{loadError}</p>}
+      <button type="button" className="btn-primary" disabled={enabling || turningOff || confirmOff} onClick={()=>void (approvalNeeded ? approve() : load(false))}>
+        {enabling ? 'Requesting access…' : approvalNeeded ? 'Allow for this session' : 'Retry'}
+      </button>
+      {stopAccess}
+    </div></div>;
   }
 
   if (needsVaultKey) {
@@ -203,15 +337,18 @@ export function PersonalInfoPanel({
   return (
     <form className="settings-form" onSubmit={(e) => void handleSubmit(e)}>
       {loadError && <div className="settings-banner settings-banner--error" role="alert">{loadError}</div>}
+      {reloadRequired && <button className="btn-ghost" type="button" disabled={confirmOff || turningOff} onClick={()=>void load(false)}>Discard changes and reload</button>}
       {savedNotice && <div className="settings-banner settings-banner--success" role="status">✓ {savedNotice}</div>}
 
       {/* The photo is not asked for by a relying app's handoff, so it shows only on the person's own profile. */}
       {!requiredKeys && agentAddress && (
         <ProfilePhoto
           address={agentAddress}
+          stageOnly={!!reserved}
           name={[contact.firstName, contact.lastName].filter(Boolean).join(' ') || homeProfile?.name || ''}
           photo={contact.photo ?? null}
           onChange={(photo) => {
+            setSavedNotice(null);
             setContact((c) => { const n = { ...c }; if (photo) n.photo = photo; else delete n.photo; return n; });
           }}
         />
@@ -270,11 +407,21 @@ export function PersonalInfoPanel({
         />
       ))}
 
+      {reserved && (
+        <LegacyPersonalProfile
+          agent={reserved.agent}
+          onCopyAbout={!contact.about && !submitting && !reloadRequired && !confirmOff ? about => {
+            setContact(c => c.about ? c : { ...c, about });
+            setSavedNotice(null);
+          } : undefined}
+        />
+      )}
       <div className="settings-form-footer">
-        <button type="submit" className="btn-primary" style={{ width: 'auto' }} disabled={submitting || missingRequired.length > 0}>
+        <button type="submit" className="btn-primary" style={{ width: 'auto' }} disabled={submitting || reloadRequired || confirmOff || turningOff || missingRequired.length > 0}>
           {submitting ? 'Saving…' : 'Save'}
         </button>
       </div>
+      {stopAccess}
     </form>
   );
 }

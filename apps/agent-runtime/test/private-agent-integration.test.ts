@@ -10,6 +10,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { buildMessage } from '@agenticprimitives/connect-auth/siwe';
 import { LocalAesProvider } from '@agenticprimitives/key-custody';
 import type { SealedEnvelope } from '@agenticprimitives/vault';
+import { personProfileDigest, type PersonCommand } from '@ap-home/shared/person-access';
 import type { PrivateAgentAction, PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import { createPrivateAgentGate, type PrivateAgentPorts } from '../src/private-agent-gate.js';
 import { privateAgentVault } from '../src/private-agent-vault.js';
@@ -69,6 +70,14 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
           cmd.action !== 'list' || cmd.kind !== 'note') return null;
       return emptyNotes;
     };
+    vault.profile = async ({ owner, enrollment, expires, command, authorization }) => {
+      // The Vault suite checks real storage. Here, a second read-only proof
+      // verifies that all three methods authorize the same exact resource.
+      const plan = (await vault.read(owner, enrollment) as { plan: Parameters<PrivateAgentPorts['reader']['verify']>[0]['plan'] }).plan;
+      return expires > chain.clock.now && command.op === 'record.get' &&
+        await reader.verify({ plan, purpose: 'delegation-grant', digest: personProfileDigest(authorization.grant),
+          wrapper: authorization.wrapper }) ? { ok: true, revision: 0, record: null } : null;
+    };
     const iss = 'https://home.example', aud = 'demo-sso';
     const custody = { ...audit.env, A2A_CUSTODY_ROOT_KEY: root, A2A_CUSTODY_KMS_BACKEND: 'local-aes',
       A2A_ALLOW_LOCAL_MASTER_KEY: 'false', A2A_KMS_BACKEND: 'agentic-kms', A2A_RELAYER_KMS_BACKEND: 'agentic-kms' };
@@ -101,7 +110,8 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
       if (!session || session.agent !== input.agent || session.method !== input.proof.kind)
         throw Error('Sign-in rejected for ' + input.proof.kind);
       const { agent } = session;
-      return { agent, act: (command: PrivateAgentAction) => gate.act({ iss, chainId, agent, session: session.session, command }) };
+      return { agent, act: (command: PrivateAgentAction) => gate.act({ iss, chainId, agent, session: session.session, command }),
+        interact: (command: PersonCommand) => gate.interact({ iss, chainId, agent, session: session.session, command }) };
     };
     const start = await client.getBlock({ blockTag: 'latest' });
     const setupWrites = writes; // The local test manager has been deployed.
@@ -135,6 +145,22 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     const common = await email(1);
     expect((await Promise.all([gate.open(common), gate.open(common)])).filter(Boolean).length).toBe(1);
     for (const who of [maya, pk, siwe]) expect(await who.act(listNotes)).toEqual(emptyNotes);
+    const profile = { op: 'record.get', recordType: 'impact-profile' } as const;
+    for (const who of [maya, pk, siwe]) {
+      expect(await who.interact(profile)).toBeNull();
+      const prepared = await who.interact({ op: 'profile.prepare' });
+      if (!prepared || !('op' in prepared) || prepared.op !== 'profile.prepare') throw Error('Review not created');
+      expect(prepared.digest).toBe(personProfileDigest(prepared.grant));
+      expect(prepared.grant.controller).toBe(who === siwe ? lower(eoa.address) : null);
+      const signature = who === pk ? await passkey.signDigest(prepared.digest) :
+        who === siwe ? await eoa.signMessage({ message: { raw: prepared.digest } }) : undefined;
+      const approve = { op: 'profile.enable', nonce: prepared.grant.nonce, confirm: true, ...(signature && { signature }) } as const;
+      expect(await who.interact(approve)).toMatchObject({ op: 'profile.enable', enabled: true });
+      expect(await who.interact(approve)).toBeNull();
+      expect(await who.interact(profile)).toEqual({ ok: true, revision: 0, record: null });
+      expect(await who.interact({ op: 'profile.disable' })).toMatchObject({ enabled: false });
+      expect(await who.interact(profile)).toBeNull();
+    }
     const archive = { iss, chainId, agent: maya.agent, command: listNotes };
     expect(await gate.archive!(archive)).toBeNull();
     type Person = Awaited<ReturnType<typeof open>>;

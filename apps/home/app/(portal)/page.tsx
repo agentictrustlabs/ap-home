@@ -2,6 +2,7 @@
 // TODAY at `/` — spec 398 §4.2: the outcome-led first page (what needs my decision · what is active · what
 // finished · what next), in a fixed order, then who you are and what you steward (the map this page used to be).
 // The gate guarantees an authed session here.
+import { PersonalShortcuts } from '../../src/components/portal/AgentHome';
 import { useSession } from '../../src/context/session';
 import { PersonalEmailCredentials } from '../../src/components/portal/PersonalEmailCredentials';
 import { CredentialRequests } from '../../src/components/portal/CredentialRequests';
@@ -30,13 +31,14 @@ const STEWARD_ICON: Record<string, typeof BuildingIcon> = {
 };
 
 export default function HomeDashboard() {
-  const { agentName, agentAddress, session, profile } = useSession();
-  const things = stewardedThings();
-  const avatarUrl = useAvatar(agentAddress ? personAvatarKey(agentAddress) : null);
+  const { agentName, agentAddress, session, profile, reserved, personName } = useSession();
+  const things = reserved ? [] : stewardedThings();
+  const avatarUrl = useAvatar(!reserved && agentAddress ? personAvatarKey(agentAddress) : null);
 
   return (
     <div className="dashboard">
-      <PageHead title="Today" description={<>What needs you, what is in motion, what finished — and who you are in the {whitelabel.brand.community}.</>} />
+      <PageHead title="Today" description={reserved ? undefined : <>What needs you, what is in motion, what finished — and who you are in the {whitelabel.brand.community}.</>} />
+      {reserved ? <PersonalShortcuts session={reserved} /> : <>
       {session?.fresh && (
         <div className="welcome-banner" role="status">
           <strong>{whitelabel.copy.portalWelcome}{agentName ? `, ${agentName}` : ''}</strong>
@@ -47,21 +49,22 @@ export default function HomeDashboard() {
       {(session?.via === 'email' || profile?.credential === 'email') && <PersonalEmailCredentials onConnect />}
       <CredentialRequests />
       <TodayView scope={{ kind: 'person' }} />
+      </>}
 
       <Section title="You" aside={<a href="/profile">Edit your profile →</a>}>
         <Card>
           <div style={{ display: 'flex', gap: 'var(--sp-4)', alignItems: 'center', flexWrap: 'wrap' }}>
             <Avatar name={agentName ?? 'You'} imageUrl={avatarUrl} size={48} />
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div className="ui-card-title">{agentName ?? 'Your home'}</div>
+              <div className="ui-card-title">{personName ?? agentName ?? 'Your home'}</div>
               <div className="ui-meta" style={{ display: 'flex', alignItems: 'center', gap: '.3rem' }}>{whitelabel.copy.portalYouLabel} · secured <CheckIcon size={13} style={{ color: 'var(--color-sage-600, #16a34a)' }} /></div>
             </div>
-            {agentAddress && <AddressChip address={agentAddress} />}
+            {agentAddress && <AddressChip address={agentAddress} withName={!reserved} />}
           </div>
           <div style={{ marginTop: 'var(--sp-3)' }}>
             <KeyValue rows={[
-              ['access', profile?.access === 'standard' ? 'Standard' : 'Full access'],
-              ...(agentAddress ? [['on chain', <ExplorerLink address={agentAddress} label="explorer ↗" />] as [React.ReactNode, React.ReactNode]] : []),
+              ['access', reserved ? 'Personal' : profile?.access === 'standard' ? 'Standard' : 'Full access'],
+              ...(reserved ? [['account', 'Undeployed'] as [string, string]] : agentAddress ? [['on chain', <ExplorerLink address={agentAddress} label="explorer ↗" />] as [React.ReactNode, React.ReactNode]] : []),
             ]} />
           </div>
         </Card>
@@ -69,6 +72,7 @@ export default function HomeDashboard() {
 
       {/* spec 257 — the "Claim your public name" card lives on the Naming Service tab (/naming),
           not the home page (its ClaimNameCard surfaces the nameless→named choice there). */}
+      {!reserved && <>
       <Section title={whitelabel.copy.portalManageHeading}>
         <div className="manage-grid">
           {things.map((t) => {
@@ -109,6 +113,7 @@ export default function HomeDashboard() {
           )}
         </div>
       </Section>
+      </>}
     </div>
   );
 }

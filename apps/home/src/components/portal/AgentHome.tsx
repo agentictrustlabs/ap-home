@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode, type ComponentType } from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import type { Hex } from 'viem';
@@ -10,14 +10,13 @@ import { verificationElapsed, signalPrivateChange } from '../../lib/private-sign
 import { listRecords, RECORD_CHANGE } from '../../home/agent-records';
 import { CHAIN_ID } from '../../lib/chain';
 import { whitelabel } from '../../whitelabel/config';
-import { Button, Card, Chip, ErrorNote, LinkButton, PageHead, ReadyProvider, Section, Toolbar } from '../../ui';
+import { Button, Card, Chip, ErrorNote, LinkButton, PageHead, Section, Toolbar } from '../../ui';
 import { BrandShield } from '../shared/BrandShield';
-import { HomeFooter } from '../shared/HomeFooter';
+import { useSession, ReservedSessionProvider } from '../../context/session';
+import { PortalFrame } from './PortalFrame';
 import { BotIcon, CheckCircleIcon, DatabaseIcon, HistoryIcon, HomeIcon, IdCardIcon, LinkIcon, LockIcon,
   SearchIcon, SettingsIcon, ShieldIcon, UserIcon, MailIcon, ChevronRightIcon } from '../shared/Icons';
 import { PrivateAgentActions } from '../PrivateAgentActions';
-import { PortalBottomNav } from './PortalBottomNav';
-import { PortalSidebar } from './PortalSidebar';
 import { AgentRecords } from './AgentRecords';
 import { AgentCredentials } from './AgentCredentials';
 import { AgentIdentity, AgentSettings, PersonalSearch, type Shortcut } from './AgentHomeTools';
@@ -48,9 +47,9 @@ const groups: NavGroup[] = [
 const tabs = [today, task, note, credential];
 const agentLabel = (agent: string) => agent.slice(0, 6) + '…' + agent.slice(-4);
 
-// Do not mount ordinary page children, even briefly. They assume an AgentSession
-// and may begin provisioning, session exchange or credential delivery on mount.
-export function AgentHome() {
+// Authenticate before rendering any routed children. A stale private cookie
+// must never trigger the ordinary session's automatic onboarding.
+export function ReservedGate({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<ReservedSession>();
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState('');
@@ -111,11 +110,13 @@ export function AgentHome() {
       <Button onClick={() => { setNotice(''); setAttempt(a => a + 1); }}>Retry</Button>
     </Toolbar></Card>
   </main>;
-  return <PersonalPortal key={session.agent} session={session} signOut={signOut} />;
+  return <ReservedSessionProvider key={session.agent} reserved={session} signOut={signOut}>
+    <PersonNavigation>{children}</PersonNavigation>
+  </ReservedSessionProvider>;
 }
 
 // The only background collection reads. Other pages request data on demand.
-function useFirst(agent: Hex, kind: 'profile' | 'setting') {
+function useFirst(agent: Hex, kind: 'setting') {
   const [value, setValue] = useState<PrivateRecordMeta | null | 'error'>();
   useEffect(() => {
     let generation = 0;
@@ -133,67 +134,16 @@ function useFirst(agent: Hex, kind: 'profile' | 'setting') {
   return value;
 }
 
-function PersonalPortal({ session, signOut }: { session: ReservedSession; signOut: () => void }) {
+// Only these routes have session-aware pages. In particular, never mount
+// enrollment, app approval or custody screens from a deep link in this mode.
+const available = new Set([...groups.flatMap(group => group.items.map(i => i.href)), '/agent', '/records']);
+function PersonNavigation({ children }: { children: ReactNode }) {
+  const { reserved, personName: name, signOut } = useSession();
   const pathname = usePathname();
   const params = useSearchParams();
-  const { agent } = session;
-  const [copied, setCopied] = useState('');
-  const person = useFirst(agent, 'profile'), preference = useFirst(agent, 'setting');
-  const name = person && person !== 'error' ? person.title : undefined;
-  const short = agentLabel(agent);
-  const kind = (Object.keys(collections) as PrivateRecordKind[]).find(k => collections[k].href === pathname);
-  function page() {
-    if (params.size > 0) return <Unavailable request />;
-    if (kind === 'credential') return <>
-      <PageHead title="Credentials" description="Store a private copy or inspect what another app is asking for." />
-      <AgentCredentials agent={agent} chainId={CHAIN_ID} />
-    </>;
-    if (kind === 'setting') return <AgentSettings agent={agent} current={preference} />;
-    if (pathname === '/contacts') return <AgentRecords agent={agent} kind="contact" />;
-    if (kind) return <AgentRecords key={agent + kind} agent={agent} kind={kind} />;
-    if (pathname === '/security' || pathname === '/agent') return <AgentIdentity session={session} />;
-    if (pathname === '/search' || pathname === '/records') return <PersonalSearch agent={agent} collections={collections} />;
-    if (pathname === '/grants') return <>
-      <PageHead title="Grants" description="Manage one-time access to your display name." />
-      <PrivateAgentActions method={session.method} agent={agent} defaultName={name} />
-    </>;
-    if (pathname !== '/' && pathname !== '/you') return <Unavailable />;
-    const shortcuts: Record<Shortcut, NavItem> = { Tasks: task, Library: note, Contacts: contact, Credentials: credential };
-    const favorite = preference && preference !== 'error' ? Object.values(shortcuts).find(x => x.label === preference.title) : undefined;
-    const actions = [task, note, contact, credential, grants, playbook];
-    if (favorite) actions.unshift(...actions.splice(actions.indexOf(favorite), 1));
-    return <>
-      <PageHead title="Today" description={new Intl.DateTimeFormat(undefined, { dateStyle: 'full' }).format(new Date())}
-        actions={<Link href="/search" prefetch={false} className="ui-btn ui-btn--secondary"><SearchIcon size={16} /> Search</Link>} />
-      <Card className="personal-overview">
-        <div className="personal-greeting"><span className="personal-mark"><LockIcon size={20} /></span>
-          <div><h2>{name ? <>Welcome, <bdi>{name}</bdi></> : 'Your personal Home'}</h2>
-          <p>Your agent is ready. You can work here without deploying its account.</p></div>
-        </div>
-        <Toolbar>
-          <Link href="/profile" prefetch={false} className="ui-btn ui-btn--primary">{person === null ? 'Set up profile' : 'View profile'}</Link>
-          <Link href="/security" prefetch={false} className="ui-btn ui-btn--secondary">Agent details</Link>
-        </Toolbar>
-        {session.elapsedMs !== undefined && <p className="ui-row-meta" role="status">Verified and opened in {(session.elapsedMs / 1000).toFixed(2)} seconds.</p>}
-      </Card>
-      {(person === 'error' || preference === 'error') && <ErrorNote>Some personal details could not be loaded. Refresh to retry.</ErrorNote>}
-      <Section title="Quick access">
-        <div className="personal-shortcuts">{actions.map(({ Icon, href, label }) =>
-          <Link key={href} prefetch={false} href={href} className="ui-card">
-            <Icon size={21} /><span>{label}</span><ChevronRightIcon size={16} />
-          </Link>)}</div>
-      </Section>
-      <Section title="Your agent">
-        <Card><Toolbar><Chip tone="ok">Private</Chip><bdi>{short}</bdi><Button size="sm" onClick={async () => {
-            try { await navigator.clipboard.writeText(agent); setCopied('Address copied.'); }
-            catch { setCopied('Open Agent details to select your address.'); }
-          }}>Copy address</Button><span role="status">{copied}</span></Toolbar>
-          <p>You choose what to share. Your display name and notes stay private when you save them.</p>
-        </Card>
-      </Section>
-    </>;
-  }
-  return <div className="portal-root personal-home" data-testid="personal-home">
+  if (!reserved) return null;
+  const short = agentLabel(reserved.agent);
+  return <PortalFrame reserved groups={groups} tabs={tabs} personName={name} topbar={
     <header className="portal-topbar">
       <div className="portal-topbar-l"><Link className="portal-brand" href="/" prefetch={false} aria-label="Today">
         <BrandShield size={26} /><span className="portal-brand-name">{whitelabel.brand.name}</span>
@@ -203,13 +153,73 @@ function PersonalPortal({ session, signOut }: { session: ReservedSession; signOu
         <Button size="sm" onClick={signOut}>Sign out</Button>
       </div>
     </header>
-    <div className="portal-body">
-      <PortalSidebar groups={groups} footer={<Link href="/security" prefetch={false} className="nav-item">
-        <LockIcon size={17} />Private · {short}</Link>} />
-      <main className="portal-main"><ReadyProvider key={pathname}>{page()}</ReadyProvider><HomeFooter /></main>
-    </div>
-    <PortalBottomNav tabs={tabs} groups={groups} />
-  </div>;
+  } footer={<Link href="/security" prefetch={false} className="nav-item">
+    <LockIcon size={17} />Private · {short}</Link>}>
+    {params.size ? <Unavailable request /> : available.has(pathname) ? children : <Unavailable />}
+  </PortalFrame>;
+}
+
+// Each page chooses its supported operations before mounting hooks that
+// depend on a regular session. The URL, navigation and router stay the same.
+type PersonalSection = Exclude<PrivateRecordKind, 'profile'> | 'security' | 'grants' | 'search';
+export function withPersonalSection(section: PersonalSection, Connected: ComponentType) {
+  return function SessionPage() {
+    const { reserved, personName } = useSession();
+    if (!reserved) return <Connected />;
+    const { agent, method } = reserved;
+    switch (section) {
+      case 'credential': return <>
+        <PageHead title="Credentials" description="Store a private copy or inspect what another app is asking for." />
+        <AgentCredentials agent={agent} chainId={CHAIN_ID} />
+      </>;
+      case 'setting': return <PersonalSettings />;
+      case 'security': return <AgentIdentity session={reserved} />;
+      case 'search': return <PersonalSearch agent={agent} collections={collections} />;
+      case 'grants': return <>
+        <PageHead title="Grants" description="Manage one-time access to your display name." />
+        <PrivateAgentActions method={method} agent={agent} defaultName={personName ?? undefined} />
+      </>;
+      default: return <AgentRecords key={agent + section} agent={agent} kind={section} />;
+    }
+  };
+}
+
+export function PersonalSettings() {
+  const { reserved } = useSession();
+  return reserved ? <Preferences agent={reserved.agent} /> : null;
+}
+function Preferences({ agent }: {agent: Hex}) {
+  const current = useFirst(agent, 'setting');
+  return <AgentSettings agent={agent} current={current} />;
+}
+
+export function PersonalShortcuts({ session }: { session: ReservedSession }) {
+    const { personName: name } = useSession();
+    const preference = useFirst(session.agent, 'setting');
+    const shortcuts: Record<Shortcut, NavItem> = { Tasks: task, Library: note, Contacts: contact, Credentials: credential };
+    const favorite = preference && preference !== 'error' ? Object.values(shortcuts).find(x => x.label === preference.title) : undefined;
+    const actions = [task, note, contact, credential, grants, playbook];
+    if (favorite) actions.unshift(...actions.splice(actions.indexOf(favorite), 1));
+    return <>
+      <Card className="personal-overview">
+        <div className="personal-greeting"><span className="personal-mark"><LockIcon size={20} /></span>
+          <div><h2>{name ? <>Welcome, <bdi>{name}</bdi></> : 'Your agent'}</h2>
+          <p>You can use your profile and personal records now. Your account stays undeployed.</p></div>
+        </div>
+        <Toolbar>
+          <Link href="/profile" prefetch={false} className="ui-btn ui-btn--primary">{!name ? 'Set up profile' : 'View profile'}</Link>
+          <Link href="/security" prefetch={false} className="ui-btn ui-btn--secondary">Agent details</Link>
+        </Toolbar>
+        {session.elapsedMs !== undefined && <p className="ui-row-meta" role="status">Verified and opened in {(session.elapsedMs / 1000).toFixed(2)} seconds.</p>}
+      </Card>
+      {preference === 'error' && <ErrorNote>Some personal details could not be loaded. Refresh to retry.</ErrorNote>}
+      <Section title="Quick access">
+        <div className="personal-shortcuts">{actions.map(({ Icon, href, label }) =>
+          <Link key={href} prefetch={false} href={href} className="ui-card">
+            <Icon size={21} /><span>{label}</span><ChevronRightIcon size={16} />
+          </Link>)}</div>
+      </Section>
+    </>;
 }
 
 function Unavailable({ request }: { request?: boolean }) {

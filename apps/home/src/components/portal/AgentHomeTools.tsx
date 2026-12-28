@@ -95,7 +95,7 @@ export function AgentSettings({ agent, current }: { agent: Hex; current: Private
     </Section>
     <Section title="Your data">
       <List>
-        <Row title={<Link prefetch={false} href="/profile">Profile</Link>} meta="Edit your private display name and details." />
+        <Row title={<Link prefetch={false} href="/profile">Profile</Link>} meta="Edit your name and contact details." />
         <Row title={<Link prefetch={false} href="/records">Personal records</Link>} meta="Find saved items. Open their collections to export or remove them." />
         <Row title={<Link prefetch={false} href="/security">Security</Link>} meta="See sign-in details, identifiers and account options." />
       </List>

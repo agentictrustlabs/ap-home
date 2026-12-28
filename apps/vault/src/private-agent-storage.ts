@@ -10,13 +10,16 @@ import { sealEnvelope, openEnvelope } from '@agenticprimitives/vault';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { addr, enrolled, signedGrant, privateRecordCommand, privateRecordKind, privateRecordCapacity, privateRecord,
   type PrivateRecordCommand, type PrivateRecordMeta, type PrivateRecordReply } from '@ap-home/shared/private-agent';
+import { personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
+import type { PersonProfileReply } from '@ap-home/shared/person-profile';
+import { accessProfile, validProfileAccess, type ProfileEnv } from './person-profile-vault.js';
 import { z } from 'zod';
 import { keccak256, sha256, stringToHex, type Hex } from 'viem';
 import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import { withPosture } from './audit-posture.js';
 import { createD1AuditSink, getVaultObjectRowAny, putVaultObjectRowGuarded, VaultRevConflictError, type VaultObjectRow } from './db.js';
 
-type Env = AkcsEnv & {
+type Env = AkcsEnv & ProfileEnv & {
   DB: D1Database; CHAIN_ID: string; ESTATE_ID?: string; DELEGATION_MANAGER: string;
   ALLOWED_METHODS_ENFORCER: string; ALLOWED_TARGETS_ENFORCER: string; TIMESTAMP_ENFORCER: string;
   DEMO_VAULT_PROVISION_ENABLED?: string; DEMO_VAULT_PROVISION_SKIP_PROOF?: string;
@@ -65,6 +68,11 @@ function scoped(env: Env, owner: Hex, id: Hex) {
           (record.method === 'email') !== !!record.custody || accountDigest(record) !== id)
         throw Error('private_vault_plan');
       return record;
+    }
+    const access = personProfileAccess.safeParse(raw);
+    if (access.success) {
+      if (accountDigest(access.data) !== id || !validProfileAccess(env, owner, access.data)) throw Error('profile_access_invalid');
+      return access.data;
     }
     const record = signedGrant.parse(raw);
     const enforcers = {
@@ -193,10 +201,20 @@ function scoped(env: Env, owner: Hex, id: Hex) {
         saved.crypto_meta !== JSON.stringify(sealed.envelope.crypto) || !fresh()) return null;
     return { action: 'save', kind, record };
   }
-  return { read, put, personal };
+  async function profile(input: PersonProfileRequest) {
+    const pin = enrolled.parse(await read());
+    return accessProfile(env, input, wrapper, pin);
+  }
+  return { read, put, personal, profile };
 }
 
 export class HomePrivateAgentVault extends WorkerEntrypoint<Env> {
+  async profile(raw: PersonProfileRequest): Promise<PersonProfileReply | null> {
+    try {
+      const input = personProfileRequest.parse(raw);
+      return await scoped(this.env, input.owner, input.enrollment).profile(input);
+    } catch { return null; }
+  }
   async personal(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null> {
     try { return await scoped(this.env, owner, enrollment).personal(expires, cmd); } catch { return null; }
   }

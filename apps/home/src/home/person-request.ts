@@ -1,0 +1,20 @@
+import { addr } from '@ap-home/shared/private-agent';
+import { checkedPersonReply, personCommand, type PersonCommand } from '@ap-home/shared/person-access';
+import type { Hex } from 'viem';
+import { PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER } from '../lib/private-sign-in';
+
+/** Same person A2A ingress as deployed Home. The cookie selects no other service or resource. */
+export async function requestPerson(agent: Hex, input: PersonCommand) {
+  const principal = addr.parse(agent.toLowerCase());
+  const cmd = personCommand.parse(input);
+  const { op, ...body } = cmd;
+  const response = await fetch(`/a2a/interactions/${principal}/${op}`, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
+    headers: { 'content-type': 'application/json', [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN, 'x-home-agent': principal },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw Error('person_request_refused');
+  const reply = checkedPersonReply(cmd, await response.json());
+  if (!reply) throw Error('person_reply_mismatch');
+  return reply;
+}

@@ -206,12 +206,12 @@ function Gate({ children }: { children: ReactNode }) {
   );
 }
 
-const AgentHome = dynamic(() => import('../../src/components/portal/AgentHome').then(m => m.AgentHome), {
+const ReservedGate = dynamic(() => import('../../src/components/portal/AgentHome').then(m => m.ReservedGate), {
   ssr: false, loading: () => <FullBleedSpinner />,
 });
 
 export default function PortalLayout({ privateView, children }: { privateView: boolean; children: ReactNode }) {
-  if (privateView) return <AgentHome />;
+  if (privateView) return <ReservedGate>{children}</ReservedGate>;
   return (
     <SessionProvider>
       <Gate>{children}</Gate>

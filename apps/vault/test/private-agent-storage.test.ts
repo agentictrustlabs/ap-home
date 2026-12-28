@@ -2,7 +2,14 @@
 // guarded writes. Only the remote key-service transport is replaced in-process.
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
-import { keccak256, type Hex } from 'viem';
+import { decodeFunctionData, keccak256, parseAbi, recoverMessageAddress, type Hex } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { buildVaultKeyAuthorization, buildVaultKeyVerifier, resolvePersonVault, verifyAndStoreBinding } from '../src/vault-key.js';
+import { akcsVaultKeyRef, selectVaultKeyProvider } from '@agenticprimitives/key-custody';
+import { personProfileDigest, personProfileTerms, type PersonProfileRequest } from '@ap-home/shared/person-access';
+import { checkedPersonProfileReply, personProfileCommand } from '@ap-home/shared/person-profile';
+import { createDemoVault } from '../src/vault.js';
+import { agenticKmsConfig } from '../src/akcs.js';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { HomePrivateAgentVault } from '../src/private-agent-storage.js';
@@ -35,16 +42,16 @@ const grantFor = () => {
   return { delegate, grant, created, expires, salt, signature: '0x0102', entitlement: '0x0304', displayName: 'Original name' };
 };
 
-function setup(testChain = chainId) {
+function setup(testChain = chainId, tenant = service.ESTATE_ID) {
   const { db, sqlite } = migratedD1();
-  const vault = (override = {}) => new HomePrivateAgentVault({} as ExecutionContext, { ...service, DB: db, ...override });
+  const vault = (override = {}) => new HomePrivateAgentVault({} as ExecutionContext, { ...service, AKCS_TENANT_ID: tenant, ESTATE_ID: tenant, DB: db, ...override });
   const keys = new Map<string, string>(), calls: string[] = [];
   const wraps = new Map<string, { keyId: string; aad: string; plaintextDataKey: string }>();
   const state = { failure: false, level: 'CVM_WRAPPED' };
   const random = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const headers = new Headers(init.headers);
-    if (!url.startsWith(host + '/') || init.redirect !== 'manual' || headers.get('x-akcs-tenant-id') !== service.ESTATE_ID ||
+    if (!url.startsWith(host + '/') || init.redirect !== 'manual' || headers.get('x-akcs-tenant-id') !== tenant ||
         !headers.has('x-akcs-body-sha256') || !headers.has('idempotency-key')) throw Error('unapproved request');
     const req = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
     calls.push(url.slice(host.length));
@@ -60,10 +67,13 @@ function setup(testChain = chainId) {
     const aad = JSON.stringify(req.aadContext);
     if (url === host + '/v1/data-keys/generate') {
       const keyId = keys.get(req.purpose);
-      if (!keyId || req.aadContext.owner !== 'eip155:' + testChain + ':' + req.purpose.slice('vault-kek:'.length) ||
-          !(/^(private-agent:0x[a-f0-9]{64}|vault:content\.artifact\.private-home\.[a-z]+\.[a-f0-9-]{36})$/.test(req.aadContext.resource)) ||
-          req.aadContext.classification !== 'secret.high')
-        throw Error('bad context');
+      const address = req.purpose.slice('vault-kek:'.length);
+      const privateStorage = req.aadContext.owner === 'eip155:' + testChain + ':' + address &&
+        /^(private-agent:0x[a-f0-9]{64}|vault:content\.artifact\.private-home\.[a-z]+\.[a-f0-9-]{36})$/.test(req.aadContext.resource) &&
+        req.aadContext.classification === 'secret.high';
+      const contact = tenant === 'ap1-estate' && req.aadContext.owner === address &&
+        req.aadContext.resource === 'vault:impact-profile' && req.aadContext.classification === 'internal';
+      if (!keyId || (!privateStorage && !contact)) throw Error('bad context');
       const wrappedDataKey = random(), plaintextDataKey = random();
       wraps.set(wrappedDataKey, { keyId, aad, plaintextDataKey });
       return Response.json({ keyId, keyVersion: 1, protectionLevel: state.level, wrappedDataKey, plaintextDataKey });
@@ -77,7 +87,7 @@ function setup(testChain = chainId) {
   });
   const rows = () => sqlite.prepare('SELECT * FROM vault_objects').all();
   const audit = () => sqlite.prepare('SELECT * FROM audit_events').all();
-  return { vault, sqlite, keys, calls, state, rows, audit };
+  return { db, vault, sqlite, keys, calls, state, rows, audit };
 }
 afterEach(() => vi.unstubAllGlobals());
 
@@ -261,4 +271,220 @@ it('permits only the same enrolled agent to read a deployed archive through the 
   expect(await gate.archive({ ...archived, chainId: 1 })).toBeNull();
   ledger.exec('UPDATE private_agent_pins SET frozen=1');
   expect(await gate.archive(archived)).toBeNull();
+});
+
+const contactRead = { op: 'record.get', recordType: 'impact-profile' } as const;
+const nextContact = (revision = 0) => ({ ...contactRead, op: 'record.put', revision,
+  record: { v: 1, contact: { firstName: 'Jules', about: 'New bio' } } } as const);
+const profileResource = personProfileTerms.resource;
+
+async function profileFixture(t: { onTestFinished(fn: () => void): void }) {
+  const file = new URL('../../agent-runtime/test/private-agent-storage-fixture.ts', import.meta.url);
+  const { settings, fixture } = await import(/* @vite-ignore */ file.href);
+  const ledger = new DatabaseSync(':memory:'), tenant = 'ap1-estate';
+  const f = setup(settings.chainId, tenant);
+  t.onTestFinished(() => { ledger.close(); f.sqlite.close(); });
+  const checks = { deny: false, deployed: false, onState: undefined as (() => void) | undefined };
+  const verify = vi.fn(async (proof: { purpose: string; digest: Hex }) =>
+    !checks.deny && proof.purpose === 'delegation-grant' && source.service.verify(proof));
+  const proofReader = { verify, async state(address: Hex) {
+    checks.onState?.();
+    return checks.deployed ? 'deployed' : source.service.state(address);
+  }};
+  const config = { CHAIN_ID: String(settings.chainId), VAULT_KEY_SERVER_DELEGATE: personProfileTerms.delegate,
+    PRIVATE_AGENT_ACCOUNT: proofReader };
+  const vault = f.vault(config);
+  const source = fixture(ledger, vault);
+  const person = await source.person(owner);
+  const profile = vi.spyOn(vault, 'profile');
+  expect(await person.interact(contactRead)).toBeNull();
+  expect(profile).not.toHaveBeenCalled();
+  const approved = await person.interact({ op: 'profile.prepare' });
+  expect(approved?.op).toBe('profile.prepare');
+  expect(await person.interact({ op: 'profile.enable', nonce: approved.grant.nonce, confirm: true }))
+    .toEqual({ op: 'profile.enable', enabled: true, expires: approved.grant.expires });
+  const get = () => person.interact(contactRead);
+  const put = (revision = 0) => person.interact(nextContact(revision));
+  const request = (): PersonProfileRequest => profile.mock.calls.at(-1)![0];
+  const key = selectVaultKeyProvider({ kmsKeyRef: akcsVaultKeyRef(owner), agenticKms: agenticKmsConfig({
+    ...service, AKCS_TENANT_ID: tenant,
+  }) });
+  // Use the production ordinary Vault adapter as the other side of the envelope test.
+  const standard = createDemoVault(f.db, key);
+  return { ...f, gate: vault, config, get, put, request, checks, standard, verify, person, source };
+}
+
+it('keeps the exact canonical contact document accessible after deployment without promoting legacy private records', async t => {
+  const f = await profileFixture(t);
+  expect(await f.get()).toEqual({ ok: true, revision: 0, record: null });
+  const { enrollment, authorization } = f.request();
+  expect(f.verify).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'delegation-grant',
+    digest: personProfileDigest(authorization.grant), wrapper: authorization.wrapper }));
+  const privateDoc = freshRecord();
+  expect(await f.gate.personal(owner, enrollment, authorization.grant.expires,
+    { action: 'save', kind: 'profile', record: privateDoc })).toMatchObject({ action: 'save' });
+  const writes = await Promise.all([f.put(), f.put()]);
+  expect(writes.filter(Boolean)).toEqual([{ ok: true, revision: 1 }]);
+  expect(await f.put()).toBeNull();
+  expect(await f.get()).toEqual({ ok: true, revision: 1, record: nextContact().record });
+  f.checks.deployed = true;
+  expect(await f.get()).toBeNull();
+  expect(await f.put(1)).toBeNull();
+  expect(await f.standard.read({ owner, resource: profileResource })).toMatchObject({
+    owner, classification: 'internal', data: nextContact().record,
+  });
+  expect(f.rows().filter(row => row.owner_address === owner)).toHaveLength(1);
+  expect(f.rows().filter(row => row.classification === 'secret.high')).toHaveLength(3);
+  expect([...f.keys.keys()]).toEqual(['vault-kek:' + owner]);
+  expect(await f.gate.personal(owner, enrollment, authorization.grant.expires,
+    { action: 'get', kind: 'profile', id: privateDoc.id })).toMatchObject({ record: { body: privateDoc.body } });
+  const stored = JSON.stringify([f.rows(), f.audit()]);
+  for (const hidden of [authorization.wrapper, 'Jules', 'New bio', privateDoc.body]) expect(stored).not.toContain(hidden);
+});
+
+it('projects known fields only and preserves existing attestations, extensions and revisions', async t => {
+  const f = await profileFixture(t);
+  const keep = { attestations: { accepted: { signature: 'secret evidence' } }, other: { schema: 2 } };
+  const prior = { v: 1 as const, contact: { firstName: 'Sam', phone: '555-5555', futureField: 'private' }, ...keep };
+  await f.standard.write({ owner, resource: profileResource, data: prior });
+  expect(await f.get()).toEqual({ ok: true, revision: 1, record: { v: 1, contact: { firstName: 'Sam', phone: '555-5555' } } });
+  const request = f.request();
+  expect(await f.gate.profile({ ...request, command: { ...nextContact(1), record: prior } })).toBeNull();
+  expect(await f.put(1)).toEqual({ ok: true, revision: 2 });
+  expect((await f.standard.read({ owner, resource: profileResource }))?.data).toEqual({
+    v: 1, ...keep, contact: { ...nextContact().record.contact, futureField: 'private' },
+  });
+  await f.standard.write({ owner, resource: profileResource, data: null });
+  expect(await f.get()).toBeNull();
+  expect(await f.put(0)).toBeNull();
+  expect(await f.put(2)).toBeNull();
+  expect(await f.standard.read({ owner, resource: profileResource })).toBeNull();
+});
+
+it('requires live independent verification at Vault even on a valid gate session', async t => {
+  const f = await profileFixture(t);
+  expect(await f.put()).toMatchObject({ revision: 1 });
+  const req = f.request(), { grant } = req.authorization;
+  for (const changes of [{ owner: delegate }, { enrollment: hash(2) }, { expires: grant.expires + 60 },
+    { command: { ...contactRead, recordType: 'profile' } }, { command: { ...contactRead, owner } },
+    { authorization: { ...req.authorization, wrapper: '0x1234' } },
+    { authorization: { ...req.authorization, grant: { ...grant, sessionId: hash(6) } } },
+    { authorization: { ...req.authorization, grant: { ...grant, operations: ['record.get','record.put','delete'] } } },
+  ]) expect(await f.gate.profile({ ...req, ...changes } as PersonProfileRequest)).toBeNull();
+  for (const config of [{ PRIVATE_AGENT_ACCOUNT: undefined }, { VAULT_KEY_SERVER_DELEGATE: delegate }])
+    expect(await f.vault({ ...f.config, ...config }).profile(req)).toBeNull();
+  f.checks.deny = true;
+  expect(await f.get()).toBeNull();
+  expect(await f.put(1)).toBeNull();
+  f.checks.deny = false;
+  let count = 0;
+  f.checks.onState = () => { if (++count === 2) f.checks.deployed = true; };
+  expect(await f.get()).toBeNull();
+  f.checks.deployed = false;
+  expect(await f.get()).toMatchObject({ revision: 1 });
+  await f.person.interact({ op: 'profile.disable' });
+  expect(await f.get()).toBeNull();
+});
+
+it('guards writes against a binding, a prior revocation or a missing pin even while the proof is checked', async t => {
+  const f = await profileFixture(t);
+  expect(await f.get()).toMatchObject({ revision: 0 });
+  const { enrollment } = f.request();
+  const bind = () => f.sqlite.prepare(`INSERT INTO vault_key_bindings
+    (owner_address,server_id,vault_id,kms_key_ref,allowed_resources,classification_ceiling,ops,
+     expires_at,authorization_json,authorization_hash) VALUES (?,'other','other','other','[]','internal','[]','old','{}','hash')`).run(owner);
+  let count = 0;
+  f.checks.onState = () => { if (++count === 2) bind(); };
+  expect(await f.put()).toBeNull();
+  expect(await f.get()).toBeNull();
+  f.sqlite.exec('UPDATE vault_key_bindings SET revoked_at=CURRENT_TIMESTAMP');
+  expect(await f.get()).toBeNull();
+  f.sqlite.exec('DELETE FROM vault_key_bindings');
+  f.sqlite.prepare("INSERT INTO vault_key_revocations(auth_digest,owner_address,server_id) VALUES ('revoked',?,'demo-mcp')").run(owner);
+  expect(await f.put()).toBeNull();
+  f.sqlite.exec('DELETE FROM vault_key_revocations');
+  count = 0;
+  f.checks.onState = () => { if (++count === 2)
+    f.sqlite.prepare('UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource=?').run('private-agent:' + enrollment); };
+  expect(await f.put()).toBeNull();
+  expect(await f.get()).toBeNull();
+  expect(f.rows().some(row => row.owner_address === owner)).toBe(false);
+});
+
+it('rejects ambiguous profile edits and replies containing unrequested data', () => {
+  const good = nextContact(3);
+  expect(personProfileCommand.safeParse(good).success).toBe(true);
+  for (const contact of [{ firstName: 'A\nB' }, { unknown: 1 }, { location: { precision: 'country', street: 'x' } },
+    { photo: 'data:image/svg+xml;base64,dd' }, { about: 'a'.repeat(301) }, { location: { precision: 'country', country: 'US' }, city: 'Denver' }])
+    expect(personProfileCommand.safeParse({ ...good, record: { v: 1, contact } }).success).toBe(false);
+  expect(checkedPersonProfileReply(good, { ok: true, revision: 4 })).toEqual({ ok: true, revision: 4 });
+  expect(checkedPersonProfileReply(good, { ok: true, revision: 5 })).toBeNull();
+  expect(checkedPersonProfileReply(good, { ok: true, revision: 4, record: good.record })).toBeNull();
+  expect(checkedPersonProfileReply(contactRead, { ok: true, revision: 1, record: null })).toBeNull();
+  expect(checkedPersonProfileReply(contactRead, { ok: true, revision: 0 })).toBeNull();
+});
+
+it('stops at expiration, refuses damaged rows and never treats key failure as absence', async t => {
+  const f = await profileFixture(t);
+  expect(await f.put()).toMatchObject({ revision: 1 });
+  const request = f.request();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000 * request.expires);
+  try {
+    expect(await f.gate.profile(request)).toBeNull();
+    expect(await f.gate.read(owner, accountDigest(request.authorization))).toBeNull();
+  } finally { clock.mockRestore(); }
+  f.state.failure = true;
+  expect(await f.get()).toBeNull();
+  f.state.failure = false;
+  f.sqlite.prepare("UPDATE vault_objects SET ciphertext_b64='AAAA' WHERE owner_address=?").run(owner);
+  expect(await f.get()).toBeNull();
+  expect(await f.put(1)).toBeNull();
+  expect(f.rows().find(row => row.owner_address === owner)?.rev).toBe(0);
+});
+
+it('requires a fresh ordinary VaultKeyBinding after deployment and opens the same envelope through that binding', async t => {
+  const f = await profileFixture(t);
+  expect(await f.put()).toMatchObject({ revision: 1 });
+  const prior = f.request();
+  f.checks.deployed = true;
+  expect(await f.get()).toBeNull();
+  const env = { ...service, ...f.config, DB: f.db, ESTATE_ID: 'ap1-estate', AKCS_TENANT_ID: 'ap1-estate',
+    RPC_URL: 'https://chain.example.test', UNIVERSAL_SIGNATURE_VALIDATOR: address(7) };
+  expect(await resolvePersonVault(env, owner)).toBeNull();
+  const key = privateKeyToAccount(generatePrivateKey());
+  const keysOnly = globalThis.fetch;
+  // Simulated deployment with a new current custodian. Exercise the regular
+  // ERC-1271 and manager dispatch with actual approval signatures and D1.
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (new URL(url).origin !== env.RPC_URL) return keysOnly(url, init);
+    const { id, method, params } = JSON.parse(String(init.body));
+    const answer = (result: string) => Response.json({ jsonrpc: '2.0', id, result });
+    if (method === 'eth_getCode' && params[0].toLowerCase() === owner) return answer('0x6001');
+    if (method !== 'eth_call') throw Error('unexpected method');
+    if (params[0].to.toLowerCase() === manager) return answer('0x' + '00'.repeat(32));
+    if (params[0].to.toLowerCase() !== owner) throw Error('unexpected account');
+    const { args } = decodeFunctionData({ abi: parseAbi(['function isValidSignature(bytes32,bytes) view returns (bytes4)']),
+      data: params[0].data });
+    const signer = await recoverMessageAddress({ message: { raw: args[0] }, signature: args[1] }).catch(() => null);
+    return answer((signer === key.address ? '0x1626ba7e' : '0xffffffff') + '00'.repeat(28));
+  });
+  const params = { owner, vaultId: 'demo-mcp', kmsKeyRef: akcsVaultKeyRef(owner), serverKey: personProfileTerms.delegate,
+    allowedResources: [profileResource], classificationCeiling: 'internal', ops: ['read','write'] as ('read'|'write')[],
+    expiresAt: new Date(Date.now() + 3600000).toISOString(), salt: 7n };
+  const { authorization, digest } = buildVaultKeyAuthorization(env, params);
+  const bind = (signature: Hex) => verifyAndStoreBinding(env, { ...params, authorization: { ...authorization, signature } });
+  expect((await bind(prior.authorization.wrapper)).ok).toBe(false);
+  expect(await bind(await key.signMessage({ message: { raw: digest } }))).toEqual({ ok: true });
+  const regular = await resolvePersonVault(env, owner);
+  if (!regular) throw Error('ordinary binding unavailable');
+  const canRead = (resource: string) => buildVaultKeyVerifier(env).verify({
+    binding: regular.binding, authorization: regular.authorization, now: new Date(),
+    request: { vaultId: 'demo-mcp', serverId: 'demo-mcp', ownerPersonSA: owner, resource, op: 'read', classification: 'internal' },
+  });
+  expect((await canRead('vault:other')).ok).toBe(false);
+  expect((await canRead(profileResource)).ok).toBe(true);
+  expect((await regular.vault.read({ owner, resource: profileResource }))?.data).toEqual(nextContact().record);
+  expect(f.rows().filter(row => row.owner_address === owner)).toHaveLength(1);
+  f.checks.deployed = false;
+  expect(await f.gate.profile(prior)).toBeNull();
 });

@@ -631,6 +631,12 @@ class_name = "AuthorityReads"
 tag = "v3"
 new_sqlite_classes = ["AuthorityReads"]
 
+# Verification only. No custodian or signing methods on this entrypoint.
+[[env.ap1-estate.services]]
+binding = "PRIVATE_AGENT_ACCOUNT"
+service = "ap1-estate-runtime"
+entrypoint = "HomePrivateAgentProof"
+
 [[env.ap1-estate.services]]
 binding = "TOWN_FINALITY"
 service = "fr-town-2-finality"

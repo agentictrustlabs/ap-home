@@ -113,6 +113,7 @@ import { wrapSessionSignature } from '@agenticprimitives/a2a';
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
 import { chainedAuditSinkFor, type ChainedSinkEnv } from './audit-chain.js';
 import { recordedEffect, requestDigestOf } from './required-audit.js';
+import { selectsPersonSession, handlePersonInteraction, personAuditFailure } from './person-interactions.js';
 import { interactionsOpClass } from './audit-classes.js';
 import { PAIRING_KEY, PAIRING_INDEX_KEY, PAIRING_TTL_MS, PAIRING_CAP, mintCode, parsePairingOptions, claim as pairingClaim, complete as pairingComplete, take as pairingTake, isExpired as pairingExpired, checkProof as pairingCheckProof, noteMiss as pairingNoteMiss, confirmationOf as pairingConfirmationOf, PAIRING_MISS_KEY, type PairingStateV1 } from './runtime-pairing.js';
 import { parseRuntimeHost, memberWakeSecret, RUNTIME_HOST_KEY, RUNTIME_WAKES_KEY, RUNTIME_WAKE_PREFIX, RUNTIME_WAKES_CAP, type WakeReceiptV1 } from './runtime-wake.js';
@@ -2963,7 +2964,7 @@ export class InteractionsDO {
     const receipt = (op === 'internal.coordination.vaultWrite' || op === 'internal.coordination.vaultRead') &&
       request.headers.get('x-ap-membership-receipt') === '1' && isInternalCall(request, this.env);
     if (parts.length !== 3 || !isInteractionsOp(op) || !/^0x[0-9a-f]{40}$/.test(principal) ||
-        (!receipt && interactionsOpClass(op) !== 'authority')) return this.handleOp(request);
+        (!receipt && !selectsPersonSession(request) && interactionsOpClass(op) !== 'authority')) return this.handleOp(request);
     const requestDigest = await requestDigestOf(await request.clone().text().catch(() => ''));
     const rec = await recordedEffect({
       sink: chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), kind: 'interactions.op',
@@ -2975,6 +2976,8 @@ export class InteractionsDO {
       ...(res.status >= 400 ? { reason: `HTTP ${res.status}` } : {}),
       context: { status: res.status },
     }));
+    // Never echo a private result or internal error if the audit did not close.
+    if (selectsPersonSession(request) && (!rec.performed || rec.auditUnrecorded)) return personAuditFailure(rec.performed);
     if (!rec.performed) return json({ ok: false, error: rec.words, code: 'audit-unrecorded' }, 503);
     if (!rec.auditUnrecorded) return rec.value;
     // The op ran and succeeded; its record did not land. Said on the answer, never hidden, never retried.
@@ -3082,6 +3085,7 @@ export class InteractionsDO {
       console.warn(`[interactions] refused ${op}: ${mine.why}`);
       return json({ error: 'this is not that principal’s object' }, 403);
     }
+    if (selectsPersonSession(request)) return handlePersonInteraction(request, this.env, principal, op);
     const rawBody = await request.text();
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(rawBody) as Record<string, unknown>; } catch { /* empty body ok */ }

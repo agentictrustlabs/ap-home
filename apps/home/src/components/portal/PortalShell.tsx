@@ -2,7 +2,7 @@
 // The authenticated portal chrome: topbar (brand + workspace switcher + identity) + sidebar
 // (desktop) / bottom-nav (mobile) + the routed section as <main>. The active WORKSPACE is
 // derived from the URL (spec 315) and scopes the left nav: person / org / connected app.
-import { HomeFooter } from '../shared/HomeFooter';
+import { PortalFrame } from './PortalFrame';
 import { useState, type ReactNode, useEffect} from 'react';
 import { ReadyProvider } from '../../ui/ready';
 import { usePathname, useSearchParams } from 'next/navigation';
@@ -20,8 +20,6 @@ import { AskFlyout } from './ask/AskFlyout';
 import { HuddleProvider } from './huddle/HuddleProvider';
 import { HuddleDock } from './huddle/HuddleDock';
 import { askIsAvailable } from '../../home/ask';
-import { PortalSidebar } from './PortalSidebar';
-import { PortalBottomNav } from './PortalBottomNav';
 import { useInboxView } from '../../home/use-inbox';
 import { nameLabel } from '../../lib/domain';
 
@@ -183,13 +181,13 @@ export function PortalShell({ children, appsBadge }: { children: ReactNode; apps
     );
   return (
     <HuddleProvider>
-    <div className="portal-root">
+    <PortalFrame groups={groups} panes={panes} tabs={tabs} workspaceName={workspaceName}
+      personName={personName ?? (agentName ? nameLabel(agentName) : null)}
+      topbar={<>
       <PortalTopbar brandName={whitelabel.brand.name} {...(canAsk ? { askOpen, onToggleAsk: () => openAsk(!askOpen) } : {})} menuOpen={menuOpen} onMenuOpenChange={(open) => { setMenuOpen(open); if (open) setAskOpen(false); }} />
       <HuddleDock nameOf={nameOfAgent} />
-      <div className="portal-body">
-        <PortalSidebar groups={groups} panes={panes} workspaceName={workspaceName} personName={personName ?? (agentName ? nameLabel(agentName) : null)} />
-        <main className="portal-main">
-          {orgStatus !== 'active' && active.kind === 'org' && (
+      </>}
+      notice={orgStatus !== 'active' && active.kind === 'org' && (
             <div
               role="status"
               style={{
@@ -203,12 +201,7 @@ export function PortalShell({ children, appsBadge }: { children: ReactNode; apps
               <a href={orgHref(active.org, 'status')}>Settings → Status</a>.
             </div>
           )}
-          <ReadyProvider key={pathname}>{children}</ReadyProvider>
-          <HomeFooter />
-        </main>
-      </div>
-      <PortalBottomNav groups={groups} tabs={tabs} panes={panes} workspaceName={workspaceName} />
-      {askOpen && canAsk && (
+      overlay={askOpen && canAsk && (
         <AskFlyout
           seed={askSeed}
           onSeedUsed={() => setAskSeed(null)}
@@ -225,7 +218,7 @@ export function PortalShell({ children, appsBadge }: { children: ReactNode; apps
           onClose={() => setAskOpen(false)}
         />
       )}
-    </div>
+    >{children}</PortalFrame>
     </HuddleProvider>
   );
 }

@@ -17,6 +17,10 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
   run('CREATE TABLE IF NOT EXISTS private_agent_sessions (id TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL)');
   run('CREATE TABLE IF NOT EXISTS private_agent_uses (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)');
   run('CREATE TABLE IF NOT EXISTS private_agent_grants (id TEXT PRIMARY KEY, account TEXT NOT NULL, recipient TEXT NOT NULL, expires INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0)');
+  // A session may have one pending review or one live profile grant. Keep
+  // the signature in the encrypted vault. A signing race cannot reactivate
+  // a withdrawn grant, even if the same person immediately prepares another.
+  run('CREATE TABLE IF NOT EXISTS private_agent_profiles (session TEXT PRIMARY KEY, nonce TEXT NOT NULL, created INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, proof TEXT)');
   run('CREATE INDEX IF NOT EXISTS private_agent_active ON private_agent_grants(account,withdrawn,expires)');
   run('CREATE INDEX IF NOT EXISTS private_agent_ttl ON private_agent_sessions(expires)');
   run('CREATE INDEX IF NOT EXISTS private_agent_replay_ttl ON private_agent_uses(expires)');
@@ -37,6 +41,34 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
     expiry(id: Hex) {
       return Number(run('SELECT expires FROM private_agent_sessions WHERE id=?', id)[0]?.expires);
     },
+    prepareProfile(id: Hex, account: Hex, plan: Hex, nonce: Hex, created: number) {
+      return db.transaction(() => session(id, account, plan) && created <= now() && created > now() - 60 &&
+        run(`INSERT INTO private_agent_profiles(session,nonce,created) VALUES (?,?,?)
+          ON CONFLICT(session) DO UPDATE SET nonce=excluded.nonce,created=excluded.created,claimed=0
+          WHERE proof IS NULL RETURNING session`, id, nonce, created).length === 1);
+    },
+    claimProfile(id: Hex, account: Hex, plan: Hex, nonce: Hex) {
+      return db.transaction(() => {
+        if (!session(id, account, plan)) return null;
+        const t = now();
+        const row = run(`UPDATE private_agent_profiles SET claimed=1 WHERE session=? AND nonce=?
+          AND claimed=0 AND proof IS NULL AND created<=? AND created>? RETURNING created`, id, nonce, t, t - 60)[0];
+        return row ? Number(row.created) : null;
+      });
+    },
+    pendingProfile(id: Hex, nonce: Hex) {
+      return run(`SELECT session FROM private_agent_profiles WHERE session=? AND nonce=?
+        AND claimed=1 AND proof IS NULL AND created>?`, id, nonce, now() - 60).length === 1;
+    },
+    enableProfile(id: Hex, account: Hex, plan: Hex, nonce: Hex, proof: Hex) {
+      return db.transaction(() => session(id, account, plan) &&
+        run(`UPDATE private_agent_profiles SET proof=? WHERE session=? AND nonce=? AND claimed=1
+          AND proof IS NULL AND created>? RETURNING session`, proof, id, nonce, now() - 60).length === 1);
+    },
+    profile(id: Hex) {
+      return run('SELECT proof FROM private_agent_profiles WHERE session=? AND proof IS NOT NULL', id)[0]?.proof;
+    },
+    disableProfile(id: Hex) { run('DELETE FROM private_agent_profiles WHERE session=?', id); },
     consume(id: Hex, actor: Hex, plan: Hex, owner: Hex, ownerPlan: Hex, grant: Hex) {
       return db.transaction(() => session(id, actor, plan) && same(owner, ownerPlan) && active(grant, owner, actor) &&
         run('UPDATE private_agent_grants SET withdrawn=1 WHERE id=? AND withdrawn=0 RETURNING id', grant).length === 1);
@@ -45,6 +77,7 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
       return db.transaction(() => {
         const t = now();
         run('DELETE FROM private_agent_uses WHERE expires<=?', t);
+        run('DELETE FROM private_agent_profiles WHERE session IN (SELECT id FROM private_agent_sessions WHERE expires<=?)', t);
         run('DELETE FROM private_agent_sessions WHERE expires<=?', t);
         if (run('SELECT id FROM private_agent_uses WHERE id=?', id).length) return false;
         run('INSERT INTO private_agent_uses VALUES (?,?)', id, t + 1800);
@@ -73,12 +106,18 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
     withdraw(grant: Hex, account: Hex) {
       return run('UPDATE private_agent_grants SET withdrawn=1 WHERE id=? AND account=? RETURNING id', grant, account).length === 1;
     },
-    logout(id: Hex) { run('DELETE FROM private_agent_sessions WHERE id=?', id); },
+    logout(id: Hex) {
+      db.transaction(() => {
+        run('DELETE FROM private_agent_sessions WHERE id=?', id);
+        run('DELETE FROM private_agent_profiles WHERE session=?', id);
+      });
+    },
     // Accessible only through separately authenticated protective maintenance.
     freeze(account: Hex) {
       db.transaction(() => {
         run('UPDATE private_agent_pins SET frozen=1 WHERE account=?', account);
         run('UPDATE private_agent_grants SET withdrawn=1 WHERE account=? OR recipient=?', account, account);
+        run('DELETE FROM private_agent_profiles WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_sessions WHERE account=?', account);
       });
     },

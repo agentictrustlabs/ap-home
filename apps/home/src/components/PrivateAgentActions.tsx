@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { addr, command, reply, privateDisplayName, type PrivateAgentAction, type PrivateGrant, type PrivateMethod } from '@ap-home/shared/private-agent';
 import { PRIVATE_AGENT_PATH, PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER } from '../lib/private-sign-in';
+import { requestPerson } from '../home/person-request';
 import { Button, Card, ErrorNote, KeyValue, Section, Toolbar } from '../ui';
 
 type Props = { defaultName?: string; agent: string; method: PrivateMethod; verifiedInitialGrants?: PrivateGrant[] };
@@ -11,6 +12,12 @@ const time = (s: number) => new Date(s * 1000).toLocaleTimeString();
 const clean = (s: string) => s.trim().toLowerCase();
 
 async function send(agent: string, action: PrivateAgentAction) {
+  if (action.action === 'delegate' || action.action === 'withdraw' || action.action === 'read') {
+    const result = await requestPerson(addr.parse(agent), { op: 'personal.grant', command: action });
+    if (!('op' in result) || result.op !== 'personal.grant') throw Error('private_action_mismatch');
+    return result.result;
+  }
+  if (action.action !== 'summary') throw Error('private_action_mismatch');
   const r = await fetch('/connect/private-agent', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
     headers: { 'content-type': 'application/json', [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN, 'x-home-agent': addr.parse(agent) },

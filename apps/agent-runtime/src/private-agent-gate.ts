@@ -1,6 +1,6 @@
 // Spec 470 T24/T25. Only a trusted broker on the configured Home can
 // attest a completed email ceremony. No public handler or arbitrary signer.
-import { hashMessage, keccak256, serializeErc6492Signature, sha256, stringToHex, toHex, type Hex } from 'viem';
+import { decodeFunctionData, parseErc6492Signature, recoverMessageAddress, hashMessage, keccak256, serializeErc6492Signature, sha256, stringToHex, toHex, type Hex } from 'viem';
 import { z } from 'zod';
 import { buildMessage, verify as verifySiwe } from '@agenticprimitives/connect-auth/siwe';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
@@ -8,6 +8,12 @@ import { accountDigest as digest } from '@agenticprimitives/verifiable-credentia
 import { addr, command, descriptor, enrolled, signedGrant, checkedPrivateRecordReply, privateRecordRead,
   type PrivateAgentGate, type PrivateMethod, type PrivateGrant, type PrivateRecordCommand, type PrivateRecordReply,
 } from '@ap-home/shared/private-agent';
+import { agentAccountFactoryAbi } from '@agenticprimitives/agent-account';
+import {
+  checkedPersonReply, personInteraction, personProfileAccess, personProfileDigest, personProfileGrant, personProfileTerms,
+  type PersonAccessGate, type PersonProfileRequest,
+} from '@ap-home/shared/person-access';
+import type { PersonProfileReply } from '@ap-home/shared/person-profile';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
 import type { PrivatePurpose } from './private-agent-ap1.js';
@@ -49,12 +55,22 @@ export interface PrivateAgentPorts {
     put(owner: Hex, id: Hex, data: object): Promise<boolean>;
     read(owner: Hex, id: Hex): Promise<unknown>;
     // Separate from the immutable plans and grants. No caller-selected paths.
+    profile?(input: PersonProfileRequest): Promise<PersonProfileReply | null>;
     personal?(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null>;
   };
   /** The resource independently enforces its own active consent and entitlement. */
   resource: { displayName(input: { owner: Hex; actor: Hex; grant: Hex; expires: number }): Promise<string | null> };
 }
-export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
+// A personal signature must come from the initial controller of the exact
+// enrolled account. No address, public key or factory call is accepted from
+// a client at review time. The independent chain reader checks this plan too.
+function originalController(plan: Plan) {
+  const call = decodeFunctionData({ abi: agentAccountFactoryAbi, data: plan.factoryCalldata });
+  if (call.functionName !== 'createAgentAccount') throw Error('private_profile_plan');
+  return call.args[0];
+}
+
+export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate & PersonAccessGate {
   const { issuer: iss, audience: aud, chainId, factory, agreementDigest, manager, reader, vault } = p;
   const enforcers = Object.freeze({ ...p.enforcers });
   const now = () => z.int().positive().parse(p.now());
@@ -98,7 +114,95 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
       check(plan, permission(plan.address, g), g.entitlement)])).every(Boolean) && now() < g.expires;
   const inScope = (q: { iss: string; chainId: number; agent: Hex }) =>
     q.iss === iss && q.chainId === chainId && addr.safeParse(q.agent).success;
-  return {
+  const gate: PrivateAgentGate & PersonAccessGate = {
+    // This operation is reachable only through the person's scoped
+    // InteractionsDO service. It is absent from the sign-in entrypoint.
+    async interact(raw) {
+      try {
+        const q = personInteraction.parse(raw);
+        if (!inScope(q)) return null;
+        const { agent, session, command: cmd } = q;
+        if (cmd.op === 'personal.record' || cmd.op === 'personal.grant') {
+          const result = await gate.act({ iss, chainId, agent, session, command: cmd.command });
+          return result && checkedPersonReply(cmd, { op: cmd.op, result });
+        }
+        const id = sessionId(agent, session), me = account(agent), pin = ledger.pin(me);
+        if (!pin || !ledger.session(id, me, hash.parse(pin.plan))) return null;
+        if (cmd.op === 'profile.disable') {
+          // An outage must not prevent protective withdrawal.
+          ledger.disableProfile(id);
+          return { op: cmd.op, enabled: false, expires: null };
+        }
+        if (!vault.profile) return null;
+        const active = await load(agent);
+        if (!active) return null;
+        const current = () => ledger.session(id, me, active.ref);
+        if (!current()) return null;
+        const expires = ledger.expiry(id);
+        const { plan, method } = active;
+        const controller = method === 'siwe-eoa' ?
+          addr.parse(originalController(plan).custodians[0]?.toLowerCase()) : null;
+        if (controller && digest({ ...scope, method, eoa: controller }) !== active.subject) return null;
+        const terms = (nonce: Hex, created: number) => personProfileGrant.parse({
+          ...personProfileTerms, operations: ['record.get','record.put'], kmsKeyRef: 'akcs:vault-kek:' + agent,
+          iss, chainId, owner: agent, enrollment: active.ref, sessionId: id, method, controller, nonce, created, expires,
+        });
+        if (cmd.op === 'profile.prepare') {
+          const grant = terms(random(), now());
+          if (!ledger.prepareProfile(id, me, active.ref, grant.nonce, grant.created)) return null;
+          return { op: cmd.op, grant, digest: personProfileDigest(grant) };
+        }
+        if (cmd.op === 'profile.enable') {
+          const created = ledger.claimProfile(id, me, active.ref, cmd.nonce);
+          if (created === null) return null;
+          const pending = () => current() && ledger.pendingProfile(id, cmd.nonce);
+          const grant = terms(cmd.nonce, created);
+          const signed = personProfileDigest(grant);
+          let signature: Hex;
+          if (method === 'email') {
+            if (cmd.signature !== undefined || !active.custody) return null;
+            const { hash, rotation, signer } = active.custody;
+            const key = await p.custodian({ hash, rotation });
+            if (key.cSub.toLowerCase() !== signer || !pending()) return null;
+            signature = await key.sign(signed, { kind: 'profile', agent, grant });
+          } else {
+            if (!cmd.signature) return null;
+            signature = cmd.signature;
+            if (method === 'passkey') {
+              const init = originalController(plan);
+              const credentialIdDigest = init.initialPasskeyCredentialIdDigest;
+              if (digest({ ...scope, method, credentialIdDigest }) !== active.subject ||
+                  !await verifyPrivatePasskey({ kind: 'passkey', signature, challenge: signed, credentialIdDigest,
+                    x: toHex(init.initialPasskeyX, { size: 32 }), y: toHex(init.initialPasskeyY, { size: 32 }) }, iss)) return null;
+            } else if (signature.length !== 132 ||
+                (await recoverMessageAddress({ message: { raw: signed }, signature })).toLowerCase() !== controller) return null;
+          }
+          const access = personProfileAccess.parse({ grant, wrapper: wrap(plan, signature) });
+          const proof = digest(access);
+          if (!pending() || !await check(plan, signed, access.wrapper, 'delegation-grant') || !pending() ||
+              !await vault.put(agent, proof, access) || await reader.state(agent) !== 'undeployed' ||
+              !ledger.enableProfile(id, me, active.ref, cmd.nonce, proof)) return null;
+          return { op: cmd.op, enabled: true, expires };
+        }
+        const saved = ledger.profile(id);
+        if (saved === undefined) return cmd.op === 'profile.status' ? { op: cmd.op, enabled: false, expires: null } : null;
+        const ref = hash.parse(saved);
+        const authorized = () => current() && ledger.profile(id) === ref;
+        const authorization = personProfileAccess.parse(await vault.read(agent, ref));
+        const { grant, wrapper } = authorization;
+        const signed = personProfileDigest(terms(grant.nonce, grant.created));
+        // Reconstruct every approved field and bind the original plan even
+        // when the vault returns syntactically valid data for another agent.
+        const signature = parseErc6492Signature(wrapper).signature;
+        if (grant.created > now() || digest(authorization) !== ref || signed !== personProfileDigest(grant) ||
+            wrap(plan, signature) !== wrapper || !authorized() ||
+            !await check(plan, signed, wrapper, 'delegation-grant') || !authorized()) return null;
+        if (cmd.op === 'profile.status') return { op: cmd.op, enabled: true, expires };
+        const answer = await vault.profile({ owner: agent, enrollment: active.ref, expires, command: cmd, authorization });
+        if (!answer || await reader.state(agent) !== 'undeployed' || !authorized()) return null;
+        return checkedPersonReply(cmd, answer);
+      } catch { return null; }
+    },
     // Only the trusted Home broker may call this after verifying a current
     // same-agent deployed custody session. The private cookie is never accepted.
     async archive(raw) {
@@ -250,4 +354,5 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
       } catch { return null; }
     },
   };
+  return gate;
 }

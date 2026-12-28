@@ -50,12 +50,13 @@ test('private import, revision checks, disclosure, agent switch and confirmed re
     const req = route.request();
     if (req.url() === origin + '/credentials') return route.fulfill({ contentType: 'text/html',
       body: '<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>' });
-    if (req.url() !== origin + '/connect/private-agent' || req.method() !== 'POST') {
+    const headers = req.headers(), owner = headers['x-home-agent'];
+    if (req.url() !== origin + '/a2a/interactions/' + owner + '/personal.record' || req.method() !== 'POST') {
       unexpected.push(req.method());
       return route.abort();
     }
-    const { action, kind, id, record, revision } = req.postDataJSON();
-    const headers = req.headers(), owner = headers['x-home-agent'];
+    const { action, kind, id, record, revision } = req.postDataJSON().command;
+    const ok = result => route.fulfill({ json: { op: 'personal.record', result } });
     assert.ok([agent, other].includes(owner));
     assert.equal(headers['x-home-private'], 'reserved-v1');
     assert.equal(kind, 'credential');
@@ -66,18 +67,18 @@ test('private import, revision checks, disclosure, agent switch and confirmed re
         const { body, ...meta } = current;
         records.push(meta);
       }
-      return route.fulfill({ json: { action, kind, records } });
+      return ok({ action, kind, records });
     }
     if (!refused && owner === agent) {
       if (action === 'save' && !current && record.revision === 0) {
         current = { ...record, revision: 1 };
-        return route.fulfill({ json: { action, kind, record: current } });
+        return ok({ action, kind, record: current });
       }
       if (current && current.id === id) {
-        if (action === 'get') return route.fulfill({ json: { action, kind, record: current } });
+        if (action === 'get') return ok({ action, kind, record: current });
         if (action === 'remove' && current.revision === revision) {
           current = undefined;
-          return route.fulfill({ json: { action, kind, id } });
+          return ok({ action, kind, id });
         }
       }
     }

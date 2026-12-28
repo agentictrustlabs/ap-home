@@ -2095,6 +2095,11 @@ id = "de3f860fc9f04dcdb1d711290dfa6e40"
 
 # A payment that leaves for another chain is carried at once, not at the relay's next minute (spec 466 L17).
 [[env.ap1-estate.services]]
+binding = "PERSON_ACCESS"
+service = "ap1-estate-private-agent"
+entrypoint = "PersonAccessGate"
+
+[[env.ap1-estate.services]]
 binding = "FEDERATION_RELAY"
 service = "ap-federation-relay"
 entrypoint = "RelayNudge"

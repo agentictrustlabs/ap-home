@@ -1,6 +1,6 @@
 // Dedicated credential, audience and cookie. A reserved session is never an
 // AgentSession, never reaches the recognition cache and has no signing API.
-import { addr, summary, command, reply, sessionParts, checkedPrivateRecordReply } from '@ap-home/shared/private-agent';
+import { addr, summary, command, reply, sessionParts } from '@ap-home/shared/private-agent';
 import type { PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import { CHAIN_ID } from '../../src/lib/chain';
 import type { FnContext } from './server-broker';
@@ -78,12 +78,9 @@ export async function readPrivateJson(request: Request, limit: number) {
 }
 
 async function parseCommand(request: Request) {
-  // A save may carry 32 KiB of UTF-8, including six-byte JSON escapes.
-  // Keep the small bound for everything else, including padded requests.
-  const limit = request.headers.has('x-home-agent') ? 200 * 1024 : 1024;
-  const { value, size } = await readPrivateJson(request, limit);
+  const { value } = await readPrivateJson(request, 1024);
   const parsed = command.parse(value);
-  if (parsed.action !== 'save' && size > 1024) throw Error('private_body');
+  if (parsed.action !== 'summary' && parsed.action !== 'logout') throw Error('use_person_interactions');
   return parsed;
 }
 
@@ -98,10 +95,6 @@ export async function privateAgentAction(ctx: FnContext): Promise<Response> {
     const expected = request.headers.get('x-home-agent');
     if (expected !== null && expected !== agent) return refused();
     const action = await parseCommand(request);
-    if (action.action !== 'summary' && action.action !== 'logout' && expected !== agent) return refused();
-    if ((action.action === 'delegate' && action.delegate === agent) || (action.action === 'read' && action.owner === agent))
-      return refused();
-
     const input = { agent, session, iss: scope.iss, chainId: CHAIN_ID, command: action };
     if (action.action === 'logout') {
       // Clear the local credential even when the service cannot confirm deletion.
@@ -116,15 +109,11 @@ export async function privateAgentAction(ctx: FnContext): Promise<Response> {
     const now = seconds();
     const fresh = (expires: number) => expires > now && expires <= now + lifetime;
     if (r.action !== action.action || JSON.stringify(r).toLowerCase().includes(session.slice(2))) return refused();
-    if ('kind' in action && !checkedPrivateRecordReply(action, r)) return refused();
     if (r.action === 'summary' && (r.chainId !== CHAIN_ID || r.agent !== agent || !fresh(r.expires) ||
         (r.method !== 'email' && r.grants.length > 0) ||
         r.grants.some(g => g.delegate === agent || !fresh(g.expires)) ||
         new Set(r.grants.map(g => g.grant)).size !== r.grants.length ||
         new Set(r.grants.map(g => g.delegate)).size !== r.grants.length)) return refused();
-    if (r.action === 'delegate' && (action.action !== 'delegate' || r.record.delegate !== action.delegate ||
-        !fresh(r.record.expires))) return refused();
-    if (r.action === 'read' && !r.displayName.trim()) return refused();
     return result(r);
   } catch { return refused(); }
 }

@@ -1,5 +1,6 @@
 // A named, private RPC service of the existing AP1 runtime. The binding
 // cannot return a secret or sign caller-provided bytes. No public handler.
+import { personProfileDelegate } from '@ap-home/shared/person-access';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { chainedAuditSinkFor } from './audit-chain.js';
 import { custodyDerivationOpts, type AkcsEnv } from './akcs.js';
@@ -57,6 +58,8 @@ export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements Ac
     try {
       const subject = principal.parse(raw), intent = purpose.parse(input);
       const now = () => Math.floor(Date.now() / 1000);
+      if (intent.kind === 'profile' && this.env.INTERACTIONS_SERVICE_SA?.toLowerCase() !== personProfileDelegate)
+        throw Error('private_profile_delegate');
       const digest = messageFor(subject, intent, now());
       const key = await ap1Signer(this.env, subject);
       const reader = this.#reader();
@@ -68,5 +71,18 @@ export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements Ac
           messageFor(subject, intent, now()) !== digest) throw Error('private_signing_scope');
       return await key.sign(digest);
     } catch { throw Error('private_request_refused'); }
+  }
+}
+
+// Vault can check account state and the approved signature. This binding
+// cannot resolve identities, prepare deployment plans or sign anything.
+export class HomePrivateAgentProof extends WorkerEntrypoint<Env> {
+  state(input: Query<'state'>) {
+    bound(this.env);
+    return createPrivateAgentReader(this.env, settings).state(input);
+  }
+  verify(input: Query<'verify'>) {
+    bound(this.env);
+    return createPrivateAgentReader(this.env, settings).verify(input);
   }
 }

@@ -1,4 +1,5 @@
 'use client';
+import { withPersonalSection } from '../../../src/components/portal/AgentHome';
 // Security → Overview (spec 422 §2.1) — how protected is this home, and what needs me?
 //
 // The page that was here stacked seven sections (sign-in count, devices, a "coming soon" recovery card, the vault
@@ -34,7 +35,7 @@ const EVENT_WORDS: Partial<Record<HomeControlEventV1['eventType'], string>> = {
   'credential-received': 'A credential was received',
 };
 
-export default function SecurityOverviewPage() {
+function SecurityOverviewPage() {
   const { session, profile, agentAddress } = useSession();
   const personAgent = agentAddress as Address | null;
   const via = session?.via ?? '';
@@ -122,3 +123,5 @@ export default function SecurityOverviewPage() {
     </SectionShell>
   );
 }
+
+export default withPersonalSection('security', SecurityOverviewPage);
