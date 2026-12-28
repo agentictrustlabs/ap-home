@@ -49,13 +49,10 @@ const root = rootClassForDerivedType(agentType);
 if (root !== 'service') throw new Error(`this script provisions SERVICE-class agents only (${HANDLE} is ${agentType} → ${root})`);
 const SERVICE_ROLE = process.env.SERVICE_ROLE ?? (ROLE_TYPED.has(agentType) ? agentType : undefined);
 
-// Where the network's addresses live. Since the repository split (ADR-0063) this repo has no `packages/`: the
-// deployments ship INSIDE `@agenticprimitives/contracts` at the exact pinned version, which is the version this
-// app is built against. The old in-repo path is still tried first so a Ring-0 checkout keeps working.
+// This repository's own address records, or a Ring 0 checkout's.
 const DEPLOYMENT_CANDIDATES = [
   join(REPO_ROOT, 'packages', 'contracts', `deployments-${NETWORK}.json`),
-  join(REPO_ROOT, 'node_modules', '@agenticprimitives', 'contracts', `deployments-${NETWORK}.json`),
-  join(APP_ROOT, 'node_modules', '@agenticprimitives', 'contracts', `deployments-${NETWORK}.json`),
+  join(REPO_ROOT, 'deployments', 'json', `${NETWORK}.json`),
 ];
 const DEPLOYMENTS = DEPLOYMENT_CANDIDATES.find((p) => existsSync(p));
 if (!DEPLOYMENTS) throw new Error(`no deployments-${NETWORK}.json — looked in:\n  ${DEPLOYMENT_CANDIDATES.join('\n  ')}`);

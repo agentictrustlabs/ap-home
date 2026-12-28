@@ -27,7 +27,7 @@ import { zeroHash } from 'viem';
 import { buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
 import { createPublicClient, decodeEventLog, encodeFunctionData, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 import { paymasterServiceOf, withPaymasterService } from '../apps/shared/src/paymaster-service.ts';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation:
 // a generation-1 literal here kept chartering against a factory the estate had left (spec 445 estate reset, 2026-11-11).

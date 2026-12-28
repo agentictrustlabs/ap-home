@@ -1,0 +1,13 @@
+// Taken unchanged from @agenticprimitives/contracts 1.0.0-alpha.50, the last release that carried deployment records.
+import type { Address } from 'viem';
+import type { Deployments } from './base-sepolia.js';
+export type { Deployments };
+export declare const BASE_SEPOLIA: Deployments;
+export declare const FAITHCHAIN: Deployments;
+export declare const HOPECHAIN: Deployments;
+export declare const PAYMASTER_ANVIL: Deployments;
+export declare const REGISTRIES_BASE_SEPOLIA: Deployments;
+export declare const REGISTRIES_HOPECHAIN: Deployments;
+
+export type Network = 'base-sepolia' | 'faithchain' | 'hopechain' | 'paymaster-anvil' | 'registries-base-sepolia' | 'registries-hopechain';
+export declare function getDeployments(network: Network): Deployments;

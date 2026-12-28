@@ -6,7 +6,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
-import { CONTRACTS } from '@agenticprimitives/contracts/deployments/faithchain';
+import { CONTRACTS } from '@ap-home/deployments/faithchain';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { issueVaultRecordScopeDelegation, toWire } from '../apps/home/src/lib/delegation';
 import { MCP_SERVER_ID } from '../apps/home/src/lib/inbox-delivery';

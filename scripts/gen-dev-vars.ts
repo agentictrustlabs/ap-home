@@ -32,7 +32,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 const REPO_ROOT = join(import.meta.dirname ?? __dirname, '..');
 const NETWORK = process.env.DEPLOY_NETWORK ?? 'anvil';
 // The deployments file ships inside the published contracts package, never a workspace path.
-const DEPLOYMENTS_PATH = join(REPO_ROOT, 'node_modules', '@agenticprimitives', 'contracts', `deployments-${NETWORK}.json`);
+const DEPLOYMENTS_PATH = join(REPO_ROOT, 'deployments', 'json', `${NETWORK}.json`);
 const LOCAL = NETWORK === 'anvil';
 const HOME_ORIGIN = process.env.HOME_ORIGIN ?? 'http://localhost:5373';
 const LOCAL_RPC_URL = process.env.LOCAL_RPC_URL ?? 'http://127.0.0.1:8545';

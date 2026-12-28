@@ -24,7 +24,7 @@ import { spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 import type { Address, Hex } from 'viem';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 

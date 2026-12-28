@@ -9,7 +9,7 @@ import { keySession } from './lib/home-session.mts';
 import { readFileSync, existsSync } from 'node:fs';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 import { loadTown } from './estate-oneclick/town.mts';
 import { ensureNamingGate } from './estate-oneclick/naming-gate.mts';
 

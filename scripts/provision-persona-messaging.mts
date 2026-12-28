@@ -20,7 +20,7 @@ const A2A = process.env.A2A_URL ?? 'https://a2a.faithnet.io';
 const CHAIN_NAME = process.env.CHAIN ?? 'faithchain';
 const HANDLES = process.argv.slice(2);
 if (!HANDLES.length) { console.error('usage: provision-persona-messaging.mts <handle…>'); process.exit(2); }
-const C = ((await import(`@agenticprimitives/contracts/deployments/${CHAIN_NAME}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
+const C = ((await import(`@ap-home/deployments/${CHAIN_NAME}`)) as { CONTRACTS: Record<string, string> & { chainId: number } }).CONTRACTS;
 const contracts = { chainId: C.chainId, delegationManager: C.delegationManager, timestampEnforcer: C.timestampEnforcer, allowedMethodsEnforcer: C.allowedMethodsEnforcer, valueEnforcer: C.valueEnforcer, allowedTargetsEnforcer: C.allowedTargetsEnforcer, agentRelationship: C.agentRelationship, agentNameRegistry: C.agentNameRegistry, permissionlessSubregistry: C.permissionlessSubregistry } as never;
 const extra = (process.env.RECIPIENTS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter((s) => /^0x[0-9a-f]{40}$/.test(s)) as Address[];
 

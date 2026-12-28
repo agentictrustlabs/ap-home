@@ -172,6 +172,11 @@ describe('A2A task execution binding', () => {
     delete input.endeavorBinding.commitmentRef;
     expect(parseEndeavorTaskBinding(input)).toBeNull();
     expect(parseEndeavorTaskBinding({})).toBeNull();
+    for (const goal of [null, {}, { kind: 'principal', from: '0x' + 'a'.repeat(40) }, { kind: 'plan-step', from: 'alice' }]) {
+      const authored = JSON.parse(JSON.stringify(buildEndeavorTaskInput(compiled.intents[0]!))) as { endeavorBinding: Record<string, unknown> };
+      authored.endeavorBinding.goal = goal;
+      expect(parseEndeavorTaskBinding(authored)).toBeNull();
+    }
     expect(parseEndeavorTaskBinding(null)).toBeNull();
   });
 
