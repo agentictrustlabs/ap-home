@@ -78,12 +78,20 @@ function parseRegistry(raw: string | undefined): Map<string, DemoPersona> {
  *  own, in either shape. It is ADDITIVE ONLY: an address already in `DEMO_PERSONA_KEYS` keeps that entry (the extra
  *  secret can never replace or re-key an existing persona), and a malformed extra secret adds nothing. */
 // An independently managed additional roster preserves both unreadable existing Vercel secrets.
-export function mergeRegistries(primary: string | undefined, extra: string | undefined, additional?: string, isl?: string, family?: string, steward?: string): Map<string, DemoPersona> {
+export function mergeRegistries(primary: string | undefined, extra: string | undefined, additional?: string, isl?: string, family?: string, steward?: string, moved?: string): Map<string, DemoPersona> {
   const out = parseRegistry(primary);
   for (const raw of [extra, additional]) for (const [sa, p] of parseRegistry(raw)) if (!out.has(sa)) out.set(sa, p);
   // A new scientist must not shadow another team's existing sign-in handle. Nor may the estate's demo steward
   // (DEMO_PERSONA_KEYS_STEWARD, aims-w2 B1): additive only.
   for (const raw of [isl, family, steward]) for (const [sa, p] of parseRegistry(raw)) if (!out.has(sa) && ![...out.values()].some((existing) => existing.handle.toLowerCase() === p.handle.toLowerCase())) out.set(sa, p);
+  // DEMO PERSONAS WHOSE ACCOUNTS MOVED to new contracts (DEMO_PERSONA_KEYS_MOVED). The handle signs in as the new account.
+  // The earlier account keeps its entry, its key and its address, under `<handle>-before`: nobody's sign-in is lost, and
+  // an address that already has an entry is never re-keyed.
+  for (const [sa, p] of parseRegistry(moved)) {
+    if (out.has(sa)) continue;
+    for (const [was, existing] of out) if (existing.handle.toLowerCase() === p.handle.toLowerCase()) out.set(was, { ...existing, handle: `${existing.handle}-before` });
+    out.set(sa, p);
+  }
   return out;
 }
 
@@ -103,12 +111,12 @@ export function demoPersonaMaySign(env: Env, persona: DemoPersona): boolean {
   return env.DEMO_PERSONA_SYSTEM_SIGNING === 'true' || !persona.systemRole;
 }
 
-let cached: { raw: string | undefined; extra: string | undefined; additional: string | undefined; isl: string | undefined; family: string | undefined; steward: string | undefined; map: Map<string, DemoPersona> } | null = null;
+let cached: { raw: string | undefined; extra: string | undefined; additional: string | undefined; isl: string | undefined; family: string | undefined; steward: string | undefined; moved: string | undefined; map: Map<string, DemoPersona> } | null = null;
 const NONE: Map<string, DemoPersona> = new Map();
 function registry(env: Env): Map<string, DemoPersona> {
   if (!demoPersonasEnabled(env)) return NONE;
-  if (!cached || cached.raw !== env.DEMO_PERSONA_KEYS || cached.extra !== env.DEMO_PERSONA_KEYS_EXTRA || cached.additional !== env.DEMO_PERSONA_KEYS_ADDITIONAL || cached.isl !== env.DEMO_PERSONA_KEYS_ISL || cached.family !== env.DEMO_PERSONA_KEYS_FAMILY || cached.steward !== env.DEMO_PERSONA_KEYS_STEWARD) {
-    cached = { raw: env.DEMO_PERSONA_KEYS, extra: env.DEMO_PERSONA_KEYS_EXTRA, additional: env.DEMO_PERSONA_KEYS_ADDITIONAL, isl: env.DEMO_PERSONA_KEYS_ISL, family: env.DEMO_PERSONA_KEYS_FAMILY, steward: env.DEMO_PERSONA_KEYS_STEWARD, map: mergeRegistries(env.DEMO_PERSONA_KEYS, env.DEMO_PERSONA_KEYS_EXTRA, env.DEMO_PERSONA_KEYS_ADDITIONAL, env.DEMO_PERSONA_KEYS_ISL, env.DEMO_PERSONA_KEYS_FAMILY, env.DEMO_PERSONA_KEYS_STEWARD) };
+  if (!cached || cached.raw !== env.DEMO_PERSONA_KEYS || cached.extra !== env.DEMO_PERSONA_KEYS_EXTRA || cached.additional !== env.DEMO_PERSONA_KEYS_ADDITIONAL || cached.isl !== env.DEMO_PERSONA_KEYS_ISL || cached.family !== env.DEMO_PERSONA_KEYS_FAMILY || cached.steward !== env.DEMO_PERSONA_KEYS_STEWARD || cached.moved !== env.DEMO_PERSONA_KEYS_MOVED) {
+    cached = { raw: env.DEMO_PERSONA_KEYS, extra: env.DEMO_PERSONA_KEYS_EXTRA, additional: env.DEMO_PERSONA_KEYS_ADDITIONAL, isl: env.DEMO_PERSONA_KEYS_ISL, family: env.DEMO_PERSONA_KEYS_FAMILY, steward: env.DEMO_PERSONA_KEYS_STEWARD, moved: env.DEMO_PERSONA_KEYS_MOVED, map: mergeRegistries(env.DEMO_PERSONA_KEYS, env.DEMO_PERSONA_KEYS_EXTRA, env.DEMO_PERSONA_KEYS_ADDITIONAL, env.DEMO_PERSONA_KEYS_ISL, env.DEMO_PERSONA_KEYS_FAMILY, env.DEMO_PERSONA_KEYS_STEWARD, env.DEMO_PERSONA_KEYS_MOVED) };
   }
   return cached.map;
 }

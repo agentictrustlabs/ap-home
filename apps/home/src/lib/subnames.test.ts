@@ -1,21 +1,16 @@
 // Spec 459 §4.7 — names under my name: nodes for any depth (computed locally until N7 lands), labels, the registry's
 // child index read back as names, and the one register call the parent's owner makes.
 import { describe, expect, it } from 'vitest';
-import { decodeFunctionData, type Address, type Hex } from 'viem';
-import { agentNameRegistryAbi, namehash as pkgNamehash } from '@agenticprimitives/agent-naming';
+import { decodeFunctionData, namehash as ensNamehash, type Address, type Hex } from 'viem';
+import { agentNameRegistryAbi } from '@agenticprimitives/agent-naming';
 import { buildIssueSubnameCall, childName, listSubnames, nodeOf, subnameLabelProblem, type RegistryReader } from './subnames';
 
 const A = (n: number): Address => `0x${n.toString(16).padStart(40, '0')}` as Address;
 const REGISTRY = A(0xaa);
 
 describe('nodes', () => {
-  it('is the package’s namehash for the two-label names it accepts today', () => {
-    expect(nodeOf('alice.me')).toBe(pkgNamehash('alice.me'));
-    expect(nodeOf('Alice.ME')).toBe(pkgNamehash('alice.me'));
-  });
-  it('computes three-label nodes the package still refuses (spec 459 §4.7 N7)', () => {
-    expect(() => pkgNamehash('family.alice.me')).toThrow();
-    expect(nodeOf('family.alice.me')).toMatch(/^0x[0-9a-f]{64}$/);
+  it('is the ENS namehash at every depth, whatever the letter case', () => {
+    for (const name of ['alice.me', 'family.alice.me']) expect(nodeOf(name.toUpperCase())).toBe(ensNamehash(name));
   });
 });
 

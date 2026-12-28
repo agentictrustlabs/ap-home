@@ -1225,7 +1225,7 @@ const steps: Record<string, Step> = {
           const v = localVars();
           if (!v.RPC_URL || !v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY || !v.A2A_MASTER_PRIVATE_KEY) throw new Error('the custody file lacks RPC_URL, the interactions key or the relay key — re-run from agents');
           const { ensureRegistryAgent } = await import('../lib/estate-registry-agent.mts');
-          const deployment = TOWN.deployment ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+          const deployment = TOWN.deployment ?? ((await import('@ap-home/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
           const r = await ensureRegistryAgent({ estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, interactionsKey: v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`, relayKey: v.A2A_MASTER_PRIVATE_KEY as `0x${string}`, paymasterService: paymasterServiceOf(process.env), log: (l) => console.log(l) });
           d.agents.registry = r.registry;
           writeDecl(d);
@@ -1292,7 +1292,7 @@ const steps: Record<string, Step> = {
         if (!rpcUrl) throw new Error('the custody file lacks RPC_URL — re-run from agents');
         const { estateTreasury } = await import('../lib/estate-treasury-chain.mts');
         const deployment = TOWN.deployment
-          ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+          ?? ((await import('@ap-home/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
         // After `vault-custody` the treasury answers only to the key vault's interactions key, and there is no local key:
         // the change is signed through the vault itself (ap-home #284). The runtime's caller token is minted in memory,
         // the agent comes from the declaration and the treasury from the Home (both were derived from the retired key).
@@ -1360,7 +1360,7 @@ const steps: Record<string, Step> = {
       const localKey = privateKeyToAccount(v.A2A_INTERACTIONS_SESSION_PRIVATE_KEY as `0x${string}`).address.toLowerCase() as `0x${string}`;
       if (localKey === vaultKey) throw new Error('the local interactions key IS the vault key — the key-vault step did not run');
       const deployment = TOWN.deployment
-        ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+        ?? ((await import('@ap-home/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
       const { readEstateCustody, custodyAction, retireLocalKeys } = await import('../lib/vault-custody.mts');
       const read = () => readEstateCustody({ rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, entryPoint: deployment.entryPoint as `0x${string}`, factory: deployment.agentAccountFactory as `0x${string}`, localKey, vaultKey });
       const before = await read();
@@ -1482,7 +1482,7 @@ const steps: Record<string, Step> = {
         const v = localVars();
         if (!v.RPC_URL) throw new Error('the custody file lacks RPC_URL — re-run from chain-access');
         const deployment = TOWN.deployment
-          ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
+          ?? ((await import('@ap-home/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
         const { issuerOnChain } = await import('../lib/issuer-chain.mts');
         const base = { estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, agent, facets, declared, ...(listener ? { statusMode: 'vault' as const } : {}), log: (l: string) => console.log(`  ${l}`) };
         const seen = await issuerOnChain({ ...base, run: false });
@@ -1799,7 +1799,7 @@ const steps: Record<string, Step> = {
       if (!/^0x[0-9a-fA-F]{40}$/.test(registry ?? '')) throw new Error('the estate\'s runtime settings lack APPROVED_HASH_REGISTRY');
       // The contracts are the town's own record. A town with no descriptor names its deployment, or the step stops.
       if (!TOWN.deployment && !process.env.DEPLOYMENT) throw new Error('this town publishes no descriptor: name its deployment in DEPLOYMENT');
-      const deployment = TOWN.deployment ?? ((await import('@agenticprimitives/contracts/deployments')).getDeployments(process.env.DEPLOYMENT as never) as unknown as Record<string, unknown>);
+      const deployment = TOWN.deployment ?? ((await import('@ap-home/deployments')).getDeployments(process.env.DEPLOYMENT as never) as unknown as Record<string, unknown>);
       const { standingOnChain } = await import('../lib/standing-chain.mts');
       const base = { rpcUrl, chainId: TOWN.chain.id, deployment, registry: registry as `0x${string}`, agent: issuer, standingHash, approve, log: (l: string) => console.log(`  ${l}`) };
       const seen = await standingOnChain({ ...base, run: false });

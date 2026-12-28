@@ -25,8 +25,8 @@ import { defineChain, type Chain } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import type { Address } from '@agenticprimitives/types';
 import type { OversightContracts } from '@ap-home/shared';
-import { CONTRACTS as BASE_SEPOLIA } from '@agenticprimitives/contracts/deployments/base-sepolia';
-import { CONTRACTS as FAITHCHAIN } from '@agenticprimitives/contracts/deployments/faithchain';
+import { CONTRACTS as BASE_SEPOLIA } from '@ap-home/deployments/base-sepolia';
+import { CONTRACTS as FAITHCHAIN } from '@ap-home/deployments/faithchain';
 
 type DeploymentsDoc = Record<string, string | number | undefined> & { chainId?: number; deploymentEpoch?: string };
 
@@ -127,7 +127,7 @@ export const DEPLOYMENT_EPOCH: string | undefined = DEPLOYED.deploymentEpoch;
 const addr = (k: string): Address => (DEPLOYED[k] ?? '0x0000000000000000000000000000000000000000') as Address;
 
 /** Deployed contracts for CHAIN_ID. Single source of truth: `packages/contracts/deployments-<network>.json`
- *  (Base Sepolia via the `@agenticprimitives/contracts/deployments/base-sepolia` subpath; anything else via
+ *  (Base Sepolia via the `@ap-home/deployments/base-sepolia` subpath; anything else via
  *  NEXT_PUBLIC_CONTRACTS_JSON). Keys absent from a local deployment resolve to the zero address. */
 /** Spec 408/410 — the contract generation this estate runs (1 pre-spec-408, 2 spec 408, 3 spec 410): a deployment fact read from the
  *  deployments JSON, never inferred from a failed read. */

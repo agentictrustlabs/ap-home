@@ -11,7 +11,7 @@ import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/age
 import { buildDeclareAgentTypeCalls } from '@agenticprimitives/agent-naming';
 import { createPublicClient, decodeEventLog, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation (spec 445).
 const DEP = getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, `0x${string}`>;
 

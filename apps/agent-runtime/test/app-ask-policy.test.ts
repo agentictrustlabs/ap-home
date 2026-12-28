@@ -37,3 +37,25 @@ it('offers a connected run real reads while withholding personal writes and exec
   expect(offer).not.toContain('library.file.visibility');
   expect(offer).not.toContain('person.memory.remember');
 });
+
+describe('a step an app was registered for', async () => {
+  const { appGrantedStep } = await import('../src/app-ask-policy.js');
+  const delegate = '0x' + '1'.repeat(40), person = '0x' + '2'.repeat(40);
+  const declared = JSON.stringify({ [delegate]: ['person.church.home.save', 'faith-collaboration'] });
+  const step = { id: 's1', toolId: 'person.church.home.save', args: { churches: '[]' } };
+  const ask = { method: 'harness.ask', nonce: 'n', addressee: person, message: 'keep my church', rowsOnly: true, plan: { steps: [step] } };
+  it('admits that one step, for that key, on the person\'s own agent', () => {
+    expect(appGrantedStep(ask, { delegate, person }, declared)).toBe('person.church.home.save');
+  });
+  it('refuses another key, another agent, another step, two steps, a handoff and anything pre-approved', () => {
+    const at = { delegate, person };
+    expect(appGrantedStep(ask, { delegate: person, person }, declared)).toBeNull();
+    expect(appGrantedStep(ask, at, undefined)).toBeNull();
+    expect(appGrantedStep(ask, at, 'not json')).toBeNull();
+    expect(appGrantedStep({ ...ask, addressee: delegate }, at, declared)).toBeNull();
+    for (const steps of [[], [step, step], [{ ...step, toolId: 'treasury.payment.create' }], [{ ...step, executor: person }], [{ ...step, args: { a: { b: 1 } } }], [{ ...step, toolId: 'faith-collaboration' }]])
+      expect(appGrantedStep({ ...ask, plan: { steps } }, at, declared)).toBeNull();
+    for (const extra of [{ session: 's' }, { presented: [] }, { supplied: [] }, { runRef: 'r' }, { standingApprovals: [] }, { faithCollaboration: {} }])
+      expect(appGrantedStep({ ...ask, ...extra }, at, declared)).toBeNull();
+  });
+});

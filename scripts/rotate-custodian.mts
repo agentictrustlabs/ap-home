@@ -38,7 +38,7 @@ if (!/^0x[0-9a-fA-F]{64}$/.test(relayKey)) { console.error('RELAY_PRIVATE_KEY(_F
 // DEPLOYMENT_FILE points at a chain whose addresses have not shipped in a release yet.
 const deployment = JSON.parse(readFileSync(process.env.DEPLOYMENT_FILE
   ? process.env.DEPLOYMENT_FILE.replace(/^~/, process.env.HOME ?? '')
-  : createRequire(import.meta.url).resolve(`@agenticprimitives/contracts/deployments-json/${process.env.DEPLOYMENT ?? 'faithchain'}`), 'utf8')) as {
+  : createRequire(import.meta.url).resolve(`@ap-home/deployments/json/${process.env.DEPLOYMENT ?? 'faithchain'}`), 'utf8')) as {
   chainId: number; entryPoint: Address; agentAccountFactory: Address; smartAgentPaymaster: Address; custodyPolicy: Address;
 };
 const CHAIN_ID = Number(process.env.CHAIN_ID ?? deployment.chainId);

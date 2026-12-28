@@ -2,19 +2,14 @@
 // straight through `AgentNameRegistry.register(parentNode, label, owner, resolver, expiry)` from the owner's own
 // agent. No fee and no gate: a subname is the parent owner's to give, and the registry's `msg.sender` check is the
 // whole authority. A subname needs no DNS proof (spec 459 §4.7 N10) — only the registrable name does.
-//
-// TODO(spec 459 §4.7 N7): the published `@agenticprimitives/agent-naming` refuses names of three or more labels in
-// `parseAgentName` / `namehash`. Until the release that fixes that is pinned here, a node is computed locally with the
-// ENS algorithm (viem `namehash`) — the same function the registry's nodes are (checked for two-label names in the
-// test). Switch back to the package's `namehash` when N7 lands.
-import { namehash as ensNamehash, type Address, type Hex } from 'viem';
-import { agentNameRegistryAbi, buildRegisterSubnameCall } from '@agenticprimitives/agent-naming';
+import type { Address, Hex } from 'viem';
+import { agentNameRegistryAbi, buildRegisterSubnameCall, namehash } from '@agenticprimitives/agent-naming';
 
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-/** The node of any name, any depth (ENS namehash). */
-export const nodeOf = (name: string): Hex => ensNamehash(name.trim().toLowerCase());
+/** The node of any name, any depth. */
+export const nodeOf = (name: string): Hex => namehash(name.trim().toLowerCase());
 
 /** What is wrong with a subname label, or null. One label: a–z, 0–9 and hyphens, not at the ends, at most 63. */
 export function subnameLabelProblem(label: string): string | null {

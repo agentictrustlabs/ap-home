@@ -14,7 +14,7 @@
  * session. Same artifact the ceremony would have written; the DO and the Home re-verify it on every use.
  */
 import { hashDelegation, buildCaveat, encodeTimestampTerms, encodeValueTerms, encodeAllowedTargetsTerms, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
-import { getDeployments } from '@agenticprimitives/contracts/deployments';
+import { getDeployments } from '@ap-home/deployments';
 import { toHex, type Address, type Hex } from 'viem';
 import { readFileSync } from 'node:fs';
 

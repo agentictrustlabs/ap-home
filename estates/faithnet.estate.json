@@ -50,6 +50,7 @@
   },
   "_extras": "PRODUCT and TOWN settings. Real, kept, and deliberately NOT part of being an estate — the 101st estate needs none of them to be an estate (spec 441 D1). Declared here so they stop reading as estate shape.",
   "extras": {
+    "APP_STEPS": "{\"0x1118623077cca9a36591e7c2fa3ac6cd8ed3aa91\":[\"person.church.home.get\",\"person.church.home.save\",\"person.faith.journey.get\",\"person.faith.journey.record\",\"faith.context.prepare\",\"faith-collaboration\"]}",
     "EMAIL_FROM": "invites@faithnet.ai",
     "EMAIL_FROM_NAME": "faithnet",
     "EMAIL_ZONES": "faithnet.me",
