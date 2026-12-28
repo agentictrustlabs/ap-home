@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { encodeFunctionData, type Address, type Hex } from 'viem';
 import {
-  accountDigest, decodeAccountObject,
+  accountDigest, decodeAccountObject, encodeAccountObject,
   parseDidPkhEip155, pinnedIssuerTrust,
   type AccountAgreementPins, type AccountBlock, type AccountExchangePorts, type AccountSigner,
 } from '@agenticprimitives/verifiable-credentials/account';
@@ -19,7 +19,7 @@ import {
 type Agent = { did: string; address: Address };
 type Registry = { address: Address; codeHash: Hex };
 interface Chain {
-  pins: { chainId: number; genesisHash: Hex; head: 'finalized'; approvedAccounts: unknown };
+  pins: { rpcUrl: string; chainId: number; genesisHash: Hex; head: 'finalized'; approvedAccounts: unknown };
   clock: { now: number };
   client: unknown;
   test: { setNextBlockTimestamp(params: { timestamp: bigint }): Promise<unknown> };
@@ -30,7 +30,7 @@ interface Chain {
 type Observation = { digest: Hex; block: AccountBlock };
 type Party = 'holder' | 'workshop';
 
-export async function setupMembershipBatches(input: { chain: Chain; org: Agent; person: Agent; partner: Agent; sql: MembershipSql; automaticDelivery?: boolean }) {
+export async function setupMembershipBatches(input: { chain: Chain; org: Agent; person: Agent; partner: Agent; sql: MembershipSql; workshopDatabase: string; automaticDelivery?: boolean }) {
   const root = process.env.AP_ISSUER_CORE;
   if (!root) throw Error('Set AP_ISSUER_CORE to the built Spec 470 checkout');
   const built = (name: string) => import(/* @vite-ignore */ pathToFileURL(resolve(root, 'packages', name, 'dist/index.js')).href);
@@ -61,6 +61,17 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
     digest: agreementDigest, chainId, termsContext, ...limits, definitions: [{ ...definition, definitionDigest, policyDigest,
       acceptsClaims: c => c.organization === organization && c.member === true }],
   };
+  // A second verifier, written without AP packages, receives only public
+  // deployment pins and the same padded publications on the issuer clock.
+  const independent = await import(/* @vite-ignore */ pathToFileURL(resolve(root,
+    'specs/fixtures/470-workshop/workshop.mjs')).href);
+  const settings = {
+    organization, 'verifier': partner.did, clock, agreementDigest, genesisHash, registry, approvedAccounts,
+    termsContext, recognizedFrom: now(), recognizedUntil: now() + 3600, route: { kind: 'direct' },
+  };
+  const openWorkshop = () => independent.openWorkshop({
+    settings, database: input.workshopDatabase, rpcUrl: chain.pins.rpcUrl, now,
+  });
   const policy = { ...clock, agreementDigest };
   const issuerTrust = pinnedIssuerTrust([{ issuer, credentialType: definition.credentialType, definitionDigest, policyDigest, validFrom: now() }]);
   const network = { client: chain.client, chainId, genesisHash, head };
@@ -174,6 +185,11 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
     if (!batch || due !== slot + clock.intervalSeconds || posts !== 1 + (slot - clock.firstSlot) / clock.intervalSeconds ||
         new Set(sizes).size !== 1) throw Error('Unexpected membership publication schedule');
     await Promise.all(Object.values(views).map(v => v.observe(slot, batch.anchorDigest, batch.publication)));
+    const observer = await openWorkshop();
+    try {
+      const result = await observer.sync(encodeAccountObject(batch.publication));
+      if (result.result !== 'valid') throw Error('Independent workshop did not confirm publication: ' + result.reason);
+    } finally { observer.close(); }
   }
   await tick();
   const publication = async (id: Pick<Saved, 'reservation' | 'bindingDigest'>) => {
@@ -185,7 +201,7 @@ export async function setupMembershipBatches(input: { chain: Chain; org: Agent; 
     return delivered && { state: 'published', ...delivered } as const;
   };
   return {
-    agreement, definitionDigest, policyDigest, issuerTrust, accounts: views.holder.accounts,
+    openWorkshop, agreement, definitionDigest, policyDigest, issuerTrust, accounts: views.holder.accounts,
     allocation: station.allocation, publication, deliveryOrder: station.deliveryOrder,
     drain: (handoff: Parameters<ReturnType<typeof reopen>['drain']>[0]) => reopen().drain(handoff),
     publishEmpty: () => tick(),

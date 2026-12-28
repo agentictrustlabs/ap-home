@@ -5,6 +5,7 @@
 // the person↔org delegations. One shared loader for the MyOrg record.
 import { useEffect, useMemo, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
+import { OrganizationMembership } from '../OrganizationMembership';
 import { CredentialBadges, type BadgeSources } from '../CredentialBadges';
 import { libraryBadgeReader } from '../../../lib/credential-badge-sources';
 import { vaultListWithDelegation, vaultReadWithDelegation } from '../../../lib/vault-client';
@@ -144,6 +145,8 @@ export function OrgCredentialsSection({ orgSa }: { orgSa: string }) {
   if (!record) return <NoRecord title="Credentials" />;
   return (
     <SectionShell title="Credentials" description="Verifiable credentials other agents issued to this organization, and what backs each one.">
+      {sources && record.orgAgent.toLowerCase() === orgSa.toLowerCase() && orgStatusOf(record) === 'active' &&
+        <OrganizationMembership organization={orgSa} />}
       {sources
         ? <CredentialBadges sources={sources} whose="this organization's" />
         : <p className="manage-card-blurb">No stewardship delegation — can&rsquo;t read the org&rsquo;s vault.</p>}

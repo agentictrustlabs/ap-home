@@ -9,6 +9,7 @@ import { credentialCustodies } from './stands-for.js';
 import { mayActForDeps } from './index.js';
 import { FEDERATED_HOME } from './federated-credentials';
 import { ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeOfRecord } from '@ap-home/shared/estate-credential-types';
+import { membershipSharing } from './organization-member-sharing.js';
 import { isOrganizationCredential, MEMBER_VAULT_OP, accessOrganizationCredential } from './organization-member-vault.js';
 import { ACCOUNT_EMAIL_HOLDER_FLAG, ACCOUNT_EMAIL_HOLDER_RECORD, isAccountEmailRecord } from '@ap-home/shared/account-email';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
@@ -3105,6 +3106,10 @@ export class InteractionsDO {
         const required = scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:credential.received:*']);
         if (!g || g.delegator.toLowerCase() !== principal || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, required))
           return json({ ok: false, needsEnable: true }, 409);
+        if (body.action === 'share') {
+          const outcome = await membershipSharing(this.state.storage, body.command, Math.floor(Date.now() / 1000));
+          return json(outcome, outcome.ok ? 200 : 409);
+        }
         const result = await accessOrganizationCredential(principal, Number(this.env.CHAIN_ID), body, {
           now: () => Math.floor(Date.now() / 1000),
           read: key => this.readDoc(g, key, null),

@@ -17,6 +17,7 @@ const job = z.strictObject({
   agreementDigest: membershipDigest, reservation: membershipDigest, bindingDigest: membershipDigest, commitment: membershipDigest,
   credentialValidFrom: time, credentialValidUntil: time,
 });
+export { schedule as membershipSchedule };
 type Schedule = z.infer<typeof schedule>;
 export type MembershipJob = z.infer<typeof job>;
 type Batch = Pick<MembershipJob, 'reservation' | 'bindingDigest' | 'commitment'>[];

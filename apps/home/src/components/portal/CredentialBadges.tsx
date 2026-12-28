@@ -9,6 +9,7 @@ import { createPublicClient, http, type Hex } from 'viem';
 import { verifyRelationshipCredential, type RelationshipCredentialV1 } from '@agenticprimitives/agent-relationships';
 import { classifiedSignatureVerifier } from '@ap-home/shared/classified-signature';
 import { Section, Card, Empty, Unknown, Meta, Chip, SkeletonRows, dayLabel } from '../../ui';
+import { OrganizationMembership } from './OrganizationMembership';
 import { AgentName } from '../shared/AgentName';
 import { CHAIN, CHAIN_ID } from '../../lib/chain';
 import { PRIVATE_HOME_CREDENTIALS } from '../../lib/home-routing';
@@ -108,6 +109,7 @@ function BadgeCard({ badge }: { badge: Badge }) {
         </div>
       )}
       <p className="ui-meta" style={{ margin: '8px 0 0' }}>{badge.basis}</p>
+      {badge.kind === 'account' && <OrganizationMembership recordKey={badge.id} />}
     </Card>
   );
 }

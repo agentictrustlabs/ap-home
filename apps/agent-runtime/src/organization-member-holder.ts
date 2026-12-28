@@ -93,6 +93,69 @@ type Verified = {
   record: OrganizationMemberRecord;
 };
 
+/** Issuance and later use require the same holder-side checks. Storage consent and
+ * the issuer's short observation window are specific to the deposit operation. */
+type Agreement = Pick<OrganizationMemberConsent, 'chainId' | 'org' | 'member' | 'profile' |
+  'definitionDigest' | 'agreementDigest' | 'policyDigest' | 'termsContext' | 'maxHeadAgeSeconds' | 'maxAnchorDelaySeconds'>;
+type Evidence = Pick<OrganizationMemberHolderPorts, 'now' | 'standing' | 'readAccountSignature' |
+  'issuerTrust' | 'issuanceAnchor' | 'status'>;
+
+export async function inspectMembershipCredential(p: Evidence, c: Agreement, delivery: Delivery,
+  verify: typeof verifyAccountCredential): Promise<AccountCredentialDecision |
+    { decision: AccountCredentialDecision; secured: Salt; deadline: number }> {
+  const now = p.now();
+  const scope = membershipScope(c.chainId, c.org, c.member, c.profile);
+  const { credential, opening } = delivery;
+  const vc = decodeAccountObject(credential);
+  const claims = z.strictObject({
+    id: z.literal(scope.subject), organization: z.literal(scope.organization), member: z.literal(true),
+  });
+  if (!vc || vc.issuer !== scope.issuer || !claims.safeParse(vc.credentialSubject).success ||
+      vc.definitionDigest !== c.definitionDigest || vc.policyDigest !== c.policyDigest || vc.agreementDigest !== c.agreementDigest ||
+      typeof vc.validFrom !== 'string' || typeof vc.validUntil !== 'string') return withheld('membership_claim_mismatch', 'invalid');
+  const until = Date.parse(vc.validUntil) / 1000, from = Date.parse(vc.validFrom) / 1000;
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(until) || now < from || now >= until) {
+    return withheld('membership_validity_invalid', 'invalid');
+  }
+  const secured = accountDigest(vc);
+  const { anchorSalt } = await p.standing(opening) ?? {};
+  if (!anchorSalt || !membershipDigest.safeParse(anchorSalt).success) return withheld('membership_opening_unavailable');
+  const decision = await verify({
+    credential: vc, issuer: scope.issuer, subject: scope.subject, anchorSalt,
+    definitionDigest: c.definitionDigest as Salt,
+    agreement: {
+      digest: c.agreementDigest as Salt, chainId: c.chainId, termsContext: c.termsContext,
+      maxHeadAgeSeconds: c.maxHeadAgeSeconds, maxAnchorDelaySeconds: c.maxAnchorDelaySeconds,
+      clockSkewSeconds: 0, maxSubjectControlSeconds: 60,
+      definitions: [{
+        credentialType: scope.credentialType, definitionDigest: c.definitionDigest as Salt, policyDigest: c.policyDigest as Salt,
+        claims: ['organization', 'member'], acceptsClaims: values => values.organization === scope.organization && values.member === true,
+      }],
+    },
+    ports: {
+      now: () => p.now(), accounts: { readAccountSignature: q => p.readAccountSignature(q) },
+      issuerTrust: q => p.issuerTrust(q), issuanceAnchor: q => p.issuanceAnchor(opening, q),
+      status: q => p.status(opening, q),
+    },
+  });
+  if (decision.result !== 'valid') return decision;
+  if (decision.securedDigest !== secured || checks.some(k => decision.checks[k].outcome !== 'passed')) {
+    return withheld('membership_decision_incomplete');
+  }
+  const at = p.now();
+  const a = decision.checks.issuance_anchor.block, i = decision.checks.issuer_proof.block;
+  if (!blockKnown(a, at) || !blockKnown(i, at) || !sameBlock(a, i)) return withheld('membership_history_unavailable');
+  // The two private pages share a publication. Never combine clear bits from different observations.
+  const head = decision.checks.revocation.block, suspension = decision.checks.suspension.block;
+  if (!blockKnown(head, at) || !blockKnown(suspension, at) || !sameBlock(head, suspension) ||
+      head.number < a.number || head.timestamp < a.timestamp || (head.number === a.number && !sameBlock(head, a))) {
+    return withheld('membership_standing_unavailable');
+  }
+  const deadline = Math.min(until, head.timestamp + c.maxHeadAgeSeconds + 1);
+  if (at < now || at >= deadline) return withheld('membership_observation_changed');
+  return { decision, secured, deadline };
+}
+
 export function organizationMemberHolder(p: OrganizationMemberHolderPorts): Holder {
   // Re-read through the member's authenticated service. Refreshing or revoking an approval mid-flight
   // invalidates this decision. A new attempt starts with the new grant and consent.
@@ -117,55 +180,12 @@ export function organizationMemberHolder(p: OrganizationMemberHolderPorts): Hold
     if (!matches(c, r.data)) return withheld('membership_scope_mismatch', 'invalid');
     if (!active(c, now) || now >= freshUntil || freshUntil - now > 60) return withheld('membership_consent_expired');
 
-    const scope = membershipScope(c.chainId, c.org, c.member, c.profile);
+    const inspected = await inspectMembershipCredential(p, c, d.data, verify);
+    if (!('decision' in inspected)) return inspected;
+    const { secured, decision } = inspected;
     const { credential, opening } = d.data;
-    const vc = decodeAccountObject(credential);
-    const claims = z.strictObject({
-      id: z.literal(scope.subject), organization: z.literal(scope.organization), member: z.literal(true),
-    });
-    if (!vc || vc.issuer !== scope.issuer || !claims.safeParse(vc.credentialSubject).success ||
-        vc.definitionDigest !== c.definitionDigest || vc.policyDigest !== c.policyDigest || vc.agreementDigest !== c.agreementDigest ||
-        typeof vc.validFrom !== 'string' || typeof vc.validUntil !== 'string') return withheld('membership_claim_mismatch', 'invalid');
-    const until = Date.parse(vc.validUntil) / 1000, from = Date.parse(vc.validFrom) / 1000;
-    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(until) || now < from || now >= until) {
-      return withheld('membership_validity_invalid', 'invalid');
-    }
-    const secured = accountDigest(vc);
-    const { anchorSalt } = await p.standing(opening) ?? {};
-    if (!anchorSalt || !membershipDigest.safeParse(anchorSalt).success) return withheld('membership_opening_unavailable');
-    const decision = await verify({
-      credential: vc, issuer: scope.issuer, subject: scope.subject, anchorSalt,
-      definitionDigest: c.definitionDigest as Salt,
-      agreement: {
-        digest: c.agreementDigest as Salt, chainId: c.chainId, termsContext: c.termsContext,
-        maxHeadAgeSeconds: c.maxHeadAgeSeconds, maxAnchorDelaySeconds: c.maxAnchorDelaySeconds,
-        clockSkewSeconds: 0, maxSubjectControlSeconds: 60,
-        definitions: [{
-          credentialType: scope.credentialType, definitionDigest: c.definitionDigest as Salt, policyDigest: c.policyDigest as Salt,
-          claims: ['organization', 'member'], acceptsClaims: values => values.organization === scope.organization && values.member === true,
-        }],
-      },
-      ports: {
-        now: () => p.now(), accounts: { readAccountSignature: q => p.readAccountSignature(q) },
-        issuerTrust: q => p.issuerTrust(q), issuanceAnchor: q => p.issuanceAnchor(opening, q),
-        status: q => p.status(opening, q),
-      },
-    });
-    if (decision.result !== 'valid') return decision;
-    if (decision.securedDigest !== secured || checks.some(k => decision.checks[k].outcome !== 'passed')) {
-      return withheld('membership_decision_incomplete');
-    }
-    const at = p.now();
-    const a = decision.checks.issuance_anchor.block, i = decision.checks.issuer_proof.block;
-    if (!blockKnown(a, at) || !blockKnown(i, at) || !sameBlock(a, i)) return withheld('membership_history_unavailable');
-    // The two private pages share a publication. Never combine clear bits from different observations.
-    const head = decision.checks.revocation.block, suspension = decision.checks.suspension.block;
-    if (!blockKnown(head, at) || !blockKnown(suspension, at) || !sameBlock(head, suspension) ||
-        head.number < a.number || head.timestamp < a.timestamp || (head.number === a.number && !sameBlock(head, a))) {
-      return withheld('membership_standing_unavailable');
-    }
-    const deadline = Math.min(c.validUntil, freshUntil, until, head.timestamp + c.maxHeadAgeSeconds + 1);
-    if (at < now || !await stillApproved(c, deadline)) return withheld('membership_observation_changed');
+    const deadline = Math.min(c.validUntil, freshUntil, inspected.deadline);
+    if (p.now() < now || !await stillApproved(c, deadline)) return withheld('membership_observation_changed');
     return {
       decision, consent: c, deadline, key: `credential.received:organization:${profile}:${secured}`,
       record: Object.freeze({ type: 'ap.organization-member.v1', profile, requestDigest, credential, opening }),

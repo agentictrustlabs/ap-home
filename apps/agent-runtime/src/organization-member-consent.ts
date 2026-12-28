@@ -11,6 +11,7 @@ const authorization = z.strictObject({
   owner: membershipAddress, scopeDigest: membershipDigest, situationDigest: membershipDigest,
   consent: organizationMemberConsentSchema.extend({ status: z.enum(['active', 'withdrawn']) }),
 });
+export { authorization as membershipConsentDecisionSchema };
 const situationRead = observation.omit({ approval: true });
 const deposit = z.strictObject({
   member: membershipAddress, chainId: z.int().positive(), requestDigest: membershipDigest,

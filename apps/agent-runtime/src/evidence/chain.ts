@@ -24,7 +24,7 @@ export async function rpcBlockClient(rpc: string): Promise<BlockClient> {
 /** Fresh, block-pinned chain observations for each release attempt. The
  * reader pass signs both wires with signMessage, i.e. EIP-191 over ref.
  * Issuance grants use the native EIP-712 hash. Never try another mode. */
-export function liveChecksOver(config: AuthorityConfig, validator: Address, role: 'holder' | 'issuer', client: BlockClient): MethodAuthorizationChecks {
+export function liveChecksOver(config: Pick<AuthorityConfig, 'chainId' | 'tenantId' | 'enforcers'>, validator: Address, role: 'holder' | 'issuer', client: BlockClient): MethodAuthorizationChecks {
   const { chainId, enforcers: { delegationManager } } = config;
   const { block } = client;
   const now = BigInt(Math.floor(Date.now() / 1000));

@@ -33,6 +33,7 @@ const scopeSchema = z.strictObject({
   organization: z.string().max(128), issuer: z.string().max(128), subject: z.string().max(128),
   steward: address, requestDigest: membershipDigest, mandateDigest: membershipDigest, admittedAt: z.iso.datetime(),
 });
+export { scopeSchema as membershipApprovalScopeSchema };
 const orderSchema = scopeSchema.extend({
   ...authorization.shape, reservation: membershipDigest, bindingDigest: membershipDigest,
 });

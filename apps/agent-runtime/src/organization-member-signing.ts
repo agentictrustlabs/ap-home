@@ -44,7 +44,7 @@ export interface MembershipSigningPorts {
    * digest permanently. Return absence only for an operation the custodian never accepted. */
   custody: {
     epoch(issuer: string): Promise<number | null>;
-    lookup(operation: Hex): Promise<MembershipSigningReceipt>;
+    lookup(operation: Hex, request: MembershipSigningRequest): Promise<MembershipSigningReceipt>;
     submit(request: MembershipSigningRequest): Promise<MembershipSigningReceipt>;
   };
   /** Both operations are create-or-compare. Missing acknowledgments are retried with identical bytes. */
@@ -73,6 +73,7 @@ const receiptSchema = z.union([
   z.strictObject({ state: z.literal('signed'), digest: hex,
     signature: z.string().max(2 + MAX_ACCOUNT_SIGNATURE_BYTES * 2).regex(/^0x[0-9a-f]+$/i).transform(value => value as Hex) }),
 ]);
+export { allocationSchema as membershipAllocationSchema, reservationSchema as membershipReservationSchema, receiptSchema as membershipReceiptSchema };
 const claimFields = z.strictObject({ member: z.literal(true), organization: z.string() });
 
 // SQL records contain only references and delivery progress. A lock orders local submissions.
@@ -155,7 +156,7 @@ export function createOrganizationMemberSigner(p: MembershipSigningPorts): NonNu
         if (row.queued === 1) return row.accepted && row.secured && await approved() ? 'signed' : 'refused';
 
         const lookupAt = p.now();
-        let receipt = receiptSchema.parse(await p.custody.lookup(operation));
+        let receipt = receiptSchema.parse(await p.custody.lookup(operation, structuredClone({ operation, digest, typed, body, order, deadline })));
         if (receipt.state === 'absent') {
           if (row.accepted || row.secured || !await approved()) return 'refused';
           const t = p.now();

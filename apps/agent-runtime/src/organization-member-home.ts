@@ -8,7 +8,8 @@ import { organizationMemberHolder } from './organization-member-holder.js';
 import { membershipDeliveryJobSchema, type MembershipDeliveryResult } from './organization-member-outbox.js';
 import { membershipAddress, membershipDigest, membershipScope } from './organization-member-profile.js';
 import { pilot, type OrganizationMemberEnv } from './organization-member-providers.js';
-import { organizationRequestKey } from './organization-member-request.js';
+import { roster } from './organization-member-issue.js';
+import { organizationRequestDigest, organizationRequestKey } from './organization-member-request.js';
 import { organizationMemberVault } from './organization-member-vault.js';
 
 export interface OrganizationMemberHomeEnv extends OrganizationMemberEnv {
@@ -93,4 +94,31 @@ export async function deliverHomeMembership(
     // Never send a raw service exception, roster, vault path or private opening to the queue.
     return 'retry';
   }
+}
+
+// Independent church read. Even the private source sees no name, role or enrollment metadata.
+export async function readMembershipChurchRecord(
+  env: OrganizationMemberHomeEnv & { CHAIN_ID: string }, owner: string, recordType: string, call: Call,
+  now = () => Math.floor(Date.now() / 1000),
+) {
+  try {
+    const s = pilot.parse(JSON.parse(env.ORGANIZATION_MEMBER_PILOT ?? ''));
+    const { org, chainId, profile } = s;
+    const t = now(), member = recordType.split(':').at(-1);
+    if (!Number.isSafeInteger(t) || t < s.validFrom || t >= s.validUntil || env.CHAIN_ID !== String(chainId) ||
+        owner !== org || !member || member === org || membershipAddress.parse(member) !== member ||
+        !s.participants.includes(accountDigest(membershipScope(chainId, org, member, profile)))) return null;
+    const note = recordType === membershipRecordKey(member);
+    if (!note && recordType !== organizationRequestKey(profile, member)) return null;
+    const out = await call(org, 'internal.coordination.vaultRead', { membershipDelivery: true, recordType });
+    const end = now();
+    if (!Number.isSafeInteger(end) || end < t || end >= s.validUntil || out.ok !== true ||
+        out.auditUnrecorded || out.recordType !== recordType || !out.data) return null;
+    if (note) {
+      const r = roster.parse(out.data);
+      return r.organizationAgent === org && r.memberAgent === member ? r : null;
+    }
+    const requestDigest = organizationRequestDigest(out.data, org, member, profile);
+    return requestDigest ? { type: 'ap.organization-member-request.v1', org, member, accountProfile: profile, requestDigest } : null;
+  } catch { return null; }
 }

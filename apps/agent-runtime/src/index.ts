@@ -17,7 +17,8 @@ import { BROWSER_SIGNED_CONTEXT, paymasterServiceOf, withPaymasterService } from
 import { wireCredentialFor, pairwiseSubjectPort } from './subject-hop-credential.js';
 import { organizationMemberVault } from './organization-member-vault.js';
 import { organizationMemberProviders } from './organization-member-providers.js';
-import { deliverHomeMembership, type OrganizationMemberHomeEnv } from './organization-member-home.js';
+import { organizationMemberAction, type MembershipSessionEnv } from './organization-member-session.js';
+import { deliverHomeMembership, readMembershipChurchRecord, type OrganizationMemberHomeEnv } from './organization-member-home.js';
 import type { MembershipDeliveryJob } from './organization-member-outbox.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
@@ -406,7 +407,7 @@ export class HomeMembershipDelivery extends WorkerEntrypoint<Env> {
   }
 }
 
-export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberHomeEnv {
+export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberHomeEnv, MembershipSessionEnv {
   /** Bound only to this estate's own Home verifier. No broker database binding. */
   HOLDER_HOME_AUTH?: { fetch(request: Request): Promise<Response> };
   /** Estate-private quota key. Never used for credential or account signatures. */
@@ -1564,6 +1565,35 @@ app.post('/session/credential-requests', async (c) => {
     const code = e instanceof CredentialFailure ? e.code : 'credential_request_unavailable';
     console.warn(JSON.stringify({ kind: 'credential_request_failed', code }));
     return c.json({ error: code }, code === 'credential_vault_grant_required' ? 409 : 503);
+  }
+});
+
+// Spec 470. Private session ceremonies only. A request and issuance still require the harness.
+app.post('/session/organization-member', async (c) => {
+  c.header('cache-control', 'private, no-store');
+  const env = c.env;
+  if (!env.ORGANIZATION_MEMBER_PILOT || !env.ORGANIZATION_MEMBER_HOLDER) return c.json({ error: 'not_configured' }, 404);
+  if (new URL(c.req.url).search) return c.json({ error: 'invalid_action' }, 400);
+  const origin = c.req.header('origin');
+  const session = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  if (!session || !origin || !buildAllowedOriginMatcher(env)(origin)) return c.json({ error: 'session_required' }, 401);
+  const who = await verifyHomeSession(session, env);
+  if (!who.ok && who.status === 503) return c.json({ error: 'holder_session_unavailable' }, 503);
+  if (!who.ok || who.principal.role !== 'custody-grade' ||
+      who.caip.toLowerCase() !== 'eip155:' + env.CHAIN_ID + ':' + who.sa.toLowerCase())
+    return c.json({ error: 'custody_required' }, 403);
+  if (!/^application\/json(?:;|$)/i.test(c.req.header('content-type') ?? '')) return c.json({ error: 'invalid_action' }, 400);
+  const body = await c.req.text();
+  if (!body || body.length > 196_608) return c.json({ error: 'invalid_action' }, 400);
+  try {
+    const actor = await actorOfSession(env, who, session);
+    if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
+      return c.json({ error: 'custody_required' }, 403);
+    const answer = await organizationMemberAction(env, who.sa.toLowerCase(), JSON.parse(body),
+      (owner, op, ask) => callInteractionsInternal(env, owner, op, ask));
+    return answer ? c.json(answer) : c.json({ error: 'membership_unavailable' }, 409);
+  } catch {
+    return c.json({ error: 'membership_unavailable' }, 503);
   }
 });
 
@@ -7944,8 +7974,12 @@ export async function callInteractionsInternal(env: Env, principal: string, op: 
   const stub = env.INTERACTIONS.get(env.INTERACTIONS.idFromName(principal.toLowerCase()));
   const headers = internalHeaders(env);
   const delivery = payload as { membershipDelivery?: boolean; recordType?: string } | null;
-  if (delivery?.membershipDelivery === true && /^credential\.issued:0x[0-9a-f]{64}$/.test(delivery.recordType ?? ''))
+  if (delivery?.membershipDelivery === true) {
+    // The protected source also reads the request and roster outside a harness invocation.
+    // Require the same chained audit and keep deterministic membership keys out of its digest.
     headers['x-ap-membership-receipt'] = '1';
+    if (op === 'internal.coordination.vaultRead') payload = { ...delivery, auditNonce: crypto.randomUUID() };
+  }
   const res = await stub.fetch(new Request(`https://do/interactions/${principal.toLowerCase()}/${op}`, {
     method: 'POST', headers, body: JSON.stringify(payload),
   }));
@@ -13843,3 +13877,10 @@ bindHarnessAttempt(async (envIn, p, approvalRefs) => {
     throw e; // the engine attempts it again, from the row
   }
 });
+
+// Private read-only binding for the church issuance checks. No steward control or holder access.
+export class HomeMembershipChurchVault extends WorkerEntrypoint<Env> {
+  readRecord(owner: string, key: string) {
+    return readMembershipChurchRecord(this.env, owner, key, (org, op, body) => callInteractionsInternal(this.env, org, op, body));
+  }
+}

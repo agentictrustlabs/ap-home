@@ -28,6 +28,8 @@ import { createOrganizationMemberAuthority, type MembershipOrder } from '../src/
 import { organizationMemberConsentService } from '../src/organization-member-consent.js';
 import { createOrganizationMemberSigner, type MembershipSigningReceipt } from '../src/organization-member-signing.js';
 import { setupMembershipBatches } from './organization-member-batches.js';
+import { organizationMemberAction } from '../src/organization-member-session.js';
+import { exerciseIndependentWorkshop } from './organization-member-independent.js';
 import { exerciseMembershipWorkshop } from './organization-member-workshop.js';
 
 const core = process.env.AP_ISSUER_CORE;
@@ -53,7 +55,8 @@ async function exercisePilot(automaticDelivery: boolean) {
   try {
     const church = await chain.createAgent(), maya = await chain.createAgent('passkey');
     const workshop = await chain.createAgent(), administrator = await chain.createAgent();
-    const batch = await setupMembershipBatches({ chain, org: church, person: maya, partner: workshop, sql: ledger('clock'), automaticDelivery });
+    const batch = await setupMembershipBatches({ chain, org: church, person: maya, partner: workshop,
+      workshopDatabase: join(temp, 'independent-workshop.sqlite'), sql: ledger('clock'), automaticDelivery });
     const { agreement, definitionDigest, policyDigest, accounts, issuerTrust, portsForOpening } = batch;
     const { chainId, termsContext, maxHeadAgeSeconds, maxAnchorDelaySeconds } = agreement;
     const now = batch.now;
@@ -373,6 +376,15 @@ async function exercisePilot(automaticDelivery: boolean) {
       holder, workshopSigner, issuer, definitionDigest, agreement, delivery: saved, portsForOpening,
     });
     const timings = await share();
+    const action = (command: object) => organizationMemberAction({
+      ...installed, CHAIN_ID: String(chainId), ORGANIZATION_MEMBER_WORKSHOP: workshop.did,
+    }, member, command, local, now);
+    const independent = () => exerciseIndependentWorkshop({
+      action, key, issuer, holder: subject, workshopDid: workshop.did, chainId, agreementDigest,
+      now, openWorkshop: batch.openWorkshop, signTypedData: workshopSigner.signTypedData,
+      sign: maya.custodian.signDigest, custodyEpoch: holder.custodyEpoch,
+    });
+    const initialWorkshop = await independent();
     const check = async () => {
       const evidence = portsForOpening(saved.opening, 'workshop');
       return verifyAccountCredential({ issuer, subject, definitionDigest, agreement,
@@ -388,6 +400,7 @@ async function exercisePilot(automaticDelivery: boolean) {
     expect((await check()).result).toBe('valid');
     await batch.change('suspend');
     expect((await check()).checks.suspension.outcome).toBe('failed');
+    expect((await action({ action: 'check', key }))?.result).toBe('suspended');
     if (!automaticDelivery) expect(await issue()).toHaveProperty('code', 'account_verification_failed');
     await batch.change('reinstate');
     expect((await check()).result).toBe('valid');
@@ -395,7 +408,10 @@ async function exercisePilot(automaticDelivery: boolean) {
     expect(now()).toBeGreaterThanOrEqual(challenge.expires);
     if (!automaticDelivery) expect(await issue(true)).toMatchObject({ issued: true, delivered: true });
     const warm = await share();
+    // Fresh release after issuer rotation and reinstatement, same vault object.
+    const laterWorkshop = await independent();
     await batch.change('revoke');
+    expect((await action({ action: 'check', key }))?.result).toBe('revoked');
     expect((await check()).checks.revocation.outcome).toBe('failed');
     await batch.change('reinstate');
     expect((await check()).checks.revocation.outcome).toBe('failed');
@@ -414,6 +430,9 @@ async function exercisePilot(automaticDelivery: boolean) {
       request: requested - began, approvalToQueue: signed - signing, publicationWork: published - signed,
       confirmedToVerifiedSaveWithRetries: delivered - published, approvalToVerifiedSaveWithRetries: delivered - signing,
       presentation: timings.presentMs, verification: timings.verifyMs,
+      repeatPresentation: warm.presentMs, repeatVerification: warm.verifyMs,
+      workshopChallenge: initialWorkshop.challengeMs, workshopRelease: initialWorkshop.releaseMs,
+      workshopVerify: initialWorkshop.verifyMs, repeatWorkshopVerify: laterWorkshop.verifyMs,
     });
     if (runs > 1 && samples.length === runs) {
       const report = Object.fromEntries(Object.keys(samples[0]!).map(key => {

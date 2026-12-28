@@ -13,6 +13,14 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./membership-exchange": {
+      "types": "./src/membership-exchange.ts",
+      "import": "./src/membership-exchange.ts"
+    },
+    "./membership-decision": {
+      "types": "./src/membership-decision.ts",
+      "import": "./src/membership-decision.ts"
+    },
     "./presentation-approval": {
       "types": "./src/presentation-approval.ts",
       "import": "./src/presentation-approval.ts"
@@ -133,7 +141,9 @@
     "@agenticprimitives/ontology": "1.0.0-alpha.50",
     "@agenticprimitives/privacy-credentials": "0.0.0-alpha.26",
     "@agenticprimitives/types": "1.0.0-alpha.56",
-    "viem": "2.52.2"
+    "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.54",
+    "viem": "2.52.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.19.19",

@@ -64,7 +64,7 @@ export function organizationMembershipBadge(recordType: string): Badge | null {
       !/^(ap-account-v1|ap-sa-v1):0x(?!0{64}$)[a-f0-9]{64}$/.test(recordType.slice(ORGANIZATION_RECEIPT_PREFIX.length))) return null;
   return {
     id: recordType, kind: 'account', title: 'Organization membership record', status: 'stored',
-    basis: 'Your vault lists this record. Home has not opened it or checked its issuer, signature or current standing.',
+    basis: 'This vault listing has not opened the credential or checked its issuer, signature or current standing.',
   };
 }
 

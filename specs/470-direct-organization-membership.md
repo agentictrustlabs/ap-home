@@ -88,6 +88,7 @@ The implementation lives in `apps/agent-runtime/src/organization-member-worker.t
 
 | Caller | Private binding | Responsibility |
 | --- | --- | --- |
+| Home | `MembershipDecisions` | Review and sign the member consent or the steward approval with [independent private sources](470-membership-sources.md). Bind the real Ask mandate before showing a steward review. |
 | Home | `MembershipAuthority` | Reconcile the church request and current mandate, independently verify subject control and reserve the exact approval. See [issuance checks](470-membership-authority.md). |
 | Home | `MembershipHolder` | Authenticate the holder decision, check the same situation and verify consent to one exact deposit. See [consent](470-membership-consent.md). |
 | Home | `MembershipSigner` | Sign or reconcile one reserved order. See [signing](470-membership-signing.md). |
@@ -103,6 +104,8 @@ The Worker uses four SQLite Durable Object namespaces for interactive delivery. 
 | `HOLDER_READS`, `HOLDER_OBSERVER` | Holder consent, independent membership and account evidence, bulk standing history and issuer recognition policy |
 | `SIGNER_READS`, `ISSUER_CUSTODY` | Independently derived claims and chain observation, operation-bound signing and durable key-service receipts. No general signing key in Home. |
 | `ISSUER_STATION`, `PRIVATE_BATCHES` | Bind the private station in `apps/vault/src/organization-member-station.ts` under the issuer’s vault grant with required audit. Supply native status handles, current release for the exact signed item, private batch builder, independent finalized history and idempotent submission. Keep the signed bytes, paths and list positions in encrypted issuer storage. |
+
+See [signed decisions, grant checks and installation planning](470-membership-sources.md) for the private adapters, offline checks and outstanding operator integrations.
 
 Pin `ORGANIZATION_MEMBER_SCHEDULE` to the same approved agreement, first slot, interval, tree depth, publication delay and credential anchor limit. Never expose the test driver, substitute simulated approvals or install the local test wrapping key. Require a deployed source of current evidence and a tested recovery plan. Grant withdrawal and delivery are separate decisions. Interactive delivery resumes on a fresh steward invocation with the required delegation.
 
@@ -139,13 +142,21 @@ On 28 December 2026 the following elapsed times came from 20 sequential trials w
 
 | Phase | p50 | p95 |
 | --- | ---: | ---: |
-| Member request | 7.9 ms | 14.1 ms |
-| Approval to queue, including retry | 120.6 ms | 194.1 ms |
-| Publication work, including reconciliation | 65.3 ms | 83.6 ms |
-| Confirmed publication to verified storage, including retries | 114.6 ms | 176.7 ms |
-| **Approval through verified storage** | **303.8 ms** | **448.9 ms** |
-| Make first presentation | 6.1 ms | 10.7 ms |
-| Verify first presentation | 9.7 ms | 16.1 ms |
+| Member request | 8.2 ms | 13.0 ms |
+| Approval to queue, including retry | 116.4 ms | 143.8 ms |
+| Publication work, including reconciliation | 76.0 ms | 89.2 ms |
+| Confirmed publication to verified storage, including retries | 113.0 ms | 142.7 ms |
+| **Approval through verified storage** | **309.6 ms** | **366.0 ms** |
+| Make first presentation with native account tools | 6.0 ms | 8.0 ms |
+| Verify first presentation with native account tools | 9.7 ms | 12.4 ms |
+| Make a repeat presentation with native account tools | 6.2 ms | 7.3 ms |
+| Verify a repeat presentation with native account tools | 9.7 ms | 12.4 ms |
+| Independent workshop creates the challenge | 16.0 ms | 20.3 ms |
+| Home signs and releases the approved presentation | 15.7 ms | 20.0 ms |
+| Independent workshop verifies the first reply | 21.1 ms | 29.3 ms |
+| Independent workshop verifies a later reply | 21.6 ms | 29.7 ms |
+
+The independent verifier reopens its local database on every call. It has already synchronized the scheduled batches. The first and later requests share the test process. Neither simulates a cold cloud start. The release measurement begins after consent. Human pairing, user review, file transfer and network latency are excluded. The later request follows a change in issuer control and membership reinstatement.
 
 A fixed 30-second cadence can consume almost 30 seconds before a transaction even starts. With uniformly distributed arrivals the theoretical median slot wait is 15 seconds and p95 is 28.5 seconds, before finality. The equivalent waits on a four-second clock are 2 and 3.8 seconds. The shorter clock requires 7.5 times as many submissions, including idle periods. It needs its own cost, capacity, finality and privacy trial. Keep Home usable and label the request pending until the holder verifies and saves the credential. Never claim verified status based on a signature alone.
 

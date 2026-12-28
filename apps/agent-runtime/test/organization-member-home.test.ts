@@ -3,7 +3,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { buildVaultRecordScopeCaveat, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
-import { HomeMembershipDelivery } from '../src/index.js';
+import { HomeMembershipDelivery, HomeMembershipChurchVault } from '../src/index.js';
 import { InteractionsDO, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { membershipRecordKey } from '../src/org-membership-record.js';
 import { runMembershipDelivery, type MembershipDeliveryPorts } from '../src/organization-member-delivery.js';
@@ -114,7 +114,8 @@ async function church() {
   } };
   // Use the Worker's actual internal transport and a real chained audit store behind the test WorkerEntrypoint.
   const worker = Object.assign(Object.create(HomeMembershipDelivery.prototype), { env: { ...env, INTERACTIONS } }) as HomeMembershipDelivery;
-  return { rows, opts, audit, deliver: () => worker.deliver(job) };
+  const vault = Object.assign(Object.create(HomeMembershipChurchVault.prototype), { env: { ...env, INTERACTIONS } }) as HomeMembershipChurchVault;
+  return { rows, opts, audit, deliver: () => worker.deliver(job), vault };
 }
 
 it('reconciles lost receipt acknowledgments without a second write, rejects conflicts and checks the current grant', async () => {
@@ -169,5 +170,28 @@ it('requires a fresh read of a successful create and reuses that receipt on a se
   expect(rows.get(receiptKey)).toEqual(receipt);
   expect(opts.writes).toBe(1);
   expect(audit.actions().filter(a => a === 'interactions.op.done')).toHaveLength(4);
+  audit.d.sqlite.close();
+});
+
+it('reveals only the pinned member request and minimal roster evidence with an active audited grant', async () => {
+  const { rows, opts, audit, vault } = await church();
+  const note = { type: 'ap.org.membership.v1', organizationAgent: org, memberAgent: member, admittedAt: receipt.issuedAt };
+  rows.set(rosterKey, { ...note, displayName: 'private name', roleAssignment: { assignedRole: 'private role' } });
+  const request = { type: 'ap.organization-member-request.v1', org, member, accountProfile: profile, requestDigest: job.bindingDigest };
+  rows.set(requestKey, request);
+  expect(await vault.readRecord(other, rosterKey)).toBeNull();
+  expect(await vault.readRecord(org, receiptKey)).toBeNull();
+  expect(await vault.readRecord(org, membershipRecordKey(other))).toBeNull();
+  expect(await vault.readRecord(org, rosterKey)).toEqual(note);
+  expect(await vault.readRecord(org, requestKey)).toEqual(request);
+  rows.set(rosterKey, { ...note, endedAt: receipt.issuedAt });
+  expect(await vault.readRecord(org, rosterKey)).toBeNull();
+  audit.d.down = true;
+  expect(await vault.readRecord(org, requestKey)).toBeNull();
+  audit.d.down = false;
+  opts.grant = false;
+  expect(await vault.readRecord(org, requestKey)).toBeNull();
+  expect(opts.writes).toEqual(0);
+  expect(JSON.stringify(audit.rows())).not.toContain(member);
   audit.d.sqlite.close();
 });

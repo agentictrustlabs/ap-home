@@ -214,3 +214,10 @@ export class MembershipMaintenance extends WorkerEntrypoint<Env> {
     return this.env.DECISIONS.getByName(station(this.env)).withdraw(scope, revision);
   }
 }
+
+// Bind only to the independent issuer key-release service. No allocation, withdrawal or signing method.
+export class MembershipReservationCheck extends WorkerEntrypoint<Env> {
+  revalidate(order: MembershipOrder) {
+    return this.env.APPROVALS.getByName(station(this.env)).revalidate(order);
+  }
+}
