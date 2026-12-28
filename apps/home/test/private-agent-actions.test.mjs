@@ -57,7 +57,7 @@ test('one private read requires review, the right private session and a fresh gr
     if (r.url() === origin + '/private-agent') return route.fulfill({ contentType: 'text/html', body:
       '<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>' });
     const headers = await r.allHeaders();
-    if (r.url() !== origin + '/connect/private-agent' || r.method() !== 'POST' || headers.referer ||
+    if (r.url() !== origin + '/connect/private-agent' || r.method() !== 'POST' || headers.origin !== origin || headers.referer !== origin + '/private-agent' ||
         headers['x-home-private'] !== 'reserved-v1' || !headers['x-home-agent']) {
       unexpected.push(r.url());
       return route.abort();
@@ -79,9 +79,11 @@ test('one private read requires review, the right private session and a fresh gr
   await page.addScriptTag({ content: outputFiles[0].text });
   await show(owner, 'email');
   await visible('No active grants.');
+  await fill('Display name to share', 'Maya');
   await fill('Recipient agent address', owner);
   await click('Review grant');
   await visible('Enter another private agent');
+  await fill('Display name to share', 'Maya');
   await fill('Recipient agent address', recipient);
   await click('Review grant');
   await visible('account setup details');
@@ -97,16 +99,18 @@ test('one private read requires review, the right private session and a fresh gr
   assert.equal(sent.length, 1);
   await cookie(owner);
   const issue = async () => {
-    await fill('Recipient agent address', recipient);
+    await fill('Display name to share', 'Maya');
+  await fill('Recipient agent address', recipient);
     await click('Review grant');
     await click('Approve one read');
     await visible('Grant created.');
-    assert.deepEqual(sent.at(-1), { agent: owner, action: 'delegate', delegate: recipient, confirm: true });
+    assert.deepEqual(sent.at(-1), { agent: owner, action: 'delegate', delegate: recipient, displayName: 'Maya', confirm: true });
     await visible(record.grant);
     await expect(page.getByRole('link')).toHaveAttribute('href', '/private-agent');
     return record.grant;
   };
   await issue();
+  await fill('Display name to share', 'Maya');
   await fill('Recipient agent address', recipient);
   await click('Review grant');
   await visible('already has a grant');
@@ -149,6 +153,7 @@ test('one private read requires review, the right private session and a fresh gr
   const requests = sent.length;
   await page.evaluate(a => window.show(a, 'email', []), owner);
   await visible('No active grants.');
+  await fill('Display name to share', 'Maya');
   await fill('Recipient agent address', recipient);
   await click('Review grant');
   await visible('account setup details');

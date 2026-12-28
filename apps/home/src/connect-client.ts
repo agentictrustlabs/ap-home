@@ -125,6 +125,7 @@ export async function bootstrapWithWallet(
   address: Address,
   onStep?: (s: string) => void,
   callData?: Hex,
+  expectedAgent?: Address,
 ): Promise<{ ok: true; agent: Address } | { ok: false; error: string }> {
   await ensureCsrfToken();
   onStep?.('Preparing your workspace…');
@@ -150,6 +151,8 @@ export async function bootstrapWithWallet(
     return { ok: false, error: built.error ?? `deploy build failed (HTTP ${buildRes.status})` };
   }
   onStep?.('Confirm in your wallet…');
+  if (expectedAgent && String(built.userOp.sender).toLowerCase() !== expectedAgent.toLowerCase())
+    return { ok: false, error: 'The deployment does not match the approved agent.' };
   const signature = await personalSign(address, built.userOpHash);
   onStep?.('Securing on the network…');
   const submitRes = await fetch('/a2a/session/deploy/submit', {
@@ -1193,6 +1196,7 @@ export async function bootstrapWithPasskey(
   passkey: DemoPasskey,
   onStep?: (s: string) => void,
   callData?: Hex,
+  expectedAgent?: Address,
 ): Promise<{ ok: true; agent: Address } | { ok: false; error: string }> {
   await ensureCsrfToken();
   onStep?.('Preparing your workspace…');
@@ -1222,6 +1226,8 @@ export async function bootstrapWithPasskey(
   onStep?.('Confirm with your device…');
   // `justCreated`: this sign runs moments after registerPasskey — arm the Windows Hello
   // indexing-race handling (patient retries + guided failure) in signAssertion.
+  if (expectedAgent && String(built.userOp.sender).toLowerCase() !== expectedAgent.toLowerCase())
+    return { ok: false, error: 'The deployment does not match the approved agent.' };
   const signature = await signWithPasskey(built.userOpHash, { justCreated: true, onRetry: onStep });
   onStep?.('Securing on the network…');
   const submitRes = await fetch('/a2a/session/deploy/submit', {

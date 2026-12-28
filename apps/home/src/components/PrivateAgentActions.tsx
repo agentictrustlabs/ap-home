@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { addr, command, reply, type PrivateAgentAction, type PrivateGrant, type PrivateMethod } from '@ap-home/shared/private-agent';
+import { addr, command, reply, privateDisplayName, type PrivateAgentAction, type PrivateGrant, type PrivateMethod } from '@ap-home/shared/private-agent';
 import { PRIVATE_AGENT_PATH, PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER } from '../lib/private-sign-in';
 import { Button, Card, ErrorNote, KeyValue, Section, Toolbar } from '../ui';
 
@@ -12,7 +12,7 @@ const clean = (s: string) => s.trim().toLowerCase();
 
 async function send(agent: string, action: PrivateAgentAction) {
   const r = await fetch('/connect/private-agent', {
-    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
     headers: { 'content-type': 'application/json', [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN, 'x-home-agent': addr.parse(agent) },
     body: JSON.stringify(command.parse(action)),
   });
@@ -30,6 +30,7 @@ function GrantActions({ agent, method, verifiedInitialGrants }: Props) {
   const [grants, setGrants] = useState<PrivateGrant[] | undefined>(() =>
     verifiedInitialGrants?.filter(g => g.expires > seconds()));
   const [recipient, setRecipient] = useState(''), [review, setReview] = useState('');
+  const [name, setName] = useState('');
   const [owner, setOwner] = useState(''), [grant, setGrant] = useState(''), [remove, setRemove] = useState('');
   const [display, setDisplay] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -67,10 +68,10 @@ function GrantActions({ agent, method, verifiedInitialGrants }: Props) {
   const issue = () => run(async () => {
     const delegate = addr.parse(review);
     setReview('');
-    const r = await send(agent, { action: 'delegate', delegate, confirm: true });
+    const r = await send(agent, { action: 'delegate', delegate, displayName: name.trim(), confirm: true });
     if (r.action !== 'delegate' || r.record.delegate !== delegate || r.record.expires <= seconds() ||
         r.record.expires > seconds() + 905) throw Error('private_grant_mismatch');
-    setRecipient(''); setGrants(list => [r.record, ...(list || [])]);
+    setName(''); setRecipient(''); setGrants(list => [r.record, ...(list || [])]);
     setNotice('Grant created. Send your address and the grant ID privately to the recipient.');
   }, 'Grant could not be confirmed. Check the recipient and your current grants before trying again.');
   const read = () => run(async () => {
@@ -86,7 +87,7 @@ function GrantActions({ agent, method, verifiedInitialGrants }: Props) {
       <Card>
         {review ? <>
           <KeyValue rows={[
-            ['Recipient', review], ['Access', 'Read your private display name once'], ['Expires', '15 minutes after approval'],
+            ['Display name', <bdi>{name.trim()}</bdi>], ['Recipient', review], ['Access', 'Read your private display name once'], ['Expires', '15 minutes after approval'],
           ]} />
           <p>Home’s private service receives your account setup details and proof of control to verify this grant.
             The recipient gets only your display name. Approving sends no transaction.</p>
@@ -100,8 +101,14 @@ function GrantActions({ agent, method, verifiedInitialGrants }: Props) {
           const target = clean(recipient);
           if (!addr.safeParse(target).success || target === agent) return setError('Enter another private agent’s address.');
           if (grants?.some(g => g.delegate === target)) return setError('That agent already has a grant. Refresh or withdraw it first.');
+          if (!privateDisplayName.safeParse(name.trim()).success) return setError('Enter a display name without control characters.');
           setReview(target);
         }}>
+          <label>Display name to share
+            <input className="ui-input" required autoComplete="off" value={name} maxLength={160}
+              placeholder="Your preferred name" disabled={busy} onChange={e => setName(e.target.value)} />
+          </label>
+          <p>This name is your choice. It does not register a public name.</p>
           <label>Recipient agent address
             <input className="ui-input" required autoComplete="off" spellCheck={false} value={recipient}
               placeholder="0x…" disabled={busy} onChange={e => setRecipient(e.target.value)} />

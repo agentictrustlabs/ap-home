@@ -5,9 +5,10 @@ import { z } from 'zod';
 import { buildMessage, verify as verifySiwe } from '@agenticprimitives/connect-auth/siwe';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
-import { addr, command, type PrivateAgentGate, type PrivateMethod, type PrivateGrant } from '@ap-home/shared/private-agent';
+import { addr, command, descriptor, enrolled, signedGrant, type PrivateAgentGate, type PrivateMethod, type PrivateGrant } from '@ap-home/shared/private-agent';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
+import type { PrivatePurpose } from './private-agent-ap1.js';
 import type { MembershipSql } from './organization-member-sql.js';
 
 const hash = z.string().regex(/^0x(?!0{64}$)[a-f0-9]{64}$/).transform(v => v as Hex);
@@ -19,18 +20,10 @@ const proof = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('siwe-eoa'), nonce: z.string().regex(/^[a-zA-Z0-9]{8,128}$/),
     eoa: addr, message: z.string().max(4096), signature: bytes }),
 ]);
-const descriptor = z.strictObject({ chainId: z.int().positive(), address: addr, factory: addr,
-  factoryCalldata: bytes, initializationDigest: hash });
 type Plan = z.infer<typeof descriptor>;
 type Controller = { kind: 'key'; signer: Hex } |
   { kind: 'passkey'; credentialIdDigest: Hex; x: Hex; y: Hex; rpIdHash: Hex };
-const enrolled = z.strictObject({
-  plan: descriptor, subject: hash, method: z.enum(['email','passkey','siwe-eoa']),
-  custody: email.extend({ signer: addr }).optional(),
-});
 type Enrollment = z.infer<typeof enrolled>;
-const signedGrant = z.strictObject({ delegate: addr, grant: hash, created: z.int().positive(), expires: z.int().positive(),
-  salt: hash, signature: bytes, entitlement: bytes });
 type Grant = z.infer<typeof signedGrant>;
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
 const method = 'agent.profile.displayName.read';
@@ -46,7 +39,7 @@ export interface PrivateAgentPorts {
   enforcers: Parameters<typeof buildMethodAuthorityCaveats>[0]['enforcers'];
   sql: MembershipSql; now(): number;
   reader: PrivateAgentReader;
-  custodian(subject: { hash: string; rotation: number }): Promise<{ cSub: Hex; sign(digest: Hex): Promise<Hex> }>;
+  custodian(subject: { hash: string; rotation: number }): Promise<{ cSub: Hex; sign(digest: Hex, intent: PrivatePurpose): Promise<Hex> }>;
   // Private owner-scoped records. A creation is immutable and idempotent for
   // identical content. A missing or replaced record never enables a session.
   vault: {
@@ -90,8 +83,8 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
     caveats: buildMethodAuthorityCaveats({ target: owner, method, enforcers,
       window: { validAfter: g.created, validUntil: g.expires - 1 } }),
   });
-  const permission = (owner: Hex, g: PrivateGrant) => digest({
-    profile: 'ap-private-profile-field-v1', ...scope, agreementDigest, manager, owner, actor: g.delegate,
+  const permission = (owner: Hex, g: PrivateGrant & { displayName: string }) => digest({
+    profile: 'ap-private-profile-field-v2', displayNameDigest: digest({ displayName: g.displayName }), ...scope, agreementDigest, manager, owner, actor: g.delegate,
     grant: g.grant, method, resource: 'agent.profile', field: 'displayName', uses: 1, expires: g.expires,
   });
   const checkGrant = async (plan: Plan, g: Grant) => g.created <= now() && g.expires === g.created + ttl &&
@@ -129,7 +122,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
           custody = { hash, rotation, signer };
           subject = digest({ ...scope, method, hash });
           signed = digest({ ...scope, profile: 'ap-home-email-sign-in-v1', agent, agreementDigest, nonce, start, subject });
-          signature = await key.sign(signed);
+          signature = await key.sign(signed, { kind: 'email', agent, nonce: nonce as Hex, start });
         } else if (identity.kind === 'passkey') {
           if (!await verifyPrivatePasskey(identity, iss)) return null;
           const { x, y, credentialIdDigest } = identity;
@@ -144,6 +137,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
             expectedChainId: chainId, expectedNonce: nonce, maxAgeMs: 300000 });
           if (!v.ok || v.address.toLowerCase() !== eoa) return null;
           const allowed = [{ uri: iss, statement: 'Sign in to Agentic Connect — proving you control this wallet.' },
+            { uri: iss + '/private-agent', statement: 'Sign in to set up full Home. Deployment requires a separate signature.' },
             { uri: iss + '/private-agent', statement: 'Sign in to your private agent without deployment.' }];
           if (!allowed.some(a => message === buildMessage({ ...a, domain, chainId, address: v.parsed.address,
             nonce, issuedAt: v.parsed.issuedAt }))) return null;
@@ -203,10 +197,11 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
           const input = { delegate: cmd.delegate, salt: random(), created, expires };
           const grant = hashDelegation(wire(agent, input), chainId, manager);
           const record = { grant, delegate: cmd.delegate, expires };
-          const signature = wrap(active.plan, await key.sign(grant));
+          const signature = wrap(active.plan, await key.sign(grant, { kind: 'grant', agent, ...input }));
           if (!current()) return null;
-          const entitlement = wrap(active.plan, await key.sign(permission(agent, record)));
-          const g = { ...input, grant, signature, entitlement };
+          const entitlement = wrap(active.plan, await key.sign(permission(agent, { ...record, displayName: cmd.displayName }),
+            { kind: 'field', agent, ...input, displayName: cmd.displayName }));
+          const g = { ...input, grant, signature, entitlement, displayName: cmd.displayName };
           if (!await checkGrant(active.plan, g) || !current() || !await vault.put(agent, grant, g) ||
               !(await Promise.all([reader.state(agent), reader.state(cmd.delegate)])).every(s => s === 'undeployed') ||
               !ledger.issue(id, me, active.ref, grant, recipient.id, expires)) return null;
@@ -221,7 +216,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
         if (g.delegate !== agent || g.grant !== cmd.grant || !await checkGrant(source.plan, g) || !current() ||
             !ledger.active(cmd.grant, owner, me)) return null;
         const displayName = await p.resource.displayName({ owner: cmd.owner, actor: agent, grant: g.grant, expires: g.expires });
-        if (typeof displayName !== 'string' || !displayName.trim() || displayName.length > 160 ||
+        if (typeof displayName !== 'string' || displayName !== g.displayName || !displayName.trim() || displayName.length > 160 ||
             !await checkGrant(source.plan, g) || await reader.state(agent) !== 'undeployed' ||
             !ledger.consume(id, me, active.ref, owner, source.ref, g.grant)) return null;
         return { action: 'read', displayName };

@@ -693,6 +693,11 @@ function keepInCustody(name: string, value: string, comment: string) {
 }
 const RECORD = issuanceRecordFile(request.id);
 const issuanceRecord = (): EstateIssuanceRecord => parseIssuanceRecord(existsSync(RECORD) ? readFileSync(RECORD, 'utf8') : undefined, request.id);
+function cloudHomeRelease() {
+  const { home: vars, homeServices } = releaseBindings();
+  const mailbox = issuanceRecord().mailbox ? { binding: 'MAILBOX_CHALLENGE', service: issuanceWorkerNames(request.id).mailbox } : undefined;
+  return { vars, services: mailbox ? [mailbox, ...homeServices] : homeServices, mailbox };
+}
 const writeIssuanceRecord = (r: EstateIssuanceRecord) => writeOrShow(RECORD, `${JSON.stringify(r, null, 2)}\n`);
 /**
  * The operator's public pins (`ESTATE_ISSUER_PINS_FILE`), or null. `paths` names the paths this step reads: a real run
@@ -852,7 +857,8 @@ const steps: Record<string, Step> = {
     title: 'Reserve its Home\'s address',
     run: async () => {
       if (cloudHome) {
-        state.homeHost = DRY ? request.id+'.example.org' : await prepareCloudflare(request.id,TOWN.town);
+        const existing = !DRY && existsSync(DECL) ? cloudHomeRelease() : undefined;
+        state.homeHost = DRY ? request.id+'.example.org' : await prepareCloudflare(request.id,TOWN.town,undefined,existing?.services,existing?.vars);
         return;
       }
       // The Home's host is the passkey rpId and cannot change later, so it is read from what Vercel ASSIGNED, never assumed.
@@ -1155,13 +1161,14 @@ const steps: Record<string, Step> = {
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
       // The mailbox challenge (`mailbox-challenge`): once its receipt key is recorded, the Home binds the private
       // Worker and pins that key. Only a Cloudflare Home can bind a Worker.
-      const mailbox = issuanceRecord().mailbox && cloudHome ? { binding: 'MAILBOX_CHALLENGE', service: issuanceWorkerNames(request.id).mailbox } : undefined;
-      if (cloudHome) {
+      const release = cloudHome ? cloudHomeRelease() : undefined;
+      const mailbox = release?.mailbox;
+      if (release) {
         if (DRY) {
-          if (mailbox) ctx.recorded.push(`Cloudflare Home service binding ${mailbox.binding} -> ${mailbox.service}`);
-          for (const [k, v] of Object.entries(releaseBindings().home)) ctx.recorded.push(`Cloudflare Home variable ${k} = ${v}`);
+          for (const { binding, service } of release.services) ctx.recorded.push(`Cloudflare Home service binding ${binding} -> ${service}`);
+          for (const [k, v] of Object.entries(release.vars)) ctx.recorded.push(`Cloudflare Home variable ${k} = ${v}`);
         }
-        else await prepareCloudflare(request.id,TOWN.town,d.homeHost,mailbox ? [mailbox] : [],releaseBindings().home);
+        else await prepareCloudflare(request.id,TOWN.town,d.homeHost,release.services,release.vars);
       } else await homeStore();
       if (!v.BROKER_PRIVATE_JWK || !v.BROKER_KID) throw new Error('the custody file has no Home signing key — re-run from agents');
       // Hosted estates are reachable from the internet. Build no synthetic owners or stewards.

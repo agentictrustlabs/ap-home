@@ -1,7 +1,5 @@
-# Private template only. Bind Home to HomePrivateAgent, never to the object
-# namespace. Bring the estate custody configuration and audit binding through
-# the protected release channel. See specs/470-private-agent-service.md.
-name = "replace-private-agent"
+# AP1-only private gate. No HTTP route, public preview, secrets or transaction service.
+name = "ap1-estate-private-agent"
 main = "src/private-agent-worker.ts"
 compatibility_date = "2026-09-01"
 compatibility_flags = ["nodejs_compat"]
@@ -17,28 +15,11 @@ tag = "reserved-agents-v1"
 new_sqlite_classes = ["PrivateAgentDO"]
 
 [[services]]
-binding = "PRIVATE_AGENT_RECORDS"
-service = "replace-private-records"
+binding = "PRIVATE_AGENT_ACCOUNT"
+service = "ap1-estate-runtime"
+entrypoint = "HomePrivateAgentAccount"
 
 [[services]]
-binding = "PRIVATE_AGENT_KEYS"
-service = "replace-personal-record-keys"
-
-[[services]]
-binding = "PRIVATE_AGENT_READER"
-service = "replace-pinned-reader"
-
-[[services]]
-binding = "PRIVATE_AGENT_RESOURCE"
-service = "replace-private-profile-service"
-
-# Existing shared, required audit writer. Replace both references together.
-[[durable_objects.bindings]]
-name = "AUDIT_CHAIN"
-class_name = "AuditChainDO"
-script_name = "replace-audit-writer"
-
-[[d1_databases]]
-binding = "OPS"
-database_name = "replace-audit-store"
-database_id = "replace-audit-store-id"
+binding = "PRIVATE_AGENT_VAULT"
+service = "ap1-estate-vault"
+entrypoint = "HomePrivateAgentVault"

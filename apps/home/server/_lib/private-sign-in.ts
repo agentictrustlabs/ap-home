@@ -1,5 +1,6 @@
 // Draft 9. Mode is selected before authentication, never inferred from a missing
 // deployment. This module has no mint, recognition, facet writer or relay.
+import { setupRequested, setupBinding } from './full-home';
 import { bytesToHex } from 'viem';
 import type { FnContext } from './server-broker';
 import { isAllowedIssuerHost, resolveOrigin } from './origin';
@@ -11,7 +12,7 @@ import { liveLinks } from '../../src/lib/kv-indexer';
 export type SignInScope = { iss: string; aud: string };
 type Method = 'passkey' | 'siwe-eoa';
 type Context = Pick<FnContext, 'request' | 'env'>;
-export const privateChoice = (r: Request) => r.headers.has(PRIVATE_SIGN_IN_HEADER);
+export const privateChoice = (r: Request) => r.headers.has(PRIVATE_SIGN_IN_HEADER) || setupRequested(r);
 export const privateFailure = () => Response.json({ error: 'private_sign_in_unavailable' },
   { status: 403, headers: { 'cache-control': 'no-store' } });
 export const privateNonce = () => bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
@@ -23,7 +24,7 @@ export function privateScope({ request, env }: Context, automatic = false, linke
     const site = request.headers.get('sec-fetch-site'), origin = request.headers.get('origin');
     const returning = request.headers.get('x-home-return');
     const emailAnswer = automatic && request.method === 'POST' && url.pathname === '/connect/email/verify';
-    if (!env.PRIVATE_AGENT_GATE || !aud || request.headers.get(PRIVATE_SIGN_IN_HEADER) !== (automatic ? null : PRIVATE_SIGN_IN) ||
+    if ((automatic && setupRequested(request)) || !env.PRIVATE_AGENT_GATE || !aud || request.headers.get(PRIVATE_SIGN_IN_HEADER) !== (automatic ? null : PRIVATE_SIGN_IN) ||
         (request.headers.has('authorization') && !(linked && emailAnswer)) ||
         (returning !== null && (!emailAnswer || request.headers.has('authorization') ||
           returning !== 'existing' && !isHomeAgent(returning, CHAIN_ID))) ||
@@ -43,7 +44,8 @@ export async function issuePrivateChallenge(ctx: Context, method: Method, automa
     const scope = privateScope(ctx, automatic);
     if (!scope || !ctx.env.AUTH_CODES.take) return privateFailure();
     const id = method === 'passkey' ? privateNonce() : crypto.randomUUID().replace(/-/g, '');
-    await ctx.env.AUTH_CODES.put(automatic ? ordinaryKey(method, id) : challengeKey(method, id), JSON.stringify(scope), { expirationTtl: 300 });
+    const setup = await setupBinding(ctx, method, id, scope);
+    await ctx.env.AUTH_CODES.put(automatic ? ordinaryKey(method, id) : challengeKey(method, id), JSON.stringify({ ...scope, setup }), { expirationTtl: 300 });
     return Response.json({ ...(method === 'passkey' ? { challenge: id } : { nonce: id }), aud: scope.aud, ...(automatic && { privateAvailable: true }) },
       { headers: { 'cache-control': 'no-store' } });
   } catch { return privateFailure(); }
@@ -51,7 +53,7 @@ export async function issuePrivateChallenge(ctx: Context, method: Method, automa
 export async function takePrivateChallenge(ctx: Context, method: Method, id: string, aud: string) {
   const scope = privateScope(ctx);
   if (!scope || scope.aud !== aud || !(method === 'passkey' ? /^0x[a-f0-9]{64}$/ : /^[a-f0-9]{32}$/).test(id) ||
-      await ctx.env.AUTH_CODES.take?.(challengeKey(method, id)) !== JSON.stringify(scope)) return null;
+      await ctx.env.AUTH_CODES.take?.(challengeKey(method, id)) !== JSON.stringify({ ...scope, setup: await setupBinding(ctx, method, id, scope) })) return null;
   return scope;
 }
 
@@ -97,12 +99,15 @@ export async function isReservedCandidate(ctx: Context, scope: SignInScope, agen
   return (await reservationState(ctx, scope, agent)) !== 'deployed';
 }
 
-export type PrivateMail = SignInScope & { nonce: string };
-export function privateMail(ctx: Context, record: { aud?: unknown; reserved?: Partial<PrivateMail>; automatic?: Partial<PrivateMail> }): PrivateMail | null {
+export type PrivateMail = SignInScope & { nonce: string; setup?: string };
+export async function privateMail(ctx: Context, record: { aud?: unknown; reserved?: Partial<PrivateMail>; automatic?: Partial<PrivateMail> }): Promise<PrivateMail | null> {
   const explicit = privateChoice(ctx.request);
   if (explicit ? !!record.automatic : !!record.reserved) return null;
   const scope = privateScope(ctx, !explicit, !explicit), r = explicit ? record.reserved : record.automatic;
   if (!scope || record.aud !== scope.aud || !r || r.iss !== scope.iss || r.aud !== scope.aud ||
       typeof r.nonce !== 'string' || !/^0x[a-f0-9]{64}$/.test(r.nonce)) return null;
-  return { ...scope, nonce: r.nonce };
+  try {
+    const setup = await setupBinding(ctx, 'email', r.nonce, scope);
+    return setup === r.setup ? { ...scope, nonce: r.nonce, setup } : null;
+  } catch { return null; }
 }

@@ -7,7 +7,7 @@ import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts';
 import { sha256, toHex } from 'viem';
 import type { PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import type { Env } from '../_lib/server-broker';
-import { PRIVATE_SIWE_STATEMENT } from '../../src/lib/private-sign-in';
+import { PRIVATE_SIWE_STATEMENT, SETUP_SIWE_STATEMENT } from '../../src/lib/private-sign-in';
 import { onRequestGet as challenge } from './passkey-challenge';
 import { onRequestGet as nonce } from './nonce';
 import { onRequestPost as passkey } from './passkey';
@@ -23,13 +23,15 @@ vi.mock('@agenticprimitives/agent-account', async importOriginal => ({
   AgentAccountClient: class { getAddressForAgentAccount = derive; isDeployed = deployed; },
 }));
 
-function fixture(explicit = false) {
+function fixture(explicit = false, setup?:'passkey'|'siwe-eoa') {
   const rows = new Map<string,string>();
   const gate = {
     open: vi.fn(async (q: PrivateAgentLogin): Promise<unknown> => ({
       session: '0x' + '12'.repeat(32), expires: Math.floor(Date.now()/1000)+60, agent, method:q.proof.kind,
     })),
-    state: vi.fn(async () => 'absent'),
+    state: vi.fn(async () => setup ? 'reserved' as string : 'absent'),
+    act: vi.fn(async (q:{command:{action:string}}) => q.command.action==='logout' ? {action:'logout'} :
+      {action:'summary',agent,chainId:34348,expires:Math.floor(Date.now()/1000)+60,method:setup,grants:[]}),
   };
   const env = { DEMO_SSO_AUD: aud, ALLOWED_ISSUER_HOSTS:host, PRIVATE_AGENT_GATE:gate, AUTH_CODES:{
     get:async (k:string)=>rows.get(k) ?? null, put:async (k:string,v:string)=>rows.set(k,v),
@@ -39,6 +41,7 @@ function fixture(explicit = false) {
   const ctx = (path:string, body?: object, mode = explicit, origin = iss) => ({
     request:new Request(iss + '/connect/' + path,{ method:body ? 'POST' : 'GET',
       headers:{ origin, 'sec-fetch-site':'same-origin', 'content-type':'application/json',
+        ...(setup && {'x-home-agent':agent, 'x-home-setup':'deploy-v1',cookie:'__Host-ap-private='+agent+'.0x'+'34'.repeat(32)}),
         ...(mode && {'x-home-private':'reserved-v1'}) }, ...(body && {body:JSON.stringify(body)}) }),
     env,
   });
@@ -52,7 +55,7 @@ function fixture(explicit = false) {
     const account = privateKeyToAccount(generatePrivateKey());
     const { nonce: value } = await (await nonce(ctx('nonce'))).json() as {nonce:string};
     const message = buildMessage({address:account.address,chainId:34348,domain:host,nonce:value,
-      statement:explicit ? PRIVATE_SIWE_STATEMENT : 'Sign in to Agentic Connect — proving you control this wallet.',
+      statement:setup ? SETUP_SIWE_STATEMENT : explicit ? PRIVATE_SIWE_STATEMENT : 'Sign in to Agentic Connect — proving you control this wallet.',
       uri:explicit ? iss + '/private-agent' : iss,...over});
     return {message,signature:await account.signMessage({message}),aud};
   }
@@ -122,4 +125,25 @@ it('denies unknown private selectors, cross-origin reads, missing bindings and s
   normal.gate.state.mockResolvedValue('unavailable');
   expect((await siwe(normal.ctx('siwe',await normal.sign()))).status).toBe(403);
   expect(normal.gate.open).not.toHaveBeenCalled();
+});
+
+for (const method of ['siwe-eoa','passkey'] as const) it('requires fresh '+method+' setup proof bound to the active agent',async()=>{
+  const {ctx,gate,assertion,sign} = fixture(true,method);
+  const route = method==='passkey' ? passkey : siwe;
+  const prove = async()=>method==='passkey' ? ctx('passkey',await assertion()) : ctx('siwe',await sign());
+  const ordinary = await prove();
+  ordinary.request.headers.delete('x-home-setup');
+  expect((await route(ordinary)).status).toBe(403);
+  const stale = await prove();
+  stale.request.headers.set('cookie','__Host-ap-private='+agent+'.0x'+'45'.repeat(32));
+  expect((await route(stale)).status).toBe(403);
+  if(method==='siwe-eoa') expect((await siwe(ctx('siwe',await sign({statement:PRIVATE_SIWE_STATEMENT})))).ok).toBe(false);
+  expect(gate.open).not.toHaveBeenCalled();
+  gate.open.mockResolvedValueOnce(null);
+  expect((await route(await prove())).status).toBe(403);
+  const approved=await prove();
+  const answer=await route({...approved,request:approved.request.clone()});
+  expect(await answer.json()).toEqual({status:'setup',agent,method});
+  expect(answer.headers.get('set-cookie')).toBeNull();
+  expect((await route(approved)).status).toBe(403);
 });

@@ -39,3 +39,11 @@ node --test apps/home/test/private-sign-in.test.mjs
 ```
 
 The route checks use disposable credentials and a controlled gate. The passkey checks verify real P-256 signatures and reject changes to the origin, relying party, challenge, verification flags and key. Chromium exercises both ordinary and explicit email entry, the cookie handoff, timing and logout against local test endpoints. These checks do not send external mail or deploy a contract.
+
+## Optional full Home setup
+
+The restricted page offers **Set up full Home**. Explain the on-chain deployment, possible fees, ordinary Home session, private vault setup and normal estate credential requests. Require affirmative consent and a fresh challenge with the same method. Never deploy on page load, restore, sign-in alone, a URL parameter, an old sign-in code or a session cookie alone. Skip any pending name claim.
+
+Bind each setup challenge to the active private cookie, agent address, method, chain, Home origin, audience and purpose. Require the exact approved address again on completion, independent verification of the fresh proof by the private service, a still-usable private session and the original undeployed enrollment. Refuse mixing ordinary sign-in, private sign-in, existing-only return and setup. Disallow a change of actor or method, a stale proof and a failed or missing service. Do not turn setup into linking another credential or changing control.
+
+For email, hand the verified account and fresh mailbox receipt to the existing custody session and nameless deployment flow. A passkey or SIWE holder signs deployment separately and then authenticates to the deployed account. Confirm the exact address and deployment before entering the portal. Ordinary Home grants, issuance and vault checks continue to apply. Do not promise successful badge issuance or purchase a name.

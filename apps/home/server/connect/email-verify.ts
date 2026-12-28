@@ -4,6 +4,7 @@
 //   • email facet exists      → ISSUE a login-grade session (asserted; email is never custody-grade).
 //   • no facet                → BOOTSTRAP (a new person home needs to be created; client onboards).
 // The OTP record is keyed by SHA-256(email); the code is checked with bounded attempts (anti-brute-force).
+import { proveSetup } from '../_lib/full-home';
 import { openPrivateAgent, reservedAgentBarrier } from '../_lib/private-agent';
 import { custodyChangeGuard } from '../_lib/custody-change';
 import { privateChoice, privateMail, privateFailure, reservationState, privateFacetMatches, privateScope, type PrivateMail } from '../_lib/private-sign-in';
@@ -88,7 +89,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const raw = await env.AUTH_CODES.get(key);
   if (!raw) return json({ error: 'code expired — request a new one' }, 400);
   const rec = JSON.parse(raw) as { code: string; aud: string; attempts: number; reserved?: PrivateMail; automatic?: PrivateMail };
-  const mail = privateMail({ request, env }, rec);
+  const mail = await privateMail({ request, env }, rec);
   if ((!mail && (reserved || Object.hasOwn(rec, 'reserved') || Object.hasOwn(rec, 'automatic'))) ||
       (mail && (!env.AUTH_CODES.incr || !env.AUTH_CODES.compareAndSet))) return privateFailure();
 
@@ -124,7 +125,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (mail) {
     if (!await env.AUTH_CODES.compareAndSet?.(key, raw, null)) return privateFailure();
     await clearOtpTries(env.AUTH_CODES, attemptsKey);
-    return reserved ? openReservedEmail({ request, env }, hash, mail)
+    return reserved ? openReservedEmail({ request, env }, email, hash, mail)
       : openSession({ request, env }, email, hash, rec.aud, undefined, mail);
   }
   await env.AUTH_CODES.delete(key); // single-use — consumed on the first correct code
@@ -137,7 +138,7 @@ type Confirm = (agent: CanonicalAgentId | null, privateOnly?: boolean) => Promis
 
 /** Only the account derived for this verified address and current KMS rotation.
  * A linked device, old generation, malformed rotation or gate failure ends this choice. */
-async function openReservedEmail(ctx: FnContext, hash: string, mail: PrivateMail, confirm?: Confirm, automatic?: { agentId: CanonicalAgentId; rotation: number }) {
+async function openReservedEmail(ctx: FnContext, email: string, hash: string, mail: PrivateMail, confirm?: Confirm, automatic?: { agentId: CanonicalAgentId; rotation: number }) {
   try {
     const { env } = ctx;
     const rotationKey = 'rotation:email#' + hash;
@@ -153,8 +154,17 @@ async function openReservedEmail(ctx: FnContext, hash: string, mail: PrivateMail
     if (!target || !await privateFacetMatches(env, 'email', hash, target) ||
         await env.AUTH_CODES.get(rotationKey) !== raw) return privateFailure();
     const { iss, aud, nonce } = mail;
-    return await openPrivateAgent(ctx, { iss, aud, chainId: CHAIN_ID, agent: target.split(':')[2] as `0x${string}`,
-      proof: { kind: 'email', hash, rotation, nonce } }, automatic ? 'automatic' : undefined);
+    const login = { iss, aud, chainId: CHAIN_ID, agent: target.split(':')[2] as `0x${string}`,
+      proof: { kind: 'email' as const, hash, rotation, nonce } };
+    if (mail.setup) {
+      if (automatic) return privateFailure();
+      await proveSetup(ctx, login);
+      if (await env.AUTH_CODES.get(rotationKey) !== raw || !await privateFacetMatches(env, 'email', hash, target)) return privateFailure();
+      const { signer } = await getServer(env);
+      await recordEmailFacet(env.AUTH_CODES, email, target);
+      return await issueEmail(ctx, email, hash, target, true, rotation, iss, aud, signer, true);
+    }
+    return await openPrivateAgent(ctx, login, automatic ? 'automatic' : undefined);
   } catch { return privateFailure(); }
 }
 
@@ -244,7 +254,7 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
       const state = await reservationState({ request, env }, automatic, target.split(':')[2]!);
       if (state !== 'deployed') {
         if (expected && state !== 'reserved') return conflict();
-        return openReservedEmail({ request, env }, hash, automatic, undefined, { agentId: target, rotation });
+        return openReservedEmail({ request, env }, email, hash, automatic, undefined, { agentId: target, rotation });
       }
     } catch { return privateFailure(); }
   } else {
@@ -288,6 +298,12 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
     return json({ status: 'bootstrap', via: 'email', email });
   }
 
+  return issueEmail({ request, env }, email, hash, agent, custodyGrade, rotation, iss, custodyGrade ? custodyAud : aud, signer);
+}
+
+async function issueEmail({ request, env }: FnContext, email: string, hash: string, agent: CanonicalAgentId,
+    custodyGrade: boolean, rotation: number, iss: string, aud: string,
+    signer: Awaited<ReturnType<typeof getServer>>['signer'], setup = false) {
   await recordEmailOwner(env.AUTH_CODES, email, agent);
 
   const sessionPrincipal: CredentialPrincipal = custodyGrade
@@ -303,7 +319,7 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
       // carrying the rotation so it derives the matching per-subject key (spec 235 §5b). Login-grade stays
       // bound to the requesting aud.
       assurance: custodyGrade ? 'onchain-confirmed' : 'asserted',
-      aud: custodyGrade ? custodyAud : aud,
+      aud,
       iss,
       ttlSeconds: HOME_SIGN_IN_TTL,
       ...(custodyGrade ? { rotation } : {}),
@@ -312,7 +328,9 @@ async function openSession({ request, env }: FnContext, email: string, hash: str
   );
   // `custody:true` tells the client to secure the home on-chain (secureHomeNoName) before proceeding — a
   // fresh KMS home isn't deployed until then. For a linked device home it's already secured.
-  return withRecognition(json({ status: 'issued', token, via: 'email', custody: custodyGrade }), { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: HOME_SIGN_IN_TTL });
+  const response = setup ? Response.json({ status:'issued', token, via:'email', custody:true, agent:agent.split(':')[2], setup:true },
+    { headers:{'cache-control':'no-store'} }) : json({ status: 'issued', token, via: 'email', custody: custodyGrade });
+  return withRecognition(response, { request, env }, { sub: agent, principal: sessionPrincipal, assurance: custodyGrade ? 'onchain-confirmed' : 'asserted', ttlSeconds: HOME_SIGN_IN_TTL });
 }
 
 /**
@@ -337,7 +355,7 @@ async function verifyByChallenge(ctx: FnContext, email: string, otp: string, has
   try { intent = JSON.parse(raw); } catch { return unavailable(); }
   if (typeof intent?.aud !== 'string' || !intent.aud) return unavailable();
   const reserved = privateChoice(ctx.request);
-  const mail = privateMail(ctx, intent);
+  const mail = await privateMail(ctx, intent);
   if (!mail && (reserved || Object.hasOwn(intent, 'reserved') || Object.hasOwn(intent, 'automatic'))) return privateFailure();
 
   let confirmed: { address: string; confirmation: string; checkedAt: number } | null = null;
@@ -388,9 +406,9 @@ async function verifyByChallenge(ctx: FnContext, email: string, otp: string, has
     } else await keepMailboxReceipt(env.AUTH_CODES, verdict.receipt, result.receipt);
     return null;
   };
-  if (reserved && mail) return openReservedEmail(ctx, hash, mail, confirm);
-  const answer = await openSession(ctx, email, hash, intent.aud, confirm, mail ?? undefined);
-  // Only a deployed Home session can use a mailbox receipt for automatic issuance.
+  const answer = reserved && mail ? await openReservedEmail(ctx, email, hash, mail, confirm)
+    : await openSession(ctx, email, hash, intent.aud, confirm, mail ?? undefined);
+  // Only a full Home session can keep the receipt for issuance after deployment.
   if (receipt.save && answer.ok && (await answer.clone().json() as { status?: string }).status === 'issued')
     await receipt.save();
   const waiting = confirmed as { address: string; confirmation: string; checkedAt: number } | null;

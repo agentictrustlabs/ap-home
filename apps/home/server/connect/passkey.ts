@@ -19,6 +19,7 @@ import { withRecognition } from '../_lib/recognition';
 import { recordCredentialFacet, readCredentialFacet } from '../../src/lib/kv-indexer';
 import { CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL } from '../../src/lib/chain';
 import { candidateCredentials } from '../_lib/signing-credential';
+import { deviceSetup, setupRequested } from '../_lib/full-home';
 import { openPrivateAgent, reservedAgentBarrier } from '../_lib/private-agent';
 import { privateChoice, privateFailure, privateFacetMatches, takePrivateChallenge, ordinaryChallenge, isReservedCandidate, type SignInScope } from '../_lib/private-sign-in';
 import { createPublicClient, http, sha256, toHex } from 'viem';
@@ -55,9 +56,10 @@ async function reservedPasskey(ctx: FnContext, key: DirectKey, challenge: string
     }).getAddressForAgentAccount(spec)).toLowerCase() as Address;
     if (automatic && automatic.agent.toLowerCase() !== agent) return privateFailure();
     if (!await privateFacetMatches(ctx.env, 'passkey', credentialIdDigest, toCanonicalAgentId(CHAIN_ID, agent))) return privateFailure();
-    return await openPrivateAgent(ctx, { ...scope, chainId: CHAIN_ID, agent, proof: { kind: 'passkey',
-      credentialIdDigest, x: toHex(x, {size:32}), y: toHex(y, {size:32}), challenge: challenge as Hex, signature: signature as Hex } },
-    automatic ? 'automatic' : undefined);
+    const login = { ...scope, chainId: CHAIN_ID, agent, proof: { kind: 'passkey' as const,
+      credentialIdDigest, x: toHex(x, {size:32}), y: toHex(y, {size:32}), challenge: challenge as Hex, signature: signature as Hex } };
+    if (setupRequested(ctx.request)) return await deviceSetup(ctx, login);
+    return await openPrivateAgent(ctx, login, automatic ? 'automatic' : undefined);
   } catch { return privateFailure(); }
 }
 

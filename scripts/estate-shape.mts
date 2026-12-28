@@ -108,12 +108,13 @@ export type EstateDeclaration = {
  *   runtime.vars       plain variables of `[env.<id>.vars]`
  *   runtime.services   `[[env.<id>.services]]` bindings, binding name to Worker name (no entrypoint)
  *   home.vars          plain variables of the Cloudflare Home's generated config
+ *   home.services      private Workers for that Home (default export only)
  * The names are a closed list: this is not a second `extras`.
  */
-export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string> } };
+export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string>; services?: Record<string, string> } };
 export const RELEASE_RUNTIME_VAR = /^FEDERATED_(HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/;
 export const RELEASE_RUNTIME_SERVICE = /^(FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|NAME_HOLDER|NAME_ISSUERS)|HOLDER_HOME_AUTH)$/;
-export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL|ESTATE_ACCOUNT_EMAIL)$/;
+export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL|ESTATE_ACCOUNT_EMAIL|AP_PRIVATE_AGENT_REQUIRED)$/;
 const secretShaped = (text: string) => /"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
 /** What is wrong with a declaration's release bindings. Empty when it declares none. */
 export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): { what: string; detail: string }[] => {
@@ -122,7 +123,7 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
   if (r === undefined) return out;
   const bad = (what: string, detail: string) => out.push({ what: `releaseBindings.${what}`, detail });
   if (!r || typeof r !== 'object' || Object.keys(r).some((k) => k !== 'runtime' && k !== 'home')) { bad('', 'takes runtime and home, nothing else'); return out; }
-  if (Object.keys(r.runtime ?? {}).some((k) => k !== 'vars' && k !== 'services') || Object.keys(r.home ?? {}).some((k) => k !== 'vars')) bad('', 'runtime takes vars and services; home takes vars');
+  if (Object.keys(r.runtime ?? {}).some((k) => k !== 'vars' && k !== 'services') || Object.keys(r.home ?? {}).some((k) => k !== 'vars' && k !== 'services')) bad('', 'runtime and home take vars and services');
   const text = (where: string, k: string, v: unknown) => {
     if (typeof v !== 'string' || !v || /[\n\r]/.test(v) || (v.includes("'") && v.includes('"')) || /\s#/.test(v)) bad(`${where}.${k}`, 'must be one line of text that a TOML string can hold (no line break, not both quote kinds, no " #")');
     else if (secretShaped(v)) bad(`${where}.${k}`, 'holds something shaped like a secret: a declaration is public');
@@ -141,6 +142,15 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
     else if (d.homeProvider !== 'cloudflare') bad(`home.vars.${k}`, 'only a Cloudflare Home has a generated config to carry it');
     else text('home.vars', k, v);
   }
+  const services = r.home?.services;
+  if (services !== undefined && (!services || typeof services !== 'object' || Array.isArray(services))) bad('home.services', 'must be a map of binding names to Workers');
+  for (const [key, service] of Object.entries(services ?? {})) {
+    if (key !== 'PRIVATE_AGENT_GATE') bad(`home.services.${key}`, 'is not a release service binding of the Home');
+    else if (d.homeProvider !== 'cloudflare' || service !== `${d.id}-private-agent`) bad('home.services.PRIVATE_AGENT_GATE', 'must name the private agent service of this Cloudflare estate');
+  }
+  const required = r.home?.vars?.AP_PRIVATE_AGENT_REQUIRED;
+  if ((required !== undefined || services?.PRIVATE_AGENT_GATE !== undefined) && (required !== '1' || !services?.PRIVATE_AGENT_GATE))
+    bad('home.vars.AP_PRIVATE_AGENT_REQUIRED', 'declare 1 together with PRIVATE_AGENT_GATE');
   for (const [where, vars] of [['runtime', r.runtime?.vars], ['home', r.home?.vars]] as const) {
     const v = vars?.FEDERATED_PROTECTED_NAMING;
     if (v !== undefined && v !== 'true' && v !== 'false') bad(`${where}.vars.FEDERATED_PROTECTED_NAMING`, 'is true or false');

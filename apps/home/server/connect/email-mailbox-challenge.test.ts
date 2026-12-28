@@ -491,8 +491,65 @@ describe('private email sign-in', () => {
       ctx.request.headers.set('x-home-return',expected);
       return verify(ctx as never);
     };
-    return { env,gate,send,check,returning };
+    return { env,gate,send,check,returning,request, lastCode:()=>challenge?s.mailed.at(-1)!:sent.at(-1)!.code };
   }
+
+  async function fullHome(challenge: boolean) {
+    const f = await privateHome(challenge, true);
+    const agent = AGENT.split(':')[2]!;
+    const active = '0x'+'56'.repeat(32);
+    f.gate.state.mockResolvedValue('reserved');
+    const act = vi.fn(async (q: {command:{action:string}}):Promise<unknown> => q.command.action === 'logout'
+      ? {action:'logout'} : {action:'summary',agent,chainId:34348,method:'email',expires:Math.floor(Date.now()/1000)+120,grants:[]});
+    Object.assign(f.gate,{act});
+    const setup = (otp?:string, headers:Record<string,string>={}) => {
+      const c = f.request(otp ? '/connect/email/verify' : '/connect/email/start',{email:EMAIL,otp}) as {request:Request};
+      for (const [k,v] of Object.entries({'x-home-setup':'deploy-v1','x-home-agent':agent,cookie:'__Host-ap-private='+agent+'.'+active,...headers})) c.request.headers.set(k,v);
+      return c as never;
+    };
+    const beginSetup = async () => {
+      expect((await start(setup())).status).toBe(200);
+      expect(JSON.stringify([...f.env.AUTH_CODES.m])).not.toContain(active);
+      return f.lastCode();
+    };
+    return {...f,act,setup,beginSetup,agent};
+  }
+  for (const challenge of [true,false]) it('binds full Home to the private session, fresh code and approved actor',async()=>{
+    const {gate,env,setup,send,check,beginSetup,agent,act} = await fullHome(challenge);
+    expect((await verify(setup(await send()))).status).toBe(403);
+    const code=await beginSetup();
+    expect((await check(code)).status).toBe(403);
+    expect((await check(code,false)).status).toBe(403);
+    for(const headers of [{'x-home-agent':OTHER_AGENT.split(':')[2]!},{cookie:'__Host-ap-private='+agent+'.0x'+'23'.repeat(32)},
+      {'x-home-return':'existing'},{authorization:'Bearer invalid'},{'x-home-setup':'unknown'},{cookie:''}] as Record<string,string>[])
+      expect((await verify(setup(code,headers))).status).toBe(403);
+    expect(gate.open).not.toHaveBeenCalled();
+    expect(await readEmailFacet(env.AUTH_CODES,EMAIL)).toBeNull();
+    const accepted = await verify(setup(code));
+    expect(await accepted.json()).toMatchObject({status:'issued',setup:true,agent,custody:true,via:'email',token:expect.any(String)});
+    expect(gate.open).toHaveBeenCalledOnce();
+    expect(act).toHaveBeenCalledWith(expect.objectContaining({session:'0x'+'34'.repeat(32),command:{action:'logout'}}));
+    expect(await readEmailFacet(env.AUTH_CODES,EMAIL)).toBe(AGENT);
+    if(challenge) expect(await readMailboxReceipt(env.AUTH_CODES,env as never,AGENT)).toBeTruthy();
+    expect((await verify(setup(code))).ok).toBe(false);
+  });
+  it('never hands off an unapproved agent, a lost session, a missing reservation or a refused proof',async()=>{
+    const {env,gate,act,setup,beginSetup} = await fullHome(true);
+    const code=await beginSetup();
+    act.mockResolvedValueOnce(null);
+    expect((await verify(setup(code))).status).toBe(403);
+    kms.answer={ok:true,agentId:OTHER_AGENT};
+    expect((await verify(setup(code))).status).toBe(403);
+    kms.answer={ok:true,agentId:AGENT};
+    gate.state.mockResolvedValueOnce('absent');
+    expect((await verify(setup(await beginSetup()))).status).toBe(403);
+    expect(gate.open).not.toHaveBeenCalled();
+    gate.open.mockResolvedValueOnce(null);
+    expect((await verify(setup(await beginSetup()))).status).toBe(403);
+    expect(await readEmailFacet(env.AUTH_CODES,EMAIL)).toBeNull();
+    expect(keys(env,'mailbox-receipt:')).toEqual([]);
+    expect(keys(env,'recognition:')).toEqual([]);
+  });
 
   for (const challenge of [false,true]) for (const explicit of [false,true]) {
     it(`${challenge ? 'mailbox' : 'KV'} code opens only a restricted ${explicit ? 'selected' : 'default'} session once`, async () => {

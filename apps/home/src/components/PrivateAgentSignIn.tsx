@@ -9,6 +9,7 @@ import {
 import { verificationElapsed } from '../lib/private-sign-in';
 import { loadPasskey } from '../lib/passkey';
 import { Button, Card, ErrorNote, KeyValue, Section, Toolbar } from '../ui';
+import { FullHomeSetup } from './FullHomeSetup';
 import { PrivateAgentActions } from './PrivateAgentActions';
 
 export function PrivateAgentSignIn() {
@@ -18,6 +19,7 @@ export function PrivateAgentSignIn() {
   const [sent, setSent] = useState(false), [busy, setBusy] = useState(false);
   const [error, setError] = useState(''), [hasKey, setHasKey] = useState<boolean>();
   const inspect = () => { try { setHasKey(!!loadPasskey()); } catch { setHasKey(undefined); } };
+  const [setup, setSetup] = useState(false);
   const [restoring, setRestoring] = useState(true);
   useEffect(() => {
     let active = true;
@@ -52,12 +54,15 @@ export function PrivateAgentSignIn() {
         </p>}
         <KeyValue rows={[['Agent', session.agent], ['Sign-in', session.method === 'siwe-eoa' ? 'SIWE' : session.method]]} />
         <p>This private session has limited access. Deploying the account requires a separate approval through a protected process and may incur fees.</p>
-        <Button disabled={busy} onClick={() => run(async () => {
-          await closePrivateSession();
-          setSession(undefined);
-        })}>Sign out of private agent</Button>
+        {!setup && <Toolbar>
+          <Button disabled={busy} onClick={() => setSetup(true)}>Set up full Home</Button>
+          <Button disabled={busy} onClick={() => run(async () => {
+            await closePrivateSession();
+            setSession(undefined);
+          })}>Sign out of private agent</Button>
+        </Toolbar>}
       </Section>
-      {!busy && <PrivateAgentActions agent={session.agent} method={session.method} verifiedInitialGrants={session.grants} />}
+      {setup ? <FullHomeSetup session={session} cancel={()=>setSetup(false)} /> : !busy && <PrivateAgentActions agent={session.agent} method={session.method} verifiedInitialGrants={session.grants} />}
     </> : <>
       <Section title="Use your email">
         <Card>

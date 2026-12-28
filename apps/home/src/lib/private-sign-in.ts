@@ -1,6 +1,9 @@
 // Shared by Home's private page and the same-origin ceremonies.
 export const PRIVATE_SIGN_IN_HEADER = 'x-home-private';
 export const PRIVATE_SIGN_IN = 'reserved-v1';
+export const SETUP_HEADER = 'x-home-setup';
+export const SETUP_INTENT = 'deploy-v1';
+export const SETUP_SIWE_STATEMENT = 'Sign in to set up full Home. Deployment requires a separate signature.';
 export const PRIVATE_AGENT_PATH = '/private-agent';
 export const PRIVATE_SIWE_STATEMENT = 'Sign in to your private agent without deployment.';
 

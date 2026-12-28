@@ -26,8 +26,12 @@ async function browserBundle() {
       b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:`
         function forbidden(){ throw Error('Unexpected ordinary Home session or deployment'); }
         export const useSession=()=>({openSession:forbidden}), WorkingBar=()=>null,
-          secureHomeNoName=forbidden,personPlanesComing=forbidden,signHashFor=forbidden,
-          addPasskeyCredential=forbidden,claimName=forbidden,fetchProfile=forbidden,chainReady=()=>{},
+          secureHomeNoName=async (auth, opts)=>window.performSetup ? window.performSetup(auth,opts) : forbidden(),
+          personPlanesComing=forbidden,signHashFor=forbidden,
+          DEPLOYMENT_EPOCH='fixture1', SESSION_KEY='test-session', forgetActingAsReturn=()=>{},
+          bootstrapWithPasskey=forbidden,bootstrapWithWallet=forbidden,deriveEoaSa=forbidden,
+          derivePasskeySa=forbidden,isAgentDeployed=forbidden,passkeyLogin=forbidden,siweLogin=forbidden,
+          addPasskeyCredential=forbidden,claimName=forbidden,fetchProfile=async token=>window.profile ? window.profile(token) : forbidden(),chainReady=()=>{},
           CENTRAL_AUTH_DOMAIN='home.example.test', nameLabel=forbidden,seedImpactProfileFields=forbidden,
           whitelabel={brand:{name:'Home'},onboarding:{credentialMethods:['email']}},
           loadPasskey=()=>null,registerPasskey=forbidden,signWithPasskey=forbidden,

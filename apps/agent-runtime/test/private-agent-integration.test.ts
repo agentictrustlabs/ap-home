@@ -126,7 +126,7 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     const common = await email(1);
     expect((await Promise.all([gate.open(common), gate.open(common)])).filter(Boolean).length).toBe(1);
     type Person = Awaited<ReturnType<typeof open>>;
-    const give = (from: Person, to: Person) => from.act({ action: 'delegate', delegate: to.agent, confirm: true });
+    const give = (from: Person, to: Person) => from.act({ action: 'delegate', delegate: to.agent, displayName: 'Maya', confirm: true });
     async function grant(from: Person, to: Person) {
       const result = await give(from, to);
       if (result?.action !== 'delegate' || result.record.delegate !== to.agent) throw Error('Private grant rejected');

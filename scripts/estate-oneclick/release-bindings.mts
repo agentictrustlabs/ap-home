@@ -15,10 +15,15 @@ const sectionsOf = (source: string) => source.split(/(?=^\s*\[)/m);
 const tomlLine = (key: string, value: string) => `${key} = ${value.includes('"') ? `'${value}'` : `"${value}"`}`;
 
 /** The declaration's release bindings, checked. Throws on the first thing wrong: nothing is staged from a bad one. */
-export function declaredReleaseBindings(d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): Required<NonNullable<ReleaseBindings['runtime']>> & { home: Record<string, string> } {
+export function declaredReleaseBindings(d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): Required<NonNullable<ReleaseBindings['runtime']>> & { home: Record<string, string>; homeServices: { binding: string; service: string }[] } {
   const wrong = releaseBindingFindings(d);
   need(!wrong.length, `estates/${d.id}.estate.json: ${wrong.map((f) => `${f.what} ${f.detail}`).join('; ')}`);
-  return { vars: { ...(d.releaseBindings?.runtime?.vars ?? {}) }, services: { ...(d.releaseBindings?.runtime?.services ?? {}) }, home: { ...(d.releaseBindings?.home?.vars ?? {}) } };
+  const { runtime, home } = d.releaseBindings ?? {};
+  return {
+    vars: { ...runtime?.vars }, services: { ...runtime?.services },
+    home: { ...home?.vars },
+    homeServices: Object.entries(home?.services ?? {}).map(([binding, service]) => ({ binding, service })),
+  };
 }
 
 /** What the runtime's block of `source` lacks of the declared bindings, by name. Empty: the block carries them all. */

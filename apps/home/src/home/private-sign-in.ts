@@ -6,14 +6,16 @@ import { CHAIN_ID } from '../lib/chain';
 import { loadPasskey, registerPasskey, signWithPasskey } from '../lib/passkey';
 import { connectWallet, personalSign } from '../lib/wallet';
 import { isRemotePersonaSession, remoteSignerActive } from '../lib/remote-signer';
-import { PRIVATE_AGENT_PATH, PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER, PRIVATE_SIWE_STATEMENT, verificationStart, verificationElapsed } from '../lib/private-sign-in';
+import { SETUP_HEADER, SETUP_INTENT, PRIVATE_AGENT_PATH, PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER, PRIVATE_SIWE_STATEMENT, verificationStart, verificationElapsed } from '../lib/private-sign-in';
 
 export type ReservedSession = { agent: Hex; method: PrivateMethod; elapsedMs?: number; grants?: PrivateGrant[] };
 const fail = (): never => { throw Error('private_sign_in_failed'); };
-async function call(path: string, body?: object) {
+async function call(path: string, body?: object, setupAgent?: Hex) {
   const r = await fetch('/connect/' + path, {
-    method: body ? 'POST' : 'GET', redirect: 'error', cache: 'no-store', credentials: 'same-origin',
-    headers: { [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN, ...(body && { 'content-type': 'application/json' }) },
+    method: body ? 'POST' : 'GET', redirect: 'error', cache: 'no-store', credentials: 'same-origin', referrerPolicy: 'same-origin',
+    headers: { [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN,
+      ...(setupAgent && { [SETUP_HEADER]: SETUP_INTENT, 'x-home-agent': setupAgent }),
+      ...(body && { 'content-type': 'application/json' }) },
     ...(body && { body: JSON.stringify(body) }),
   });
   if (!r.ok) return fail();
@@ -29,8 +31,10 @@ async function finish(method: PrivateMethod, path: string, body: object): Promis
   return { agent: result.agent as Hex, method, elapsedMs: verificationElapsed(start) };
 }
 
-export async function sendPrivateCode(email: string) {
-  const result = await call('email/start', { email: email.trim().toLowerCase() });
+export const setupCall = (agent: Hex, path: string, body?: object) => call(path, body, agent);
+
+export async function sendPrivateCode(email: string, setupAgent?: Hex) {
+  const result = await call('email/start', { email: email.trim().toLowerCase() }, setupAgent);
   if (result.ok !== true || result.delivery !== 'sent' || 'devCode' in result) return fail();
 }
 export const verifyPrivateCode = (email: string, otp: string) =>

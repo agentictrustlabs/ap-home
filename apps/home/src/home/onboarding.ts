@@ -516,7 +516,9 @@ export async function secureHome(
  * FREE. The member is name-free after onboarding and claims a public handle LATER, by choice, via
  * the portal's ClaimPublicNameCard (`claimName`). Returns a home with an empty `name`.
  */
-export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
+export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via;
+  /** Upgrade the explicitly chosen private email agent. Never claim a name from a previous visit. */
+  reservedEmailAgent?: Address; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
   /** The caller stays on this page and opens the session next: a new agent's vault key and grant may land after that. The
    *  session waits for them (`personPlanesComing`) before anything reads or writes her vault. */ planesLater?: boolean } = {}): Promise<Result<{ home: Home }>> {
   if (!auth?.token) return { ok: false, error: 'no custody session' };
@@ -525,7 +527,9 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
   let created = false;
   const out = await secureHomeGoogleNoName(auth.token, undefined, () => { created = true; void beginEstateCredentials(auth.token); });
   if (!out.ok) return { ok: false, error: out.error };
-  const via = opts.claimPendingNameVia ?? 'google';
+  if (opts.reservedEmailAgent && out.agent.toLowerCase() !== opts.reservedEmailAgent.toLowerCase())
+    return { ok: false, error: 'The deployed address differs from the chosen agent.' };
+  const via = opts.reservedEmailAgent ? 'email' : opts.claimPendingNameVia ?? 'google';
   // Beside the name claim below: the planes are signed statements, not the account's transactions.
   const planes = created ? setUpNewPerson(out.agent, via, auth) : null;
   // OPT-IN (email/phone cards only — the Google flows consume `pendingHomeName` themselves): a member
@@ -533,7 +537,7 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
   // like the Google redirect does) gets it claimed here — KMS-signed, zero prompts. Without this the
   // chosen name was silently dropped and the home came out nameless (rich-phone3, 2026-07-10).
   let claimed = '';
-  if (opts.claimPendingNameVia) {
+  if (!opts.reservedEmailAgent && opts.claimPendingNameVia) {
     try {
       const pending = sessionStorage.getItem('pendingHomeName');
       if (pending) {

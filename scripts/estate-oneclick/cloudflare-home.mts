@@ -33,7 +33,7 @@ export function installSettings(name: string, settings: Settings) {
   if (Object.keys(runtime).length) run(['secret','bulk','--name',name], JSON.stringify(runtime));
 }
 
-type Binding = {name:string;type:string;text?:string;id?:string};
+type Binding = {name:string;type:string;text?:string;id?:string;service?:string;entrypoint?:string};
 // Only these per-Home send caps survive a rebuild. Never export secret
 // bindings or carry other live settings into the generated Wrangler file.
 export function emailSendLimits(bindings: Binding[]): Settings {
@@ -66,7 +66,7 @@ export function reservation(id:string,town:string,bindings:Binding[]) {
  * The Home's generated Wrangler config, whole. Pure: the tracked template, what the live Home reserves, and what the
  * build names. The config is rebuilt from the template on every build and deployed without `--keep-vars`, so a
  * binding or a plain variable lives only if it is named here:
- *   `services`  the Home's private service bindings (the mailbox challenge Worker, `MAILBOX_CHALLENGE`)
+ *   `services`  the Home's mailbox challenge and declared private services
  *   `vars`      the declaration's release variables of the Home (estate-shape.mts `ReleaseBindings.home.vars`)
  * A declared variable may not take the name of a Worker secret: the upload would be refused, or the secret shadowed.
  */
@@ -84,6 +84,11 @@ export function homeConfig(template:Record<string,unknown>,id:string,town:string
     d1_databases:[{binding:'HOME_AUTH',database_name:name+'-auth',database_id:db}]};
   if (services.some(b=>!/^[A-Z][A-Z0-9_]*$/.test(b.binding) || !/^[a-z0-9-]{1,63}$/.test(b.service) || b.service===name || Object.hasOwn(vars,b.binding)))
     throw Error('Invalid Home service binding');
+  // A rebuild cannot silently detach an enrolled Home from its original private service.
+  const gate = bindings.filter(b => b.name === 'PRIVATE_AGENT_GATE');
+  if (gate.length > 1 || gate.some(b => b.type !== 'service' || b.service !== id+'-private-agent' || b.entrypoint) ||
+      ((gate.length || bindings.some(b => b.name === 'AP_PRIVATE_AGENT_REQUIRED')) && vars.AP_PRIVATE_AGENT_REQUIRED !== '1'))
+    throw Error('The live private agent binding conflicts with the declared Home release');
   if (services.length) config.services=services.map(({binding,service})=>({binding,service}));
   checkHomeConfig(config,name);
   return {config,host};
@@ -139,9 +144,14 @@ function requireRedirectError(flags:unknown, source:string) {
     throw Error(source+' must enable fetch_redirect_error for signed Home email');
 }
 
-export function checkHomeConfig(config:{name?:string;compatibility_flags?:unknown}, name:string) {
+export function checkHomeConfig(config:{name?:string;compatibility_flags?:unknown;vars?:Settings;services?:{binding:string;service:string;entrypoint?:string}[]}, name:string) {
   if (config?.name!==name) throw Error('Generated Home config belongs to a different Worker');
   requireRedirectError(config.compatibility_flags,'Generated Home config');
+  const gate = config.services?.filter(b => b.binding === 'PRIVATE_AGENT_GATE') ?? [];
+  const required = config.vars?.AP_PRIVATE_AGENT_REQUIRED;
+  if ((gate.length || required !== undefined) && (required !== '1' || gate.length !== 1 || gate[0]!.entrypoint ||
+      !name.endsWith('-home') || gate[0]!.service !== name.slice(0,-5)+'-private-agent'))
+    throw Error('A private Home requires AP_PRIVATE_AGENT_REQUIRED=1 and its own PRIVATE_AGENT_GATE');
 }
 
 const versionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;

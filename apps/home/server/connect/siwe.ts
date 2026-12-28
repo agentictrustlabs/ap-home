@@ -9,9 +9,10 @@
 // session + record the facet). If not → bootstrap. This is one mechanism (derive +
 // on-chain confirm), and it fixes the AA25 "re-deploy an existing SA" failure.
 import { HOME_SIGN_IN_TTL } from '../_lib/session-ttl';
+import { deviceSetup, setupRequested } from '../_lib/full-home';
 import { openPrivateAgent, reservedAgentBarrier } from '../_lib/private-agent';
 import { privateChoice, privateFailure, privateFacetMatches, takePrivateChallenge, ordinaryChallenge, isReservedCandidate } from '../_lib/private-sign-in';
-import { PRIVATE_AGENT_PATH, PRIVATE_SIWE_STATEMENT } from '../../src/lib/private-sign-in';
+import { PRIVATE_AGENT_PATH, PRIVATE_SIWE_STATEMENT, SETUP_SIWE_STATEMENT } from '../../src/lib/private-sign-in';
 import { verify as verifySiwe, parseMessage, buildMessage } from '@agenticprimitives/connect-auth/siwe';
 import { mintAgentSession } from '@agenticprimitives/connect';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
@@ -79,7 +80,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if (!v.ok) return json({ error: `SIWE verify failed: ${v.reason}` }, request, 401);
   if (scope && (!/^0x[0-9a-fA-F]{130}$/.test(body.signature) ||
       body.message !== buildMessage({ address: v.parsed.address, domain: url.host, uri, chainId: CHAIN_ID,
-        nonce: parsedNonce, issuedAt: v.parsed.issuedAt, statement: explicit ? PRIVATE_SIWE_STATEMENT :
+        nonce: parsedNonce, issuedAt: v.parsed.issuedAt, statement: setupRequested(request) ? SETUP_SIWE_STATEMENT : explicit ? PRIVATE_SIWE_STATEMENT :
           'Sign in to Agentic Connect — proving you control this wallet.' }))) return privateFailure();
 
   const eoa = v.address;
@@ -117,10 +118,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
         for (const id of new Set([eoa.toLowerCase(), eoa])) {
           if (!await privateFacetMatches(env, 'siwe-eoa', id, sub)) return privateFailure();
         }
-        return await openPrivateAgent(ctx, { ...scope, agent, chainId: CHAIN_ID, proof: {
-          kind: 'siwe-eoa', message: body.message, signature: body.signature.toLowerCase() as Hex,
+        const login = { ...scope, agent, chainId: CHAIN_ID, proof: {
+          kind: 'siwe-eoa' as const, message: body.message, signature: body.signature.toLowerCase() as Hex,
           eoa: eoa.toLowerCase() as Address, nonce: parsedNonce,
-        } }, explicit ? undefined : 'automatic');
+        } };
+        if (setupRequested(request)) return await deviceSetup(ctx, login);
+        return await openPrivateAgent(ctx, login, explicit ? undefined : 'automatic');
       }
     } catch { return privateFailure(); }
   }

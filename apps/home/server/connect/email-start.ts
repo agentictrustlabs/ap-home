@@ -3,6 +3,7 @@
 // The OTP record is keyed by SHA-256(email) (NOT the code — so a code can't be brute-forced blindly;
 // verification requires knowing the email, and per-email attempts are bounded in email-verify). The raw
 // email is never stored. Deploy-safe: with no SendGrid key the sender logs (no send), still returns ok.
+import { setupBinding } from '../_lib/full-home';
 import { privateChoice, privateFailure, privateNonce, privateScope } from '../_lib/private-sign-in';
 import type { FnContext } from '../_lib/server-broker';
 import { sendEmail, otpEmail, emailSendingEnabled } from '../_lib/email-sender';
@@ -37,8 +38,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   if ((reserved || scope) && (!scope || (body?.aud !== undefined && body.aud !== scope.aud) ||
       !env.AUTH_CODES.compareAndSet || (!env.MAILBOX_CHALLENGE && (!env.AUTH_CODES.incr || !emailSendingEnabled(env)))))
     return privateFailure();
+  const nonce = scope ? privateNonce() : '';
+  let setup: string | undefined;
+  try { if (scope) setup = await setupBinding({ request, env }, 'email', nonce, scope); }
+  catch { return privateFailure(); }
   const intent = { aud: body?.aud ?? env.DEMO_SSO_AUD ?? 'demo-sso',
-    ...(scope && { [reserved ? 'reserved' : 'automatic']: { ...scope, nonce: privateNonce() } }) };
+    ...(scope && { [reserved ? 'reserved' : 'automatic']: { ...scope, nonce, setup } }) };
   const hash = await emailHash(email);
   const key = `emailotp:${hash}`;
   // Every code email counts (signin-limits.ts): the caller's IP, the address, and the whole Home. Nothing is counted

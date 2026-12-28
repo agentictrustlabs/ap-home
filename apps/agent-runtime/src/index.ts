@@ -379,6 +379,7 @@ export function subjectAuditSink(env: Env): AuditSink {
 }
 
 export { SessionStoreDO };
+export { HomePrivateAgentAccount } from "./private-agent-account.js";
 export { A2aTaskDO } from './a2a-task-do.js';
 export { InteractionsDO } from './interactions-do.js';
 export { HuddleRoomDO } from './huddle-room-do.js';
@@ -954,7 +955,7 @@ const MCP_AUDIENCE = 'urn:mcp:server:person';
 // nodejs_compat exposes process.env; our packages read secrets from there.
 // Mirror the Worker env into process.env at request entry so identity-auth +
 // key-custody can resolve them without per-call wiring.
-function bridgeEnvToProcessEnv(env: Env) {
+export function bridgeEnvToProcessEnv(env: Env) {
   const dedicated = dedicatedSubjectCustody(env);
   const keys = [
     'SESSION_JWT_SECRETS',

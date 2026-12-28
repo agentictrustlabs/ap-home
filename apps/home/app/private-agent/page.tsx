@@ -4,7 +4,7 @@ import { PrivateAgentSignIn } from '../../src/components/PrivateAgentSignIn';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
-  title: 'Private agent', robots: { index: false, follow: false }, referrer: 'no-referrer',
+  title: 'Private agent', robots: { index: false, follow: false }, referrer: 'same-origin',
 };
 
 export default function PrivateAgentPage() {

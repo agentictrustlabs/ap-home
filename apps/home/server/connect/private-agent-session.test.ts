@@ -20,7 +20,7 @@ const login: PrivateAgentLogin = { agent, iss, aud, chainId, proof: {
 const opened = { method: 'email', agent, session, expires: now + 900 };
 const record = { grant, delegate, expires: now + 500 };
 const summary = { action: 'summary', method: 'email', agent, chainId, expires: opened.expires, grants: [record] };
-const approve = { action: 'delegate', delegate, confirm: true };
+const approve = { action: 'delegate', delegate, displayName: 'Maya', confirm: true };
 const read = { action: 'read', owner: delegate, grant };
 const withdraw = { action: 'withdraw', grant };
 const cookie = '__Host-ap-private=' + agent + '.' + session;
