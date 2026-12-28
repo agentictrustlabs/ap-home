@@ -1145,6 +1145,8 @@ export interface SelfVaultGrantConfig {
   readonly server: string;
   readonly resources: readonly string[];
   readonly ops: readonly ('read' | 'write')[];
+  /** The app's own signing key, when the app's agent is the one that presents this grant. Absent: the person holds it. */
+  readonly delegate?: string;
 }
 
 /** 90 days (AIMS M4, spec 450 §8.1; was one year). Renewal already exists on both paths that hold one: every relying-app
@@ -1177,6 +1179,9 @@ export function wireExpiresAtMs(wire: { caveats: ReadonlyArray<{ enforcer: strin
  * allowed (unlike `org_read_grant`'s read-only) because the delegate IS the delegator: the person
  * is granting themselves access to their own record, never exposing it to a third party.
  *
+ * WITH `scope.delegate` it names the app's registered key instead: a vault serves only the holder of a grant, who proves
+ * it by signing each request, and the app's own agent is then that holder. The approval screen says so in its own line.
+ *
  * THE RULE THIS EXISTS TO ENFORCE: this function and its caller MUST NEVER call
  * `projectStewardRelationshipToVault` or write anything to `impact-relationships`. A person
  * granting themselves access to their own vault is not "stewarding an org" — conflating the two
@@ -1202,7 +1207,7 @@ export function buildApprovedSelfVaultGrant(
   let salt = 0n;
   for (const b of bytes) salt = (salt << 8n) | BigInt(b);
   const caveats = selfVaultCaveats(scope, validUntil);
-  const d: Delegation = { delegator: personSA, delegate: personSA, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
+  const d: Delegation = { delegator: personSA, delegate: (scope.delegate ?? personSA) as Address, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const digest = hashDelegation(d, CHAIN_ID, CONTRACTS.delegationManager);
   d.signature = APPROVED_HASH_SENTINEL;
   return { delegation: d, digest };

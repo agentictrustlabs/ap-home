@@ -70,6 +70,9 @@ export interface RelyingApp {
     server: string;
     resources: string[];
     ops: ('read' | 'write')[];
+    /** The app's own registered key, when its agent presents the grant to the vault itself (it signs every request).
+     *  Absent: the grant names the person, and only something acting as the person can use it. */
+    delegate?: string;
   };
   /** OPTIONAL — what Home sets up for the person on a plain sign-in BEYOND the grant itself. Absent
    *  means everything, which is exactly what every client gets today; a client may only turn a leg
