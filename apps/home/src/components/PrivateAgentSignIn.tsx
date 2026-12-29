@@ -6,6 +6,7 @@ import {
   closePrivateSession, resumePrivateSession, privatePasskeyLogin, privateSiweLogin, sendPrivateCode,
   verifyPrivateCode, type ReservedSession,
 } from '../home/private-sign-in';
+import { forgetAppRequest } from '../lib/app-return';
 import { verificationElapsed } from '../lib/private-sign-in';
 import { loadPasskey } from '../lib/passkey';
 import { Button, Card, ErrorNote, KeyValue, Section, Toolbar } from '../ui';
@@ -46,18 +47,19 @@ export function PrivateAgentSignIn() {
   }
   if (restoring) return <p role="status">Checking for a private session…</p>;
   return <>
-    <p>Use your agent before its account is deployed. Signing in here sends no network transaction and incurs no deployment fee.</p>
+    <p>Sign in privately without paying a network fee.</p>
     {session ? <>
       <Section title="Reserved account">
         {session.elapsedMs !== undefined && <p role="status">
           Verified and opened in {(session.elapsedMs / 1000).toFixed(2)} seconds.
         </p>}
         <KeyValue rows={[['Agent', session.agent], ['Sign-in', session.method === 'siwe-eoa' ? 'SIWE' : session.method === 'google' ? 'Google' : session.method]]} />
-        <p>Open Home to manage your profile, notes, tasks, contacts and credentials. Your account can stay undeployed.</p>
+        <p>Open Home to manage your profile, notes, tasks, contacts and credentials. You can keep using these features privately.</p>
         {!setup && <Toolbar>
           <a className="ui-btn ui-btn--primary" href="/">Open Home</a>
-          <Button disabled={busy || session.method === 'google'} onClick={() => setSetup(true)}>Review deployment</Button>
+          <Button disabled={busy} onClick={() => setSetup(true)}>Review activation</Button>
           <Button disabled={busy} onClick={() => run(async () => {
+            forgetAppRequest();
             await closePrivateSession(session.agent);
             setSession(undefined);
           })}>Sign out of private agent</Button>

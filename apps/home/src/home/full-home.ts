@@ -12,7 +12,7 @@ import { bootstrapWithPasskey, bootstrapWithWallet, derivePasskeySa, deriveEoaSa
   fetchProfile, isAgentDeployed, passkeyLogin, siweLogin } from '../connect-client';
 import { secureHomeNoName, storageWithDeploy } from './onboarding';
 import { setSsoCookie } from '../lib/sso-cookie';
-import { afterSetup } from '../lib/app-return';
+import { afterSetup, rememberGoogleSetup, type SetupTarget } from '../lib/app-return';
 import { SESSION_KEY, forgetActingAsReturn } from '../context/session';
 
 const fail = (): never => { throw Error('full_home_setup_unconfirmed'); };
@@ -43,56 +43,52 @@ async function deployDevice({ agent, method }: ReservedSession, progress: (s:str
   return bootstrapWithWallet(address, progress, callData, agent);
 }
 
-/** Google confirms the person on its own page, so approval and deployment are two visits to Home in one tab. The mark only
- *  tells the second visit to continue; Home's server decides whether it may. */
-const GOOGLE_MARK = 'ap:google-setup';
-export async function confirmWithGoogle(agent: Hex) {
-  const { url } = await setupCall(agent, 'google-setup', {action:'start'});
+export async function confirmWithGoogle(session: ReservedSession, target?: SetupTarget) {
+  const { url } = await setupCall(session.agent, 'google-setup', {action:'start'});
   if (typeof url !== 'string' || new URL(url).origin !== 'https://accounts.google.com') return fail();
-  sessionStorage.setItem(GOOGLE_MARK, agent);
+  rememberGoogleSetup(session, DEPLOYMENT_EPOCH, target);
   window.location.assign(url);
 }
-export function googleConfirmed(agent: Hex): boolean {
-  const marked = sessionStorage.getItem(GOOGLE_MARK) === agent;
-  sessionStorage.removeItem(GOOGLE_MARK);
-  return marked;
-}
 
-export async function setUpFullHome(session: ReservedSession, email: string, otp: string, progress: (s:string)=>void) {
+export async function setUpFullHome(session: ReservedSession, email: string, otp: string, progress: (s:string)=>void, target?: SetupTarget) {
   const { method, agent } = session;
   let token: string;
+  let storage: Awaited<ReturnType<typeof storageWithDeploy>> | undefined;
   if (method === 'email' || method === 'google') {
     const r = method === 'google' ? await setupCall(agent, 'google-setup', {action:'finish'})
       : await setupCall(agent, 'email/verify', {email:email.trim().toLowerCase(), otp:otp.trim()});
     if (r.status !== 'issued' || r.via !== method || r.custody !== true || r.agent !== agent ||
         r.setup !== true || typeof r.token !== 'string' || !r.token) return fail();
     token = r.token;
-    progress('Deploying this agent and preparing its vault…');
+    progress('Activating your account and preparing your vault…');
     const result = await secureHomeNoName({ token }, { reservedEmailAgent:agent, reservedVia:method });
     if (!result.ok || result.home.address.toLowerCase() !== agent) return fail();
   } else {
-    const storage = await storageWithDeploy(agent);
+    storage = await storageWithDeploy(agent);
     const result = await deployDevice(session, progress, storage.callData);
     if (!result.ok || result.agent.toLowerCase() !== agent) return fail();
-    progress('Checking deployment…');
+    progress('Checking your account…');
     for (let attempt = 0; !await isAgentDeployed(agent); attempt++) {
       if (attempt >= 10) return fail();
       await new Promise(resolve=>setTimeout(resolve, 1000));
     }
-    progress('Confirm sign-in to your deployed agent.');
+    progress('Confirm sign-in to your account.');
     const login = method === 'passkey' ? await passkeyLogin(false) : await siweLogin();
     if (login.status !== 'issued') return fail();
     token = login.token;
-    progress('Preparing your vault…');
-    await storage.store(method === 'passkey' ? 'passkey' : 'wallet', { token });
   }
   progress('Confirming your Home…');
   const profile = await fetchProfile(token);
   if (!profile?.deployed || profile.deployedError || profile.agent.toLowerCase() !== 'eip155:'+CHAIN_ID+':'+agent) return fail();
-  await closePrivateSession(agent).catch(()=>undefined); // deployed accounts cannot use the old reservation
+  if (storage) {
+    progress('Preparing your vault…');
+    await storage.store(method === 'passkey' ? 'passkey' : 'wallet', { token });
+  }
+  // Never replace a different private session that took over during setup.
+  await closePrivateSession(agent);
   forgetActingAsReturn();
   const via = method === 'siwe-eoa' ? 'wallet' : method;
   localStorage.setItem(SESSION_KEY, JSON.stringify({token, via, deploymentEpoch:DEPLOYMENT_EPOCH}));
   setSsoCookie(token, via); // an app's request page reads the sign-in here, as after any other sign-in
-  window.location.replace(afterSetup());
+  window.location.replace(afterSetup(target));
 }

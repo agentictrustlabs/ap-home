@@ -19,7 +19,7 @@ export function reservedSignIn(result: unknown, ok: boolean, started: number): b
   if (!ok || Object.keys(r).length !== 2 || typeof r.agent !== 'string' || !/^0x(?!0{40}$)[a-f0-9]{40}$/.test(r.agent))
     throw Error('Use private sign-in at /private-agent.');
   try { sessionStorage.setItem(timingKey, String(started)); } catch { /* Timing is optional. */ }
-  keepAppRequest(); // an app that is waiting for this person (app-return.ts)
+  keepAppRequest(r.agent); // an app that is waiting for this person (app-return.ts)
   signalPrivateChange();
   window.location.replace('/');
   return true;

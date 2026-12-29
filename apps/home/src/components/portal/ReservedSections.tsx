@@ -39,11 +39,11 @@ export function ReservedCredentials({ session, membershipEnabled }: Props & { me
           <p>Proof that you control an email address.</p>
           <Button disabled>Verify my email</Button>
         </Card>
-        <Card title="Name Registered" head={<Meta>Requires deployment</Meta>}>
-          <p>Proof that your agent owns a registered name.</p>
-          <Button disabled>Claim a name</Button>
-        </Card>
       </Unavailable>
+      <Card title="Name Registered" head={<Meta>Public name</Meta>}>
+        <p>Proof that your agent owns a registered name.</p>
+        <LinkButton href="/naming">Choose a public name</LinkButton>
+      </Card>
     </section>
     {membershipEnabled && <Unavailable>
       <Section title="Prove membership in an organization">
@@ -157,14 +157,14 @@ export function ReservedSecurity({ session }: Props) {
       <div className="ui-panel-body">
         <KeyValue rows={[
           ['This session', method],
-          ['Account', 'Undeployed'],
+          ['Account', 'Private'],
           ['Session ends', session.expires && new Date(session.expires * 1000).toLocaleTimeString()],
         ]} />
       </div>
     </Panel>
     <Panel title="This section" icon={<LockIcon size={18} />} state="ready" testId="sec-pages">
       <List>
-        <Unavailable><Row title="Sign-in" meta="Changing sign-in methods and recovery settings requires deployment." side={<FingerprintIcon size={16} />} /></Unavailable>
+        <Row href="/security/sign-in" title="Sign-in" meta="Manage how you sign in to Home." side={<FingerprintIcon size={16} />} />
         <Row href="/grants" title="Grants" meta="Manage profile and workspace access or use a display name grant." side={<ShieldIcon size={16} />} />
         <Unavailable><Row title="Connected" meta="Connecting other accounts and apps requires deployment." side={<LinkIcon size={16} />} /></Unavailable>
         <Unavailable><Row title="Vault key" meta="Managing the key that protects your records requires deployment." side={<LockIcon size={16} />} /></Unavailable>

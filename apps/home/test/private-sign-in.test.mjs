@@ -116,7 +116,7 @@ test('one verified email opens Today or the explicit private page without provis
       const drawer=page.getByRole('dialog');
       await expect(drawer.getByRole('link',{name:'Messages',exact:true})).toBeDisabled();
       await expect(drawer.getByRole('link',{name:'Profile',exact:true})).toHaveAttribute('href','/profile');
-      await expect(drawer.getByRole('link',{name:'Naming',exact:true})).toBeDisabled();
+      await expect(drawer.getByRole('link',{name:'Naming',exact:true})).toHaveAttribute('href','/naming');
       await drawer.getByRole('button',{name:'Close',exact:true}).click();
       await expect(page.getByTestId('ask-toggle')).toBeEnabled();
       await page.locator('.identity-chip').click();
@@ -146,8 +146,9 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
   t.after(()=>browser.close());
   const origin = 'https://home.example.test', agent = '0x'+'a'.repeat(40), other = '0x'+'b'.repeat(40);
   // `app`: an app's request is waiting in this tab, and setup goes back to it instead of Today.
-  const request = '/?client_id=church&redirect_uri=https%3A%2F%2Fchurch.example%2F&code_challenge=c1&state=s1';
-  for (const outcome of ['different-agent','denied','unconfirmed','verified','app']) {
+  const request = '/?client_id=church&redirect_uri=https%3A%2F%2Fchurch.example%2F&response_type=code&code_challenge_method=S256&delegation_template=site-login&code_challenge='+'X'.repeat(43)+'&state='+'Y'.repeat(22);
+  for (const outcome of ['different-agent','denied','unconfirmed','other-profile','changed-cookie','verified','app','feature','bad-redirect']) {
+    const entry = outcome === 'feature' ? '/naming' : outcome === 'app' ? '/' : outcome === 'bad-redirect' ? request.replace('church.example', 'wrong.example') : '/private-agent';
     const page = await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:844}});
     page.setDefaultTimeout(5000);
     const calls = [], errors = [];
@@ -155,19 +156,22 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
     await page.context().addCookies([{ name:'__Host-ap-private', value:'fixture', secure:true, httpOnly:true, sameSite:'Strict', url:origin }]);
     await page.route('**/*',async route=>{
       const r = route.request(), path = new URL(r.url()).pathname;
-      assert.equal(r.url(),origin+(outcome==='app' && path==='/' ? request : path));
-      if (path === '/private-agent' || path === '/')
-        return route.fulfill({contentType:'text/html',body:'<meta name="referrer" content="same-origin"><div id="root"></div>'});
+      assert.equal(r.url(),origin+(new URL(r.url()).search ? (outcome==='bad-redirect' ? entry : request) : path));
+      if (path === entry || path === '/')
+        return route.fulfill({contentType:'text/html',body:'<meta name="referrer" content="same-origin"><body '+(entry !== '/private-agent'?'data-reserved':'')+'><div id="root"></div>'});
       const headers = await r.allHeaders(), body=r.postDataJSON();
       assert.equal(headers.origin,origin);
-      assert.equal(headers.referer,origin+'/private-agent');
+      assert.equal(headers.referer,origin+entry);
       assert.equal(headers['x-home-private'],'reserved-v1');
       assert.equal(headers.authorization,undefined);
       if (path === '/connect/private-agent') {
         calls.push(body.action);
         if (body.action==='summary') return route.fulfill({json:{action:'summary',method:'email',agent,
           expires:Math.floor(Date.now()/1000)+60,chainId:34348,grants:[]}});
-        if (body.action==='logout') return route.fulfill({json:{action:'logout'}});
+        if (body.action==='logout') {
+          assert.equal(headers['x-home-agent'], agent);
+          return outcome==='changed-cookie' ? route.fulfill({status:403,json:{}}) : route.fulfill({json:{action:'logout'}});
+        }
       }
       assert.equal(headers['x-home-setup'],'deploy-v1');
       assert.equal(headers['x-home-agent'],agent);
@@ -185,38 +189,52 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
     await page.exposeFunction('performSetup',(auth,opts)=>{
       calls.push('deploy');
       assert.deepEqual(auth,{token:'setup-token'});
-      assert.deepEqual(opts,{reservedEmailAgent:agent});
+      assert.deepEqual(opts,{reservedEmailAgent:agent,reservedVia:"email"});
       return {ok:true,home:{address:agent,name:''}};
     });
     await page.exposeFunction('profile',token=>{
       calls.push('confirmed');
       assert.equal(token,'setup-token');
-      return {agent:'eip155:34348:'+agent,deployed:outcome!=='unconfirmed'};
+      return {agent:'eip155:34348:'+(outcome==='other-profile'?other:agent),deployed:outcome!=='unconfirmed'};
     });
-    await page.goto(origin+'/private-agent');
+    await page.goto(origin+entry);
     if (outcome==='app') await page.evaluate(path=>sessionStorage.setItem('ap:app-request',JSON.stringify({path,at:Date.now()})),request);
     await page.addScriptTag({content:script});
     const click = name=>page.getByRole('button',{name,exact:true}).click();
-    await click('Review deployment');
-    await expect(page.getByText(/can submit transactions and incur fees/)).toBeVisible();
+    if (outcome==='bad-redirect') {
+      await expect(page.getByText('Could not verify this request')).toBeVisible();
+      await expect(page.getByLabel('Same email address')).toHaveCount(0);
+      assert.deepEqual(calls, ['summary']);
+      assert.deepEqual(errors, []);
+      await page.close();
+      continue;
+    }
+    if (outcome==='app') await expect(page.getByText('Continue to Church')).toBeVisible();
+    else if (outcome==='feature') await expect(page.getByText('Choose a public name')).toBeVisible();
+    else await click('Review activation');
+    await expect(page.getByText(/Network fees may apply/)).toBeVisible();
     await page.getByLabel('Same email address').fill('Same@example.test');
-    await expect(page.getByRole('button',{name:'Send setup code'})).toBeDisabled();
+    if (entry !== '/private-agent') await expect(page.getByRole('checkbox')).toHaveCount(0);
+    else {
+      await expect(page.getByRole('button',{name:'Send setup code'})).toBeDisabled();
+      await page.getByRole('checkbox').check();
+    }
     assert.deepEqual(calls,['summary']);
-    await page.getByRole('checkbox').check();
     await click('Send setup code');
     await page.getByLabel('New six-digit code').fill('123456');
     assert.deepEqual(calls,['summary','/connect/email/start']);
-    await click('Verify and deploy');
-    if (outcome === 'verified' || outcome === 'app') {
-      await page.waitForURL(origin+(outcome==='app' ? request : '/'));
+    if (outcome === 'verified' || outcome === 'app' || outcome === 'feature') {
+      await Promise.all([page.waitForEvent('domcontentloaded'), click('Activate and continue')]);
+      assert.equal(page.url(), origin+(outcome==='app' ? request : outcome==='feature' ? '/naming' : '/'));
       assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('agenticprimitives:demo-sso:session'))),
         {token:'setup-token',via:'email',deploymentEpoch:'fixture1'});
       assert.deepEqual(calls,['summary','/connect/email/start','/connect/email/verify','deploy','confirmed','logout']);
     } else {
-      await expect(page.getByText(/Setup could not be confirmed/)).toBeVisible();
+      await click('Activate and continue');
+      await expect(page.getByText(/Home could not confirm setup/)).toBeVisible();
       assert.equal(page.url(),origin+'/private-agent');
       assert.equal(await page.evaluate(()=>localStorage.length),0);
-      assert.equal(calls.includes('deploy'),outcome==='unconfirmed');
+      assert.equal(calls.includes('deploy'), ['unconfirmed','other-profile','changed-cookie'].includes(outcome));
     }
     assert.deepEqual(errors,[]);
     await page.close();
@@ -272,7 +290,7 @@ test('private Home isolates normal routes and clears data on session changes, ex
     await page.addScriptTag({content:script});
   };
   await open('/security');
-  await page.getByRole('button',{name:'Review deployment'}).click();
+  await page.getByRole('button',{name:'Review activation'}).click();
   await expect(page.getByRole('button',{name:'Send setup code'})).toBeDisabled();
   await page.getByRole('button',{name:'Keep using private agent'}).click();
   await open('/you?run=example');
@@ -334,6 +352,74 @@ test('Google opens the owner profile only on direct Home and never reopens withd
       assert.deepEqual(calls,['profile.status']);
     }
     assert.deepEqual(errors,[]);
+    await page.close();
+  }
+});
+
+test('a Google feature approval survives one provider visit and never activates on refusal or cancellation', async t => {
+  const script = await browserBundle(), browser = await chromium.launch();
+  t.after(() => browser.close());
+  const origin = 'https://home.example.test', provider = 'https://accounts.google.com/review';
+  const agent = '0x'+'a'.repeat(40), expires = Math.floor(Date.now()/1000)+600;
+  for (const result of ['cancel', 'denied', 'approved']) {
+    const page = await browser.newPage({ serviceWorkers: 'block' });
+    page.setDefaultTimeout(5000);
+    const calls = [], errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.route('**/*', async route => {
+      const r = route.request(), { pathname } = new URL(r.url());
+      if (r.url() === provider) return route.fulfill({ contentType: 'text/html', body: '<p>Provider fixture</p>' });
+      assert.equal(r.url(), origin + pathname);
+      if (r.method() === 'GET') return route.fulfill({ contentType: 'text/html',
+        body: '<body data-reserved><div id="root"></div></body>' });
+      const { action } = r.postDataJSON(), headers = await r.allHeaders();
+      assert.equal(headers.authorization, undefined);
+      calls.push(action);
+      if (pathname === '/connect/private-agent') {
+        if (action === 'summary') return route.fulfill({ json: { action, agent, method: 'google', expires, chainId: 34348, grants: [] } });
+        if (action === 'logout') return route.fulfill({ json: { action } });
+      }
+      assert.equal(pathname, '/connect/google-setup');
+      assert.equal(headers['x-home-setup'], 'deploy-v1');
+      assert.equal(headers['x-home-agent'], agent);
+      if (action === 'start') return route.fulfill({ json: { url: provider } });
+      assert.equal(action, 'finish');
+      if (result === 'denied') return route.fulfill({ status: 403, json: { error: 'refused' } });
+      return route.fulfill({ json: { status: 'issued', via: 'google', custody: true, agent, token: 'google-token', setup: true } });
+    });
+    await page.exposeFunction('performSetup', (auth, opts) => {
+      assert.deepEqual(auth, { token: 'google-token' });
+      assert.deepEqual(opts, { reservedEmailAgent: agent, reservedVia: 'google' });
+      calls.push('activate');
+      return { ok: true, home: { address: agent, name: '' } };
+    });
+    await page.exposeFunction('profile', () => ({ deployed: true, agent: 'eip155:34348:'+agent }));
+    await page.goto(origin+'/security/sign-in');
+    await page.addScriptTag({ content: script });
+    await expect(page.getByText('Manage sign-in methods')).toBeVisible();
+    await expect(page.getByRole('checkbox')).toHaveCount(0);
+    assert.deepEqual(calls, ['summary']);
+    if (result === 'cancel') {
+      await page.getByRole('button', { name: 'Not now' }).click();
+      await page.waitForURL(origin+'/security');
+      assert.deepEqual(calls, ['summary']);
+    } else {
+      await page.getByRole('button', { name: 'Activate with Google' }).click();
+      await page.waitForURL(provider);
+      assert.deepEqual(calls, ['summary', 'start']);
+      await page.goto(origin+'/');
+      await page.addScriptTag({ content: script });
+      if (result === 'approved') {
+        await page.waitForURL(origin+'/security/sign-in');
+        assert.deepEqual(calls, ['summary', 'start', 'summary', 'finish', 'activate', 'logout']);
+      } else {
+        await expect(page.getByText(/Home could not confirm setup/)).toBeVisible();
+        assert.deepEqual(calls, ['summary', 'start', 'summary', 'finish']);
+        assert.equal(await page.evaluate(() => localStorage.length), 0);
+      }
+    }
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('ap:google-setup')), null);
+    assert.deepEqual(errors, []);
     await page.close();
   }
 });
