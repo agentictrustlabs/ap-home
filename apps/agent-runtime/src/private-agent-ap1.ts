@@ -1,5 +1,6 @@
 // AP1, AP3 and Faithnet are development estates. Both ends of the private account binding
 // compile the same scope. No request can supply a chain, manager or domain.
+import { membershipDigest } from './workspace-consent.js';
 import { workspaceDigest, workspaceProof } from '@ap-home/shared/workspace-session';
 import { z } from 'zod';
 import { CONTRACTS } from '@ap-home/deployments/fr-town-2';
@@ -41,6 +42,7 @@ export const purpose = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('google'), agent: addr, nonce: hash, start: z.int().positive() }),
   z.strictObject({ kind: z.literal('grant'), ...action }),
   z.strictObject({ kind: z.literal('member'), agent: addr, proof: reservedRequest }),
+  z.strictObject({ kind: z.literal('workspace-member'), agent: addr, proof: workspaceProof }),
   z.strictObject({ kind: z.literal('workspace'), agent: addr, proof: workspaceProof }),
   z.strictObject({ kind: z.literal('profile'), agent: addr, grant: personProfileGrant }),
   z.strictObject({ kind: z.literal('field'), ...action, displayName: privateDisplayName }),
@@ -57,12 +59,12 @@ export function messageFor(raw: Subject, intent: PrivatePurpose, now: number, sc
   const q = purpose.parse(intent);
   const { issuer: iss, audience: aud, chainId, enforcers, agreementDigest, manager } = scopeSettings;
   const scope = { iss, aud, chainId };
-  if (q.kind === 'workspace') {
+  if (q.kind === 'workspace' || q.kind === 'workspace-member') {
     const g = q.proof;
     if (g.owner !== q.agent || g.chainId !== chainId || g.method !== methodName || g.client.issuer !== iss ||
         g.client.factory !== scopeSettings.factory || g.client.town !== scopeSettings.town ||
         g.created > now || g.created <= now - 60 || g.expires <= now) throw Error('workspace_signing_scope');
-    return workspaceDigest(g);
+    return q.kind === 'workspace-member' ? membershipDigest(g) : workspaceDigest(g);
   }
   if (q.kind === 'member') {
     const {proof} = q;

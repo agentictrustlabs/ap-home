@@ -17,6 +17,7 @@ import type { PersonProfileReply } from '@ap-home/shared/person-profile';
 import { custodyDigest, emailCustody, type CustodySubject } from './private-agent-principal.js';
 import { privateMember, heldMember } from './private-agent-member.js';
 import { askRequestRef, privateAgentAsk } from './private-agent-ask.js';
+import type { WorkspaceInvitationPort } from './workspace-invitation.js';
 import { reservedWorkspace } from './reserved-workspace.js';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
@@ -43,7 +44,7 @@ const method = 'agent.profile.displayName.read';
 const ttl = 900;
 const canOpenProfile = (method: PrivateMethod) => method === 'email' || method === 'google';
 
-export interface PrivateAgentReader {
+export interface PrivateAgentReader extends WorkspaceInvitationPort {
   verifyAt?(input: Parameters<PrivateAgentReader['verify']>[0]): Promise<{ block: number; epoch: string; checkedAt: number } | null>;
   state(address: Hex): Promise<'deployed' | 'undeployed' | 'unavailable'>;
   describe(input: { address: Hex; controller: Controller }): Promise<Plan | null>;

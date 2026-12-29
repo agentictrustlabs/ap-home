@@ -1,6 +1,9 @@
 // Spec 455. Disposable controllers and checkpoint, real Home login, typed
 // approval signatures, sealed-record interface, SQL and HTTP protocol.
 import { buildVaultRecordScopeCaveat, encodeTimestampTerms, encodeValueTerms, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
+import { CONTRACTS } from '@ap-home/deployments/fr-town-2';
+import { isErc6492Signature, type Hex } from 'viem';
+import { workspaceInvitation, type WorkspaceAcceptance } from '../src/workspace-invitation.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -9,9 +12,8 @@ import { fixture, settings } from './private-agent-storage-fixture.js';
 import { VAULT_SERVER_ID } from '../../home/src/lib/domain.js';
 import { workspaceSession } from '../../home/server/connect/workspace-session.js';
 
-vi.mock('../../home/src/lib/chain', () => ({ CHAIN_ID: 3432073, PERMISSIONLESS_SUBREGISTRIES: {}, CONTRACTS: {
-  timestampEnforcer: '0x' + 'a'.repeat(40), valueEnforcer: '0x' + 'b'.repeat(40),
-} }));
+vi.mock('../../home/src/lib/chain', async () => ({ CHAIN_ID: 3432073, PERMISSIONLESS_SUBREGISTRIES: {},
+  CONTRACTS: (await import('@ap-home/deployments/fr-town-2')).CONTRACTS }));
 const { issuer, factory, chainId, town } = settings, epoch = 'ep_c7b8e40c8ce63342';
 const address = (d: string) => '0x' + d.repeat(40);
 const client = { issuer, chainId, town, factory, epoch, client_id: 'saltexchange', clientName: 'Salt',
@@ -40,7 +42,7 @@ async function setup(method: 'email' | 'google' = 'email') {
   const review = async () => workspaceReview.parse(await (await post('review', { request }, browser)).json());
   async function approved() {
     const result = await review();
-    const res = await post('approve', { request, review: result.review }, browser);
+    const res = await post('approve', { request, review: result.review, membership: result.membership }, browser);
     expect(res.status).toBe(200);
     const target = new URL((await res.json() as { redirect: string }).redirect);
     expect(target.origin + target.pathname).toBe(redirect_uri);
@@ -148,8 +150,8 @@ it('releases only reciprocal evidence for one approved governor, rechecking with
     'vault:member.profile:' + governor, until = Math.floor(Date.now() / 1000) + 300) => ({ delegator, delegate,
     authority: ROOT_AUTHORITY, salt: '1', signature: '0x1234',
     caveats: [buildVaultRecordScopeCaveat([{ server: VAULT_SERVER_ID, resources: [resource], ops: ['read'] }]),
-      { enforcer: address('a'), terms: encodeTimestampTerms(0, until) },
-      { enforcer: address('b'), terms: encodeValueTerms(0n) }] });
+      { enforcer: CONTRACTS.timestampEnforcer.toLowerCase(), terms: encodeTimestampTerms(0, until) },
+      { enforcer: CONTRACTS.valueEnforcer.toLowerCase(), terms: encodeValueTerms(0n) }] });
   const row = { relationship: 'member', orgAgent: governor, status: 'active',
     memberAccessDelegation: wire(governor, f.actor), membershipDelegation: wire(f.actor, governor) };
   const read = () => f.post('related-orgs', { sessionToken });
@@ -196,3 +198,102 @@ it('lists only the signed-in owner’s approval metadata, without granting acces
   await f.login.act({ action: 'logout' });
   expect((await f.post('list', {}, f.browser)).status).toBe(403);
 });
+
+async function invited(method: 'email' | 'google' = 'email') {
+  const f = await setup(method);
+  f.policy.clients = JSON.stringify([{ ...client, membership: 'profile-pair-v1' }]);
+  const expiresAt = Math.floor(Date.now() / 1000) + 300;
+  const offer = workspaceInvitation.parse({ active: false, digest: '0x' + 'f'.repeat(64), expiresAt,
+    memberAccessDelegation: { delegator: governor, delegate: f.actor, authority: ROOT_AUTHORITY, salt: '5', signature: '0x1234',
+      caveats: [buildVaultRecordScopeCaveat([{ server: VAULT_SERVER_ID, resources: ['vault:org.profile'], ops: ['read'] }]),
+        { enforcer: CONTRACTS.timestampEnforcer, terms: encodeTimestampTerms(0, expiresAt) },
+        { enforcer: CONTRACTS.valueEnforcer, terms: encodeValueTerms(0n) }] } });
+  const accept = vi.fn(async (_q: WorkspaceAcceptance) => { offer.active = true; return true; });
+  f.service.workspaceInvitation = async q => q.owner === f.actor && q.governor === governor && q.client_id === client_id &&
+    q.workspace === client.workspace ? structuredClone(offer) : null;
+  f.service.workspaceAccept = accept;
+  return { ...f, offer, accept };
+}
+
+it.each(['email', 'google'] as const)('joins only on explicit %s approval and renews the narrow read', async method => {
+  const f = await invited(method);
+  const review = await f.review();
+  expect(review).toMatchObject({ membership: 'join', governor, expires: f.offer.expiresAt });
+  expect(JSON.stringify(review)).not.toContain(f.offer.digest);
+  for (const membership of [undefined, 'renew', 'admin']) {
+    expect((await f.post('approve', { request, review: review.review, membership }, f.browser)).status).toBe(403);
+  }
+  expect(f.accept).not.toHaveBeenCalled();
+  const { sessionToken, expiresAt } = await f.token();
+  expect(expiresAt).toBe(f.offer.expiresAt);
+  expect(f.accept).toHaveBeenCalledTimes(1);
+  const [{ membershipDelegation: wire, authorization }] = f.accept.mock.calls[0]!;
+  expect(authorization.proof.membership).toMatchObject({ invitation: f.offer.digest, action: 'join', expires: expiresAt });
+  expect(isErc6492Signature(wire.signature as Hex)).toBe(true);
+  expect(wire.signature).not.toBe(authorization.wrapper);
+  expect(wire).toMatchObject({ delegator: f.actor, delegate: governor, authority: ROOT_AUTHORITY });
+  expect(wire.caveats[0]!.terms).toBe(buildVaultRecordScopeCaveat([{ server: VAULT_SERVER_ID,
+    resources: ['vault:member.profile:' + governor], ops: ['read'] }]).terms);
+  expect(await (await f.post('related-orgs', { sessionToken })).json()).toEqual({ orgs: [{
+    relationship: 'member', orgAgent: governor, status: 'active',
+    memberAccessDelegation: f.offer.memberAccessDelegation, membershipDelegation: wire }] });
+  expect(f.get).not.toHaveBeenCalled();
+  const metadata = await (await f.post('list', {}, f.browser)).json();
+  expect(metadata).toMatchObject({ grants: [{ details: { governor, membership: 'join' } }] });
+  const visible = JSON.stringify([metadata, f.db.prepare('SELECT * FROM workspace_sessions').all()]);
+  for (const value of [wire.signature, authorization.wrapper, f.offer.digest, sessionToken]) expect(visible).not.toContain(value);
+  expect((await f.review()).membership).toBe('renew');
+  const next = await f.token();
+  expect(f.accept.mock.calls[1]![0].authorization.proof.membership?.action).toBe('renew');
+  expect(f.accept.mock.calls[1]![0].membershipDelegation.salt).not.toBe(wire.salt);
+  expect((await f.post('status', { sessionToken })).status).toBe(403);
+  expect((await f.post('withdraw', { client_id }, f.browser)).ok).toBe(true);
+  expect((await f.post('related-orgs', { sessionToken: next.sessionToken })).status).toBe(403);
+  expect(f.offer.active).toBe(true);
+});
+
+it.each(['missing', 'replaced', 'changed-relationship', 'shortened', 'wrong-member', 'withdraw-during-signature',
+  'denied', 'pending', 'withdraw-during-accept'] as const)('refuses an invalid invitation before issuing a code (%s)', async reason => {
+  const f = await invited();
+  const { review } = await f.review();
+  if (reason === 'missing') f.service.workspaceInvitation = async () => null;
+  if (reason === 'replaced') f.offer.digest = ('0x' + '9'.repeat(64)) as Hex;
+  if (reason === 'changed-relationship') f.offer.active = true;
+  if (reason === 'shortened') f.offer.expiresAt--;
+  if (reason === 'wrong-member') f.offer.memberAccessDelegation.delegate = f.owner;
+  if (reason === 'withdraw-during-signature') f.state.interrupt = () => f.db.exec('DELETE FROM workspace_reviews');
+  if (reason === 'denied') f.accept.mockResolvedValueOnce(false);
+  if (reason === 'pending') f.accept.mockResolvedValueOnce(true);
+  if (reason === 'withdraw-during-accept') f.accept.mockImplementationOnce(async () => {
+    await f.post('withdraw', { client_id }, f.browser);
+    f.offer.active = true;
+    return true;
+  });
+  const attempt = await f.post('approve', { request, review, membership: 'join' }, f.browser);
+  expect(attempt.status).toBe(403);
+  expect(f.accept).toHaveBeenCalledTimes(['denied','pending','withdraw-during-accept'].includes(reason) ? 1 : 0);
+  expect(f.db.prepare('SELECT * FROM workspace_sessions').all()).toEqual([]);
+});
+
+it.each(['dropped', 'revoked', 'replaced', 'expired', 'wrong-member', 'outage', 'withdrawal'] as const)(
+  'checks current membership on exchange, status and roster lookup without fallback (%s)', async reason => {
+    for (const redeem of [false, true]) {
+      const f = await invited();
+      const code = await f.approved();
+      const token = redeem ? workspaceToken.parse(await (await f.post('token', code)).json()) : null;
+      if (reason === 'dropped') f.offer.active = false;
+      if (reason === 'revoked') f.service.workspaceInvitation = async () => null;
+      if (reason === 'replaced') f.offer.digest = ('0x' + '9'.repeat(64)) as Hex;
+      if (reason === 'expired') f.offer.expiresAt = Math.floor(Date.now() / 1000);
+      if (reason === 'wrong-member') f.offer.memberAccessDelegation.delegate = f.owner;
+      if (reason === 'outage') f.service.workspaceInvitation = async () => { throw Error('unavailable'); };
+      if (reason === 'withdrawal') f.service.workspaceInvitation = async () => {
+        await f.post('withdraw', { client_id }, f.browser);
+        return f.offer;
+      };
+      if (token) {
+        for (const op of ['status', 'related-orgs']) expect((await f.post(op, { sessionToken: token.sessionToken })).status).toBe(403);
+      } else expect((await f.post('token', code)).status).toBe(403);
+      expect(f.get).not.toHaveBeenCalled();
+    }
+  });

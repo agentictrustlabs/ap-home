@@ -74,17 +74,21 @@ export async function workspaceSession(ctx: Pick<FnContext, 'request' | 'env'>) 
       case 'related-orgs': {
         if (!('session' in result) || !('governor' in result)) return refused();
         const { owner, governor } = result;
-        const related = await env.AUTH_CODES.get('related:' + owner + ':' + governor);
-        if (!related) return refused();
-        const row = workspaceMember.parse(JSON.parse(related));
+        let row = result.member;
+        if (!row) {
+          const related = await env.AUTH_CODES.get('related:' + owner + ':' + governor);
+          if (!related) return refused();
+          row = workspaceMember.parse(JSON.parse(related));
+        }
         const { memberAccessDelegation: access, membershipDelegation: consent } = row;
         if (row.orgAgent !== governor || access.delegator !== governor || access.delegate !== owner ||
             consent.delegate !== governor || consent.delegator !== owner ||
             !profileRead(access, 'vault:org.profile') || !profileRead(consent, 'vault:member.profile:' + governor)) return refused();
         // The row locates evidence only. The receiver validates both grants at the
         // pinned block, including scope, expiry, revocation and the 6492 wrapper.
+        if (result.member) return answer({ orgs: [row] });
         const live = workspaceReply.parse(await gate.workspace(query));
-        return 'session' in live && 'governor' in live && live.session === result.session &&
+        return 'session' in live && 'governor' in live && !live.member && live.session === result.session &&
           live.governor === governor && live.owner === owner ? answer({ orgs: [row] }) : refused();
       }
       default: return refused();
