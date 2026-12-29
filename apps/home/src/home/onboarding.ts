@@ -336,7 +336,8 @@ export async function storageWithDeploy(sa: Address): Promise<{ callData?: Hex; 
         const bound = await activateVaultIfNeeded(sa, via, auth);
         if (!bound.ok) console.warn('[home-create] vault key not activated (activate later from Security):', bound.error);
       }
-      await bornWithPlaybook(sa, auth);
+      // Behaviour, not storage: a slow registry must not hold the person here. Home assigns it again when it is missing.
+      await Promise.race([bornWithPlaybook(sa, auth), new Promise((r) => setTimeout(r, 12_000))]);
     },
   };
 }
