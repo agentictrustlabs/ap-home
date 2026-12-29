@@ -46,7 +46,9 @@ export function acceptExistingTenantLabel(label: string): void {
   existingLabel = label;
 }
 function requireOwner(st: KmsState, label: string) {
-  if (!(REQUEST_LABEL.test(label) || LEGACY_LABEL.test(label) || (existingLabel !== null && label === existingLabel)) || !st.tenant || st.label !== label)
+  if (!(REQUEST_LABEL.test(label) || LEGACY_LABEL.test(label) || (existingLabel !== null && label === existingLabel)) || !st.tenant ||
+      // An operator typed the older tenants' names (`Faithnet` for the tenant `faithnet`): the same word, whatever its case.
+      (existingLabel === label ? st.label?.toLowerCase() !== label : st.label !== label))
     throw Error('Key custody did not confirm this estate request. Existing or legacy tenants require operator review.');
 }
 /**
