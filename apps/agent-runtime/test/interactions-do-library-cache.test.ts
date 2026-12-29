@@ -21,6 +21,8 @@ function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknow
   const fail = { write: false };
   /** A record whose write waits here, so a test can see what does not wait for it. */
   const held = new Map<string, Promise<void>>();
+  /** A record whose read waits here. */
+  const readHeld = new Map<string, Promise<void>>();
   const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   const deps: InteractionsDeps = {
     async erc1271() { return true; },
@@ -32,7 +34,7 @@ function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknow
         records.set(String(a.recordType), a.data);
         return ok({ ok: true });
       }
-      if (tool === 'get_vault_record') { reads.push(String(a.recordType)); if (readResult instanceof Response) return readResult.clone(); return ok(readResult ?? { ok: true, data: records.get(String(a.recordType)) ?? null }); }
+      if (tool === 'get_vault_record') { reads.push(String(a.recordType)); await readHeld.get(String(a.recordType)); if (readResult instanceof Response) return readResult.clone(); return ok(readResult ?? { ok: true, data: records.get(String(a.recordType)) ?? null }); }
       if (tool === 'get_vault_records') {
         const asked = (args as { recordTypes?: string[] }).recordTypes ?? [];
         batches.push(asked);
@@ -57,7 +59,7 @@ function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknow
   );
   const op = async (name: string, body: Record<string, unknown>) =>
     (await (await obj.fetch(new Request(`https://do/interactions/${PERSON}/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ap-internal': MARKER }, body: JSON.stringify(body) }))).json()) as Record<string, unknown>;
-  return { records, reads, batches, scopedOut, fail, held, op, obj };
+  return { records, reads, batches, scopedOut, fail, held, readHeld, op, obj };
 }
 
 describe("the person's Library records, served from their object", () => {
@@ -86,6 +88,26 @@ describe("the person's Library records, served from their object", () => {
     const r = await w.op('internal.coordination.vaultRead', { recordType: 'content.catalog' });
     expect(w.reads.filter((x) => x === 'content.catalog')).toHaveLength(1);
     expect(r.data).toEqual([{ id: 'a' }]);
+  });
+
+  it('screens that open together share one read of the index', async () => {
+    const w = world(); w.records.set('content.catalog', [{ id: 'a' }]);
+    const all = await Promise.all([1, 2, 3, 4].map(() => w.op('internal.coordination.vaultRead', { recordType: 'content.catalog' })));
+    for (const r of all) expect(r.data).toEqual([{ id: 'a' }]);
+    expect(w.reads.filter((x) => x === 'content.catalog')).toHaveLength(1);
+  });
+
+  it('a read asked after a write never joins one begun before it', async () => {
+    const w = world(); const name = 'content.artifact.art-1';
+    w.records.set(name, { v: 'old' });
+    let go!: () => void; w.readHeld.set(name, new Promise<void>((r) => { go = r; }));
+    const early = w.op('internal.coordination.vaultRead', { recordType: name });
+    await vi.waitFor(() => expect(w.reads).toContain(name));
+    w.records.set(name, { v: 'other' });
+    await w.op('internal.coordination.vaultWrite', { recordType: 'content.artifact.art-2', record: { v: 'new' } });
+    const late = w.op('internal.coordination.vaultRead', { recordType: name });
+    await vi.waitFor(() => expect(w.reads.filter((x) => x === name)).toHaveLength(2));
+    go(); await early; await late;
   });
 
   it('never caches a record outside the Library', async () => {
