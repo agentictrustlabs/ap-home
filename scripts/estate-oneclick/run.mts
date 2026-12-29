@@ -768,6 +768,18 @@ async function issuanceFacts(operator: OperatorIssuerPins | null, issuerCallerSh
     issuer, actor: operator?.issuance?.actor ?? String(d.agents?.harness ?? ''), types: await credentialTypeRows(homeOrigin), record,
     evidence: { issuer: evidence.issuer, audience: evidence.audience }, issuerCallerSha256,
   };
+  // AP1's separate, public credential.issue grant survives ordinary standing
+  // renewal. Never mint a replacement, infer it from a generated TOML or
+  // silently drop a file that could not be read or validated.
+  if (request.id === 'ap1-estate') {
+    let text: string | undefined;
+    try { text = readFileSync('estates/ap1-estate.reserved-standing.json', 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (text !== undefined) {
+      const { withReservedStanding } = await import('./estate-reserved-standing.mts');
+      return { facts: withReservedStanding(facts, text), standIns };
+    }
+  }
   return { facts, standIns };
 }
 /** The callers' validity window: kept while more than 7 days of it are left, otherwise 90 days from now. */
