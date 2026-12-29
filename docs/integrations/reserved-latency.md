@@ -58,6 +58,21 @@ Run the current version from the repository root. The test checks the number of 
 AP_WORKSPACE_TIMINGS=20 pnpm --dir apps/vault exec vitest run test/private-agent-storage.test.ts -t 'measures encrypted'
 ```
 
+## Reading the enrollment and membership together
+
+Each call to the gate for `status` or `related-orgs` now selects both encrypted envelopes in one database snapshot. It still unwraps and audits each key separately and checks both rows again before releasing either result. The governor can request its invitation and roster entry together when the same delegation covers both records. A scope denial can omit a row in a batch, so the governor requires both keys and an explicit null for an absent membership. A failed batch never triggers a retry under another grant.
+
+| Work per lookup | At `430ab19d` | With grouped reads |
+| --- | ---: | ---: |
+| Vault object queries, including the final liveness check | 3 | 2 |
+| Audited key unwraps for a valid pair | 2 | 2 |
+| Governor vault calls with one grant covering both records | 2 | 1 |
+| Governor vault calls with separate grants | 2 | 2 |
+
+The gate and governor fixtures count these calls independently. The older relationship path still rechecks the session after reading the relationship from KV. Each gate call checks current authorization afresh.
+
+The 20-sample local encrypted status test above with 12 ms per key call measured 16.59 ms median and 17.91 ms p95 before grouping the queries, then 16.53 ms median and 17.97 ms p95. This shows no meaningful timing change on local SQLite. Hosted database and signed governor requests need separate live measurements.
+
 ## Live measurement still needed
 
 For each estate measure first visit and reconnect separately. Record the distribution for discovery, code verification through summary, cold and warm encrypted reads, a confirmed write, private workspace status, membership check, A2A and the final private MCP response. Separate first-use key provisioning and finality catch-up. Include denial, withdrawal and outages in the run. Track counts, durations, method and a coarse outcome only. Exclude identifiers, prompts, codes, signatures, grants, credentials and record contents. A fast sign-in options response says nothing about the cost of an authenticated request.

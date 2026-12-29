@@ -145,9 +145,7 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     return record;
   }
 
-  async function readSealed<T>(resource: string, check: (raw: unknown) => T): Promise<T | null> {
-    const row = await getVaultObjectRowAny(env.DB, scope.owner, resource);
-    if (!row) return null;
+  async function openSealed<T>(row: VaultObjectRow, resource: string, check: (raw: unknown) => T): Promise<T> {
     if (row.owner_address !== scope.owner || row.resource !== resource || row.deleted_at !== null ||
         row.rev !== 0 || row.classification !== classification) throw Error('private_vault_row');
     const crypto = JSON.parse(row.crypto_meta);
@@ -157,11 +155,14 @@ function scoped(env: Env, owner: Hex, id: Hex) {
       ciphertext: bytes(row.ciphertext_b64), wrappedDek: bytes(row.wrapped_dek_b64) });
     return check(data);
   }
+  async function readSealed<T>(resource: string, check: (raw: unknown) => T): Promise<T | null> {
+    const row = await getVaultObjectRowAny(env.DB, scope.owner, resource);
+    return row ? openSealed(row, resource, check) : null;
+  }
 
   // A revision-zero key can also hold a grant or a document. Open this
   // reference only as an enrollment. Never follow a chain of record links.
-  const openEnrollment = (ref: Hex) =>
-    readSealed('private-agent:' + ref, raw => validateEnrollment(enrolled.parse(raw), ref));
+  const checkEnrollment = (ref: Hex) => (raw: unknown) => validateEnrollment(enrolled.parse(raw), ref);
   type Validated = ReturnType<typeof validate>;
   function requireMatchingEnrollment(data: Validated, pin: z.infer<typeof enrolled>, ref: Hex) {
     if ('proof' in data && (data.proof.enrollment !== ref || pin.method !== data.proof.method ||
@@ -171,18 +172,18 @@ function scoped(env: Env, owner: Hex, id: Hex) {
   async function checkMemberEnrollment(data: Validated) {
     const ref = 'proof' in data ? data.proof.enrollment : 'credential' in data ? data.enrollment : null;
     if (!ref) return;
-    const pin = await openEnrollment(ref);
+    const pin = await readSealed('private-agent:' + ref, checkEnrollment(ref));
     if (!pin) throw Error('invalid_member_enrollment');
     requireMatchingEnrollment(data, pin, ref);
     return ref;
   }
+  const livePair = ' FROM vault_objects WHERE owner_address=? AND resource IN (?,?) ' +
+    'AND classification=? AND rev=0 AND deleted_at IS NULL';
   // Both immutable rows must still be present together after the key unwraps,
   // including on a put retry. Recheck the proof window after this last await.
   async function requireLive(data: Validated, ref: Hex) {
-    const live = await env.DB.prepare(
-      'SELECT count(*) AS live FROM vault_objects WHERE owner_address=? AND resource IN (?,?) ' +
-      'AND classification=? AND rev=0 AND deleted_at IS NULL'
-    ).bind(scope.owner, scope.resource, 'private-agent:' + ref, classification).first<{ live: number }>();
+    const live = await env.DB.prepare('SELECT count(*) AS live' + livePair)
+      .bind(scope.owner, scope.resource, 'private-agent:' + ref, classification).first<{ live: number }>();
     if (live?.live !== 2 || ('proof' in data && (data.proof.created > now() || data.proof.expires <= now())))
       throw Error('invalid_member_enrollment');
   }
@@ -197,9 +198,18 @@ function scoped(env: Env, owner: Hex, id: Hex) {
   // reference, returns either half, or abandons the other key operation.
   async function readWorkspace(ref: Hex) {
     if (!validRef(ref) || ref === id) return null;
+    // Fetch the two exact envelopes in one snapshot. Match by resource,
+    // never by result order. A missing or tombstoned row costs no unwrap.
+    const pin = 'private-agent:' + ref;
+    const { results } = await env.DB.prepare('SELECT *' + livePair)
+      .bind(scope.owner, scope.resource, pin, classification).all<VaultObjectRow>();
+    if (results.length !== 2) return null;
+    const grantRow = results.find(r => r.resource === scope.resource);
+    const pinRow = results.find(r => r.resource === pin);
+    if (!grantRow || !pinRow) return null;
     const [authorization, enrollment] = await Promise.all([
-      readSealed(scope.resource, raw => validateWorkspace(workspaceAuthorization.parse(raw))).catch(() => null),
-      openEnrollment(ref).catch(() => null),
+      openSealed(grantRow, scope.resource, raw => validateWorkspace(workspaceAuthorization.parse(raw))).catch(() => null),
+      openSealed(pinRow, pin, checkEnrollment(ref)).catch(() => null),
     ]);
     if (!authorization || !enrollment) return null;
     requireMatchingEnrollment(authorization, enrollment, ref);

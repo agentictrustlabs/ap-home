@@ -64,6 +64,8 @@ function fixture(t: { onTestFinished(f: () => void): void }) {
   const records = new Map<string, unknown>([[offerKey, invite]]), reads: string[] = [], writes: string[] = [];
   const storage = { get: async (k: string) => k === 'state' ? state : undefined, put: async () => {} };
   const live = { revoked: false, invalid: false, approved: '' };
+  const calls: { tool: string; grant: string; records: string[] }[] = [];
+  const replies = new Map<string, Response>();
   const obj: InteractionsDO = new InteractionsDO({ storage } as unknown as DurableObjectState, env as never, {
     erc1271: async (signer, digest, signature) => signer === governor && live.approved === digest && signature === '0x03',
     authorityReads: observedActReads({
@@ -73,8 +75,14 @@ function fixture(t: { onTestFinished(f: () => void): void }) {
     }, env),
     async vaultTool(_grant, tool, args) {
       const id = String(args.recordType);
-      if (tool === 'get_vault_record') {
-        reads.push(id);
+      if (tool === 'get_vault_record' || tool === 'get_vault_records') {
+        const names = tool === 'get_vault_records' ? args.recordTypes as string[] : [id];
+        reads.push(...names);
+        calls.push({ tool, grant: _grant.signature, records: names });
+        const response = replies.get(names.join(','));
+        if (response) return response.clone();
+        if (tool === 'get_vault_records') return Response.json({ ok: true, owner: governor,
+          records: Object.fromEntries(names.map(k => [k, records.get(k) ?? null])) });
         return Response.json({ ok: true, data: records.get(id) ?? null });
       }
       if (tool !== 'set_vault_record') throw Error('Unexpected operation');
@@ -99,7 +107,7 @@ function fixture(t: { onTestFinished(f: () => void): void }) {
     return { ...query, digest, authorization: { plan, proof, wrapper, memberSignature },
       membershipDelegation: membershipWire(proof, memberSignature) };
   };
-  return { account, review, accept, reads, writes, records, invite, obj, live, d, env, state, admissions };
+  return { account, review, accept, reads, writes, records, invite, obj, live, d, env, state, admissions, calls, replies };
 }
 
 it('reviews only one addressed live grant, and never grants membership on review', async t => {
@@ -122,6 +130,60 @@ it('reviews only one addressed live grant, and never grants membership on review
   f.live.revoked = true; expect(await f.review()).toBeNull();
   f.live.revoked = false; f.live.invalid = true; expect(await f.review()).toBeNull();
   f.live.invalid = false; f.env.BROKER_ISS = 'https://other.example'; expect(await f.review()).toBeNull();
+  expect(f.writes).toEqual([]);
+});
+
+it('uses one authorized request per review when both reads are covered and never reuses an earlier result', async t => {
+  const f = fixture(t);
+  const expected = { tool: 'get_vault_records', grant: f.state.grant.signature, records: [offerKey, key] };
+  expect(await f.review()).toMatchObject({ active: false });
+  expect(f.calls).toEqual([expected]);
+  f.records.set(offerKey, { ...f.invite, status: 'declined' });
+  expect(await f.review()).toBeNull();
+  expect(f.calls).toEqual([expected, expected]);
+  expect(f.writes).toEqual([]);
+});
+
+it('does not interpret omitted or unauthorized batch rows as absence or retry them as individual reads', async t => {
+  const f = fixture(t), join = f.accept((await f.review())!.digest);
+  const records = { [offerKey]: f.invite, [key]: null };
+  const ok = { ok: true, owner: governor, records };
+  for (const response of [Response.json({ ...ok, ok: false }), Response.json(ok, { status: 403 }),
+    Response.json({ ...ok, owner }), Response.json({ ...ok, error: 'record_scope_denied' }),
+    Response.json({ ...ok, records: { [offerKey]: f.invite } }),
+    Response.json({ ...ok, records: { [key]: null } }), Response.json({ ...ok, records: { ...records, other: {} } }),
+    new Response('invalid')]) {
+    f.calls.length = 0;
+    f.replies.set([offerKey, key].join(','), response);
+    expect(await f.review()).toBeNull();
+    expect(await f.account.workspaceAccept(join)).toBe(false);
+    expect(f.calls.map(c => c.tool)).toEqual(['get_vault_records', 'get_vault_records']);
+  }
+  expect(f.writes).toEqual([]);
+});
+
+it('uses separate signed reads for split scopes and requires an explicit response for each', async t => {
+  const f = fixture(t);
+  const grants = interactionsGrantScopes('demo-mcp', []).filter(g => !g.resources.includes('vault:org.invite:*'));
+  f.state.grant.caveats = [buildVaultRecordScopeCaveat(grants)];
+  expect(await f.review()).toBeNull();
+  expect(f.calls).toEqual([]);
+  const deliveryGrant = { ...f.state.grant, signature: '0x55', caveats: [read('vault:org.invite:*')] };
+  Object.assign(f.state, { deliveryGrant });
+  const offer = await f.review();
+  expect(offer).toMatchObject({ active: false });
+  const calls = [
+    { tool: 'get_vault_record', grant: deliveryGrant.signature, records: [offerKey] },
+    { tool: 'get_vault_record', grant: f.state.grant.signature, records: [key] },
+  ];
+  expect(f.calls).toEqual(calls);
+  for (const id of [offerKey, key]) {
+    f.calls.length = 0;
+    f.replies.clear();
+    f.replies.set(id, Response.json({ ok: true }));
+    expect(await f.account.workspaceAccept(f.accept(offer!.digest))).toBe(false);
+    expect(f.calls).toEqual(calls);
+  }
   expect(f.writes).toEqual([]);
 });
 
