@@ -2,19 +2,23 @@
 // Everyone else moves at their next signature (apps/home/src/lib/account-generation.ts): only an owner can move an account.
 // Each account's owner signs one operation: enter the bridge, complete the move, take the new permission manager. All
 // three or none. The chain caps one transaction at 16,777,216 gas. Several accounts travel in one transaction; each succeeds or fails alone. Safe to repeat.
+// An owner key held by the KEY SERVICE signs there: VAULT_ESTATE=<id> (its runtime settings name the key) and
+// VAULT_TENANT / VAULT_LABEL as the key service has them, with the operator's Azure sign-in. The token stays in memory.
 //   RPC_URL=… KEY_FILES=a.json,b.json RELAYER_KEY_FILE=… npx tsx scripts/chain-upgrade/move-accounts.mts <record.json> <accounts.json> [--only 0x…,0x…] [--run]
 // Without --run it only counts. Keys are read from the files and never printed.
 import { AgentAccountClient, buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { createPublicClient, createWalletClient, decodeEventLog, http, parseAbi, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import type { LocalAccount } from 'viem';
 import { readFileSync } from 'node:fs';
 import { moveCalls, needsMove, type GenerationReader } from '../../apps/home/src/lib/account-generation.ts';
 const [,, recF, accF, ...rest] = process.argv as string[]; const r = JSON.parse(readFileSync(recF!, 'utf8')); const run = rest.includes('--run');
 const only = rest.includes('--only') ? new Set(rest[rest.indexOf('--only') + 1]!.toLowerCase().split(',')) : null; const rpc = process.env.RPC_URL!;
 const all = (JSON.parse(readFileSync(accF!, 'utf8')) as { a: Address; owners: Address[] }[]).filter((x) => !only || only.has(x.a.toLowerCase()));
-const keys = new Map<string, ReturnType<typeof privateKeyToAccount>>();
+const keys = new Map<string, LocalAccount>();
 const take = (v: unknown): void => { if (typeof v === 'string') { if (/^(0x)?[0-9a-fA-F]{64}$/.test(v.trim())) { try { const k = privateKeyToAccount((v.trim().startsWith('0x') ? v.trim() : `0x${v.trim()}`) as Hex); keys.set(k.address.toLowerCase(), k); } catch { /* a digest, not a key */ } } } else if (v && typeof v === 'object') Object.values(v).forEach(take); };
-for (const f of process.env.KEY_FILES!.split(',')) { const t = readFileSync(f, 'utf8'); let j: unknown = t; try { j = JSON.parse(t); } catch { /* a bare key */ } take(j); }
+for (const f of (process.env.KEY_FILES ?? '').split(',').filter(Boolean)) { const t = readFileSync(f, 'utf8'); let j: unknown = t; try { j = JSON.parse(t); } catch { /* a bare key */ } take(j); }
+if (process.env.VAULT_ESTATE) { const { vaultOwner } = await import('./vault-owner.mts'); const k = await vaultOwner(process.env.VAULT_ESTATE); keys.set(k.address.toLowerCase(), k); console.log(`the key service holds ${k.address}`); }
 const chain = { id: Number(r.chainId), name: 'estate', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
 const pc = createPublicClient({ chain, transport: http(rpc, { retryCount: 4 }), pollingInterval: 300 });
 const mine = all.filter((x) => x.owners.some((o) => keys.has(o.toLowerCase()))); const todo: typeof mine = [];
