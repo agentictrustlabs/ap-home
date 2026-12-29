@@ -142,6 +142,8 @@ binding = "AI"
 [env.faithnet.vars]
 AUTHORITY_READS_NEAR = "wnam:2,5,7,9"
 CHAIN_SENDS_NEAR = "wnam:0,5,6,13"
+# A person's agent answers at <name>.faithnet.me; `www` stays the Home's.
+AGENT_WEB_ZONE = "faithnet.me"
 RESERVED_ESTATE_MEMBER = "v2"
 CREDENTIAL_PRESENTATION = '{"actor":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"6t5Tg5AcsKLd9yxpU0B9ksWKeY2Hk9bgNvEbK0hYL-c","y":"qA93xSfL5rU6FVrYXlukLlNG_OwwByZ7quJhXHfl8Yg"}}'
 FEDERATED_HOME_ORIGIN = "https://www.faithnet.me"

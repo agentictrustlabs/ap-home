@@ -19,7 +19,8 @@ const base = (url: string | undefined) => url?.trim().replace(/\/$/, '') || null
 
 function personalHost(request: Request, env: AgentWebEnv): string | null {
   const zone = env.AGENT_WEB_ZONE?.trim(), host = new URL(request.url).hostname.toLowerCase();
-  return zone && host.endsWith('.' + zone) && /^[a-z0-9-]+$/.test(host.slice(0, -zone.length - 1)) ? host : null;
+  // `www` is the Home itself wherever the zone is the Home's own domain, never a person.
+  return zone && host !== 'www.' + zone && host.endsWith('.' + zone) && /^[a-z0-9-]+$/.test(host.slice(0, -zone.length - 1)) ? host : null;
 }
 async function ask(env: AgentWebEnv, host: string, document: string, fetchFn: Fetch): Promise<Response> {
   const runtime = base(env.A2A_CUSTODY_URL);

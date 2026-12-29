@@ -26,3 +26,8 @@ class_name = "EstateSignerStation"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["EstateSignerStation"]
+
+[[services]]
+binding = "ACCOUNT_EMAIL_KEY"
+service = "demo-a2a-faithnet"
+entrypoint = "AccountEmailKeyHolder"

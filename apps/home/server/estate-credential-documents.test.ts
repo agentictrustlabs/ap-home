@@ -63,6 +63,10 @@ describe('the estate’s credential type documents at the Home’s origin', () =
     const release = prepareHomeCredentialRelease({ estate: 'hope', origin, kid: 'catalog-1', nbf: 1, exp: 2, profiles }, credentialProfileDigests);
     expect(release.pins.map((p) => p.policyDigest).sort()).toEqual(ESTATE_CREDENTIAL_ROWS.map((row) => row.profile(origin).pins.policyDigest).sort());
   });
+  it('serves the same bytes on a Home that states its address as an origin (one built outside Cloudflare)', async () => {
+    const path = '/credentials/EstateMembership/1/subject.json';
+    expect(await (await get(path, undefined, { NEXT_PUBLIC_HOME_ORIGIN: origin } as never)).text()).toBe(await (await get(path)).text());
+  });
   it('is public and read-only, and answers for this Home’s origin only', async () => {
     const ok = await get('/credentials/EstateMembership/1/subject.json');
     expect(ok.headers.get('access-control-allow-origin')).toBe('*');

@@ -107,5 +107,6 @@
     },
     "audience": "urn:ap:estate-issuance:faithnet",
     "signer": "worker-key"
-  }
+  },
+  "accountEmail": true
 }
