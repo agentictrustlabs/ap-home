@@ -34,6 +34,7 @@ import { ACCOUNT_EMAIL_HOLDER_FLAG, ACCOUNT_EMAIL_HOLDER_RECORD, isAccountEmailR
 // Audit: D1 (spec 322 §7), before commit.
 import { definitionDigest, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 import workspaceReaders from './workspace-playbook-readers.json';
+import { workspacePermissions } from './workspace-registration.js';
 import { mergeRelationshipWires } from './relationship-wires.js';
 import { CATALOG_RECORD, compactCatalog, expandCatalog } from './catalog-codec.js';
 import { CATALOG_PAGE_COUNT, CATALOG_ROOT_RECORD, applyCatalogEdit, assembleCatalog, buildPagedCatalog, catalogDigest, compareCatalog, isPageMissing, isPagedCatalogRecord, newGeneration, pageHash, pageRecordOf, pageRows, pagesDigest, planPagedWrite, readCatalogPages, rootState, PAGE_READ_BATCH, type CatalogRoot, type PagedWrite, type StoredRecord } from './catalog-pages.js';
@@ -677,6 +678,8 @@ const libraryDocSize = (data: unknown): number => {
   const b = (data as { bytesB64?: unknown } | null)?.bytesB64;
   return typeof b === 'string' ? b.length : 0;
 };
+
+const registeredFor = workspacePermissions(workspaceReaders);
 
 /**
  * What a REGISTERED RELYING APP may drive in the skills block with the person's id_token (audit H-10 / P3b-1). Each
@@ -5595,17 +5598,14 @@ export class InteractionsDO {
     }
 
     // Only the registered app may ask its governor for its signed-in member's navigation role.
-    if (op === 'org.membership.role' && (!skillsClientId || !workspaceReaders.some((r) =>
-      r.issuer === this.env.BROKER_ISS && r.chain === String(this.env.CHAIN_ID)
-      && r.clientId === skillsClientId && r.governor === principal))) {
+    if (op === 'org.membership.role' && !registeredFor(this.env, skillsClientId, principal, op)) {
       return json({ error: 'this app is not registered to read its member role here' }, 403);
     }
 
     // A site-login token may request only the registered workspace's already-known definition.
     // Owner operations (including assignment get/put) stay on the Home-session rail.
-    if (op === 'channels.workspacePlaybook.read' && (!skillsClientId || principal === sessionSa.toLowerCase()
-        || !workspaceReaders.some((r) => r.issuer === this.env.BROKER_ISS && r.chain === String(this.env.CHAIN_ID)
-          && r.clientId === skillsClientId && r.workspace === principal))) {
+    if (op === 'channels.workspacePlaybook.read' && (principal === sessionSa.toLowerCase()
+        || !registeredFor(this.env, skillsClientId, principal, op))) {
       return json({ error: 'this app is not registered to read this workspace playbook' }, 403);
     }
 
@@ -6215,8 +6215,7 @@ export class InteractionsDO {
       //    principal of its own endeavors. Only the app registered with THIS organization reaches it, for a person
       //    it authenticated: a Home session has the Work page, and another organization's app has its own door. ──
       if (APP_WORK_OPS.has(op)) {
-        if (!skillsClientId || !workspaceReaders.some((r) => r.issuer === this.env.BROKER_ISS && r.chain === String(this.env.CHAIN_ID)
-            && r.clientId === skillsClientId && r.governor === principal)) {
+        if (!skillsClientId || !registeredFor(this.env, skillsClientId, principal, op)) {
           return json({ error: 'this app is not registered to run work for this organization', code: 'app_not_registered' }, 403);
         }
         if (await this.sessionLeafStale(((await this.state.storage.get('state')) ?? {}) as StoredState)) {
