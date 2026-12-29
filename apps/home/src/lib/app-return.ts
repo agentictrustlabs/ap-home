@@ -26,9 +26,22 @@ function requestAt(path: unknown): string | null {
   return path;
 }
 
+/** An app asked for the account to be chosen again ("Use a different account"). */
+export function chooseAccount(): boolean {
+  const { pathname, search } = window.location, asked = new URLSearchParams(search).get('prompt');
+  return pathname === '/' && (asked === 'select_account' || asked === 'login');
+}
+/** Signing in answers that wish, so the request that waits no longer carries it. */
+function withoutPrompt(search: string): string {
+  const q = new URLSearchParams(search);
+  if (!q.has('prompt')) return search;
+  q.delete('prompt');
+  return '?' + q;
+}
+
 export function keepAppRequest(agent?: string): void {
   const { pathname, search, hash } = window.location;
-  const path = requestAt(pathname + search + (hash || ''));
+  const path = requestAt(pathname + withoutPrompt(search) + (hash || ''));
   forgetAppRequest();
   try {
     if (path) sessionStorage.setItem(KEY, JSON.stringify({ path, agent, at: Date.now() }));

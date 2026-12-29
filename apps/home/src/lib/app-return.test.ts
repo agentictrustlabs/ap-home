@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  afterSetup, forgetAppRequest, googleSetupPath, keepAppRequest, rememberGoogleSetup, setupApp,
+  chooseAccount, afterSetup, forgetAppRequest, googleSetupPath, keepAppRequest, rememberGoogleSetup, setupApp,
   setupFeature, waitingAppRequest,
 } from './app-return';
 
@@ -42,6 +42,14 @@ describe('an app waiting in this tab', () => {
     at(REQUEST); keepAppRequest(); at('/'); vi.useFakeTimers({ now: Date.now() + 16 * 60_000 });
     expect(waitingAppRequest('owner')).toBeNull();
     at(REQUEST); keepAppRequest(); at('/'); keepAppRequest(); expect(waitingAppRequest('owner')).toBeNull();
+  });
+  it('returns to the app after "Use a different account", once the person has signed in again', () => {
+    at(REQUEST + '&prompt=select_account');
+    expect(chooseAccount()).toBe(true);
+    expect(waitingAppRequest('owner')).toBeNull(); // never answered with the account that was already open
+    keepAppRequest('other'); at('/');
+    expect(chooseAccount()).toBe(false);
+    expect(waitingAppRequest('other')).toBe(REQUEST);
   });
   it('accepts the sign-in a popup app sends, and ask-as-me only for an app registered for it', async () => {
     expect((await setupApp(REQUEST + '&mode=popup'))?.label).toBe('Church');

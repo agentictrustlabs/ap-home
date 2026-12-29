@@ -32,6 +32,11 @@ export async function homeSignInOptions(): Promise<{ enabled: boolean; google: b
   return { enabled: answer.enabled, google: answer.enabled && answer.google === true };
 }
 
+/** Whether the shared social buttons include Google. An account-first Home has its own Google button on its direct page,
+ *  and inside an app's window offers Google only once its Google client is set (the server's answer, `ready`). */
+export const offersGoogle = (s: { listed: boolean; accountFirst: boolean; direct: boolean; review: boolean; ready: boolean }) =>
+  s.listed && (!s.accountFirst || s.review || !s.direct && s.ready);
+
 export async function privateSignInEnabled(): Promise<boolean> {
   return (await homeSignInOptions()).enabled;
 }

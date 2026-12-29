@@ -48,6 +48,8 @@ For renewal or rollback, keep the active deployment available while preparing a 
 
 The Seed Bible Reader works for an AP1 person whose account is not deployed ([Seed Reader](https://seed-reader.faithnet.io/), **Where is your Home?** → AP1). Home returns to the Reader after sign-in and asks once to let it keep highlights and notes in its own folder here for 7 days. The person can stop it in **Grants**. Two settings go together: `PRIVATE_APPS` on `ap1-estate-private-agent` names the app and its key, and `NEXT_PUBLIC_RESERVED_APPS=1` in [AP1's Home build](../../estates/ap1-estate.home-build.json) offers it. Deploy the vault, the runtime and the gate before Home. To stop it at once, remove the app's row from `PRIVATE_APPS` and deploy the gate.
 
+The person is asked once, in one sentence. While that permission has more than a day left, signing in to the app again goes straight through (`/connect/app-access/continue`): the same permission with the same end date. Stopping it under Grants, or its last day, brings the question back. Release the private gate before Home.
+
 ## Ask your person agent
 
 Open **Ask** from Today. Ask “What can you help me with?” to see the approved playbook. An owner with no assignment uses Person Steward. A draft in Playbook stays inactive. Each turn stands alone. Only a question and an explicitly attached Library note can supply personal content to the configured Gemini model. Choose a single note and try “Summarize this note.” The answer does not create a record.

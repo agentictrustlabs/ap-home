@@ -6,7 +6,7 @@
 // ("no code at this address") on EVERY request. A withdrawn, expired, unregistered or deployed one gets nothing.
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
 import {
-  APP_ACCESS_SECONDS, APP_REQUESTS_PER_MINUTE, APP_REQUEST_SECONDS, appAccess, appAccessDigest, appAccessGrant,
+  APP_ACCESS_SECONDS, APP_CONTINUE_SECONDS, APP_REQUESTS_PER_MINUTE, APP_REQUEST_SECONDS, appAccess, appAccessDigest, appAccessGrant,
   appAccessQuery, appCarryRequest, appRecordRequest, appRequestDigest, checkedAppRecordReply, reservedApps,
   type AppAccessReply, type AppCarryRequest, type AppRecordReply, type AppRecordRequest, type ReservedAppRecords,
 } from '@ap-home/shared/app-access';
@@ -59,6 +59,12 @@ export function reservedAppAccess(p: PrivateAgentPorts, gate: Gate): ReservedApp
 
       const app = policy(q.client_id), scope = scopeOf(agent, q.client_id);
       if (!app || !vault.app || app.key === agent) return null;
+      if (q.op === 'continue') {
+        const given = () => ledger.givenApp(scope, me, app.key), access = given();
+        if (!access || access.expires < now() + APP_CONTINUE_SECONDS || await reader.state(agent) !== 'undeployed' ||
+            !ledger.session(id, me, pin.plan as Hex) || given()?.ref !== access.ref) return null;
+        return { op: q.op, ref: access.ref, client_id: app.client_id, app: app.key, owner: agent, expires: access.expires };
+      }
       const active = await load(agent);
       const current = () => !!active && ledger.session(id, me, active.ref);
       if (!active || !current()) return null;

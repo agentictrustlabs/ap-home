@@ -163,6 +163,12 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
         scope, account, ref, app, now())[0];
       return row && same(account, row.plan as Hex) ? { plan: row.plan as Hex, expires: Number(row.expires) } : null;
     },
+    /** The permission this account already gave under this scope, while its enrollment stands. */
+    givenApp(scope: Hex, account: Hex, app: Hex) {
+      const row = run('SELECT ref,plan,expires FROM private_agent_apps WHERE scope=? AND account=? AND app=? AND expires>?',
+        scope, account, app, now())[0];
+      return row && same(account, row.plan as Hex) ? { ref: row.ref as Hex, expires: Number(row.expires) } : null;
+    },
     useApp(scope: Hex, max: number) {
       const minute = Math.floor(now() / 60);
       return run(`UPDATE private_agent_apps SET used=CASE WHEN minute=? THEN used+1 ELSE 1 END, minute=?

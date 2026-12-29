@@ -6,7 +6,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import type { PrivateRecordKind } from '@ap-home/shared/private-agent';
 import { closePrivateSession, resumePrivateSession, type ReservedSession } from '../../home/private-sign-in';
 import { verificationElapsed, signalPrivateChange } from '../../lib/private-sign-in';
-import { forgetAppRequest, googleSetupPath, setupApp, setupFeature, waitingAppRequest, type SetupTarget } from '../../lib/app-return';
+import { chooseAccount, forgetAppRequest, googleSetupPath, setupApp, setupFeature, waitingAppRequest, type SetupTarget } from '../../lib/app-return';
 import { DEPLOYMENT_EPOCH } from '../../lib/chain';
 import { FullHomeSetup } from '../FullHomeSetup';
 import { ReservedAppConsent } from '../ReservedAppConsent';
@@ -64,6 +64,11 @@ export function ReservedGate({ children }: { children: ReactNode }) {
         timeout = window.setTimeout(end, Math.max(0, next.expires * 1000 - Date.now()));
       } catch { if (active) end(); }
     };
+    // "Use a different account" in an app: this session ends first, then the same request shows the ways to sign in.
+    if (chooseAccount()) {
+      void closePrivateSession().then(() => { signalPrivateChange(); window.location.reload(); }, () => { if (active) end(); });
+      return () => { active = false; };
+    }
     const visible = () => { if (document.visibilityState === 'visible' && active) void refresh(); };
     const restored = (e: PageTransitionEvent) => { if (e.persisted) window.location.reload(); };
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('ap:private-session') : null;
@@ -114,7 +119,6 @@ function ActivationRequest({ session, children }: { session: ReservedSession; ch
   const [path] = useState(() => returning ?? waitingAppRequest(session.agent));
   const [target, setTarget] = useState<SetupTarget | null>();
   // Deployment is this person's choice when the app works without it (spec 471). Google's return means they chose it.
-  const [deploy, setDeploy] = useState(!!returning);
   useEffect(() => {
     if (!path) {
       // An error response, a different destination or a stale session cannot
@@ -145,8 +149,8 @@ function ActivationRequest({ session, children }: { session: ReservedSession; ch
   if (target === null) return <main className="portal-main"><PageHead title="Could not verify this request" />
     <Card><p>No changes were made. Open the app to try again.</p><Button onClick={decline}>Back to Home</Button></Card>
   </main>;
-  if (target?.reserved && !deploy) return <main className="portal-main">
-    <ReservedAppConsent session={session} target={target} setUp={() => setDeploy(true)} cancel={decline} />
+  if (target?.reserved && !returning) return <main className="portal-main">
+    <ReservedAppConsent session={session} target={target} cancel={decline} />
   </main>;
   return <main className="portal-main">
     <FullHomeSetup session={session} target={target} returning={!!returning} cancel={decline} />
