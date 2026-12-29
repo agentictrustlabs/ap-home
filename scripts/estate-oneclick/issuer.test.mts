@@ -201,8 +201,7 @@ test('the AP1 and AP3 Home builds use their own reviewed town deployment and sta
     assert.equal(build.NEXT_PUBLIC_HOME_ORIGIN, 'https://' + estate.homeHost);
     assert.deepEqual(JSON.parse(build.NEXT_PUBLIC_CONTRACTS_JSON), deployment);
     const signIn = signInBuildInputs(true, id, estate.homeHost, deployment.chainId);
-    assert.deepEqual(signIn, { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1',
-      ...(id === 'ap1-estate' && { NEXT_PUBLIC_RESERVED_APPS: '1' }) });
+    assert.deepEqual(signIn, { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1', NEXT_PUBLIC_RESERVED_APPS: '1' });
     for (const [key, value] of Object.entries(signIn)) assert.equal(build[key], value);
     const email = { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email' };
     assert.deepEqual(signInBuildInputs(false, id, estate.homeHost, deployment.chainId), email);
