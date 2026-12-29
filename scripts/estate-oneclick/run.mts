@@ -1885,7 +1885,8 @@ const steps: Record<string, Step> = {
       //    step does all three from the record.
       //    The switch is declared first, so the `home` step and the staged change both carry it.
       const emailSwitch = emailCredentialDeclared(decl().releaseBindings?.home?.vars as Record<string, string> | undefined);
-      if (emailSwitch.changed) {
+      // A Home outside Cloudflare has no generated config to carry a release variable: its switch is among the printed settings.
+      if (emailSwitch.changed && !viaGateway) {
         if (DRY) would(`declare the Home release variable ESTATE_EMAIL_CREDENTIAL = true in ${DECL}`);
         else { const now = decl(); writeDecl({ ...now, releaseBindings: { ...(now.releaseBindings ?? {}), home: { ...(now.releaseBindings?.home ?? {}), vars: emailSwitch.vars } } }); }
       }

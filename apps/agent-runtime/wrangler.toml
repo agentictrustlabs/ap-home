@@ -2180,3 +2180,7 @@ service = "faithchain-finality"
 binding = "ISSUER_PUBLISHED"
 service = "demo-mcp-faithnet"
 entrypoint = "IssuerPublicStatus"
+
+[[env.faithnet.services]]
+binding = "ESTATE_CREDENTIAL_EVIDENCE"
+service = "faithnet-issuance-authority"
