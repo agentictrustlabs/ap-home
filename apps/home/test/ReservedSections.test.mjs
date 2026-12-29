@@ -32,7 +32,7 @@ test('Credentials, Grants and Security keep the Home controls within a reserved 
         x => x.path.startsWith('.') ? { path: 'fixture', namespace: 'fixture' } : undefined);
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
         function fail() { throw Error('Unexpected deployed operation'); }
-        export const CHAIN_ID = 3432073, CHAIN_NAME = 'fixture', DEFAULT_RPC_URL = '', membershipEnabled = true, useSession = () => ({
+        export const DEPLOYMENT_EPOCH = 'fixture1', CHAIN_ID = 3432073, CHAIN_NAME = 'fixture', DEFAULT_RPC_URL = '', membershipEnabled = true, useSession = () => ({
           reserved: window.sessionForTest, personName: window.sessionForTest.personName,
           refreshPersonName: value => window.show('Grants', { ...window.sessionForTest, personName: value }),
         }),
@@ -91,9 +91,10 @@ test('Credentials, Grants and Security keep the Home controls within a reserved 
     await expect(member).not.toContainText('Verified now');
     await expect(member.locator('button, a')).toHaveCount(0);
     await expect(button('Check now')).toHaveCount(0);
-    await expect(button('Review deployment')).toHaveCount(0);
+    await expect(button('Review activation')).toHaveCount(0);
   }
-  for (const label of ['Verify my email', 'Claim a name', 'Check membership', 'Share'])
+  await expect(page.getByRole('link', { name: 'Choose a public name' })).toHaveAttribute('href', '/naming');
+  for (const label of ['Verify my email', 'Check membership', 'Share'])
     await expect(button(label)).toBeDisabled();
   await expect(button('Import credential')).toBeEnabled();
   await expect(button('Review a request')).toBeEnabled();
@@ -140,12 +141,13 @@ test('Credentials, Grants and Security keep the Home controls within a reserved 
     await expect(page.getByText(/profile access was off/)).toHaveCount(0);
   }
   await show('Security');
-  await expect(page.locator('a[href]')).toHaveAttribute('href', '/grants');
+  await expect(page.getByRole('link', { name: /Sign-in/ })).toHaveAttribute('href', '/security/sign-in');
+  await expect(page.getByRole('link', { name: /Grants/ })).toHaveAttribute('href', '/grants');
   await expect(page.getByText('did:sa:eip155:3432073:' + agent, { exact: true })).toBeVisible();
-  await button('Review deployment').click();
+  await button('Review activation').click();
   await expect(button('Send setup code')).toBeDisabled();
   await button('Keep using private agent').click();
-  await expect(button('Review deployment')).toBeVisible();
+  await expect(button('Review activation')).toBeVisible();
   assert.deepEqual(calls, ['/a2a/interactions/' + agent + '/personal.record', '/connect/private-agent',
     ...['status', 'status', 'status', 'disable', 'disable', 'status'].map(op => profile + op)]);
   assert.deepEqual(errors, []);

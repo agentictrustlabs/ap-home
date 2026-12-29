@@ -6,9 +6,8 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import type { PrivateRecordKind } from '@ap-home/shared/private-agent';
 import { closePrivateSession, resumePrivateSession, type ReservedSession } from '../../home/private-sign-in';
 import { verificationElapsed, signalPrivateChange } from '../../lib/private-sign-in';
-import { forgetAppRequest, waitingAppRequest } from '../../lib/app-return';
-import { knownRelyingClient } from '../../lib/relying-clients';
-import { whitelabel } from '../../whitelabel/config';
+import { forgetAppRequest, googleSetupPath, setupApp, setupFeature, waitingAppRequest, type SetupTarget } from '../../lib/app-return';
+import { DEPLOYMENT_EPOCH } from '../../lib/chain';
 import { FullHomeSetup } from '../FullHomeSetup';
 import { personRouteAvailable } from './person-availability';
 import { Button, Card, LinkButton, PageHead, Toolbar } from '../../ui';
@@ -38,6 +37,9 @@ export const collections = {
 // must never trigger the ordinary session's automatic onboarding.
 export function ReservedGate({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<ReservedSession>();
+  const pathname = usePathname(), query = useSearchParams();
+  // Keep the private provider mounted across ordinary personal pages.
+  const request = pathname === '/' || setupFeature(pathname) ? pathname + '?' + query.toString() : '';
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState('');
   const [closing, setClosing] = useState(false);
@@ -45,6 +47,7 @@ export function ReservedGate({ children }: { children: ReactNode }) {
     let active = true, timeout: number | undefined, current: ReservedSession | undefined;
     const end = () => {
       active = false;
+      forgetAppRequest();
       setSession(undefined);
       setNotice('Sign in again to continue. If you signed in in another tab, reload Home.');
     };
@@ -76,6 +79,7 @@ export function ReservedGate({ children }: { children: ReactNode }) {
     };
   }, [attempt]);
   async function signOut() {
+    forgetAppRequest();
     setClosing(true);
     try {
       await closePrivateSession(session?.agent);
@@ -97,24 +101,50 @@ export function ReservedGate({ children }: { children: ReactNode }) {
       <Button onClick={() => { setNotice(''); setAttempt(a => a + 1); }}>Retry</Button>
     </Toolbar></Card>
   </main>;
-  return <ReservedSessionProvider key={session.agent} reserved={session} signOut={signOut}>
-    <AppWaiting session={session}>{children}</AppWaiting>
-  </ReservedSessionProvider>;
+  return <ActivationRequest key={session.agent + request} session={session}>
+    <ReservedSessionProvider reserved={session} signOut={signOut}>{children}</ReservedSessionProvider>
+  </ActivationRequest>;
 }
 
-/** An app sent this person here and needs a deployed account: set it up and go back, or decline and use Home. */
-function AppWaiting({ session, children }: { session: ReservedSession; children: ReactNode }) {
-  const [app, setApp] = useState<string | null>(null);
-  useEffect(() => { const path = waitingAppRequest(); setApp(path && appNameOf(path)); }, []);
-  if (!app) return children;
-  const decline = () => { forgetAppRequest(); if (window.location.search) window.location.replace('/'); else setApp(null); };
-  return <main className="portal-main"><PageHead title={app} />
-    <FullHomeSetup session={session} app={app} cancel={decline} />
+// Resolve only a normal sign-in or the precise return from Google. A private
+// workspace prompt has its own route and is never an invitation to activate.
+function ActivationRequest({ session, children }: { session: ReservedSession; children: ReactNode }) {
+  const [returning] = useState(() => googleSetupPath(session, DEPLOYMENT_EPOCH));
+  const [path] = useState(() => returning ?? waitingAppRequest(session.agent));
+  const [target, setTarget] = useState<SetupTarget | null>();
+  useEffect(() => {
+    if (!path) {
+      // An error response, a different destination or a stale session cannot
+      // carry an old request into the next visit to Today.
+      forgetAppRequest();
+      return;
+    }
+    if (path === '/') return;
+    let active = true;
+    const feature = setupFeature(path);
+    if (feature) setTarget(feature);
+    else void setupApp(path).then(app => {
+      if (!active) return;
+      if (!app) forgetAppRequest();
+      setTarget(app);
+    });
+    return () => { active = false; };
+  }, [path]);
+  if (!path) {
+    const { pathname, search, hash } = window.location;
+    const feature = !search && !hash && setupFeature(pathname);
+    if (!feature) return children;
+    return <main className="portal-main"><FullHomeSetup session={session} target={feature}
+      cancel={() => window.location.replace(pathname === '/naming' ? '/settings' : '/security')} /></main>;
+  }
+  const decline = () => { forgetAppRequest(); window.location.replace('/'); };
+  if (path !== '/' && target === undefined) return <p role="status">Checking the request…</p>;
+  if (target === null) return <main className="portal-main"><PageHead title="Could not verify this request" />
+    <Card><p>No changes were made. Open the app to try again.</p><Button onClick={decline}>Back to Home</Button></Card>
   </main>;
-}
-function appNameOf(path: string): string {
-  const q = new URL(path, window.location.origin).searchParams, id = q.get('client_id')!;
-  return (whitelabel.relyingApps.find((a) => a.client_id === id) ?? knownRelyingClient(id))?.name ?? new URL(q.get('redirect_uri')!, window.location.origin).host;
+  return <main className="portal-main">
+    <FullHomeSetup session={session} target={target} returning={!!returning} cancel={decline} />
+  </main>;
 }
 
 export function PersonPageGuard({ children }: {children: ReactNode}) {

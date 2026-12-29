@@ -1,49 +1,103 @@
-// A person who came from an app and has no deployed account yet. An app's permission is recorded on the network, so it
-// needs that account; private sign-in alone cannot answer it. The app's request is kept in THIS tab while the person
-// decides, and Home goes back to it after the account is set up. It is this Home's own address and nothing more: the
-// request is read and checked again from the start when it opens, and keeping it grants nothing.
+// The only ordinary app request setup may resume is a fresh, interactive site
+// login on this Home. Never replay a work request or a restricted workspace
+// consent. This tab carries navigation only. The grant endpoint reauthorizes it.
 const KEY = 'ap:app-request';
-const MAX_AGE = 15 * 60_000; // a private session's own length
+const GOOGLE = 'ap:google-setup';
+const MAX_AGE = 15 * 60_000;
+const loginFields = new Set(['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'nonce',
+  'code_challenge', 'code_challenge_method', 'agent_name', 'delegate', 'delegation_template', 'template']);
 
-/** This Home's own path with an app's request in it, or null. Never another address. */
 function requestAt(path: unknown): string | null {
-  if (typeof path !== 'string' || !path.startsWith('/') || path.length > 8192) return null;
-  try {
-    const url = new URL(path, window.location.origin);
-    return url.origin === window.location.origin && url.searchParams.get('client_id') && url.searchParams.get('redirect_uri') && url.searchParams.get('code_challenge')
-      ? url.pathname + url.search : null;
-  } catch { return null; }
+  if (typeof path !== 'string' || !path.startsWith('/?') || path.length > 8192 || path.includes('#')) return null;
+  const q = new URLSearchParams(path.slice(2));
+  if ([...q.keys()].some(k => !loginFields.has(k) || q.getAll(k).length !== 1) ||
+      !q.get('client_id') || !q.get('redirect_uri') || q.get('agent_name') ||
+      q.get('response_type') !== 'code' || q.get('code_challenge_method') !== 'S256' ||
+      !/^[\w-]{43}$/.test(q.get('code_challenge') ?? '') || !/^[\w.-]{16,256}$/.test(q.get('state') ?? '') ||
+      (q.has('template') && q.has('delegation_template')) ||
+      (q.get('delegation_template') ?? q.get('template')) !== 'site-login') return null;
+  return path;
 }
 
-/** Keep the request on the page now, if there is one. Another sign-in without one forgets an earlier request. */
-export function keepAppRequest(): void {
-  const path = requestAt(window.location.pathname + window.location.search);
+export function keepAppRequest(agent?: string): void {
+  const { pathname, search, hash } = window.location;
+  const path = requestAt(pathname + search + (hash || ''));
+  forgetAppRequest();
   try {
-    if (path) sessionStorage.setItem(KEY, JSON.stringify({ path, at: Date.now() }));
-    else sessionStorage.removeItem(KEY);
+    if (path) sessionStorage.setItem(KEY, JSON.stringify({ path, agent, at: Date.now() }));
   } catch { /* Without storage the person opens the app again. */ }
 }
 
-/** The request on the page, else the one kept in this tab. */
-export function waitingAppRequest(): string | null {
-  const here = requestAt(window.location.pathname + window.location.search);
-  if (here) return here;
+export function waitingAppRequest(agent: string): string | null {
+  const { pathname, search, hash } = window.location;
+  if (hash || pathname !== '/') return null;
+  if (search) return requestAt('/' + search);
   try {
-    const kept = JSON.parse(sessionStorage.getItem(KEY) ?? 'null') as { path?: unknown; at?: unknown } | null;
+    const kept = JSON.parse(sessionStorage.getItem(KEY) ?? 'null');
     const age = typeof kept?.at === 'number' ? Date.now() - kept.at : -1;
-    return age >= 0 && age < MAX_AGE ? requestAt(kept!.path) : null;
+    if (age >= 0 && age < MAX_AGE && (!kept.agent || kept.agent === agent)) return requestAt(kept.path);
+  } catch { /* Ignore broken or unavailable storage. */ }
+  return null;
+}
+
+export function forgetAppRequest(): void {
+  try { sessionStorage.removeItem(KEY); sessionStorage.removeItem(GOOGLE); } catch { /* Limited lifetime. */ }
+}
+
+// Explicit destinations only. These pages let the owner review a change.
+// Going there does not publish a name, change custody or sign a grant.
+export function setupFeature(path: string) {
+  if (path === '/naming') return { path, label: 'Choose a public name' };
+  if (path === '/security/sign-in') return { path, label: 'Manage sign-in methods' };
+  return null;
+}
+export type SetupTarget = { path: string; label: string; app?: boolean };
+
+/** Resolve the registered app and exact redirect before showing any setup offer. */
+export async function setupApp(path: string): Promise<SetupTarget | null> {
+  if (!requestAt(path)) return null;
+  try {
+    const { primeRelyingClient } = await import('./relying-clients');
+    const { clientAllowsRedirect, clientAllowsTemplate } = await import('./oidc-clients');
+    const q = new URLSearchParams(path.slice(2)), id = q.get('client_id')!;
+    const client = await primeRelyingClient(id), redirect = q.get('redirect_uri')!;
+    if (!client || client.client_id !== id || !clientAllowsRedirect(client, redirect) ||
+        !clientAllowsTemplate(client, 'site-login') || !client.delegate ||
+        (q.has('delegate') && q.get('delegate')!.toLowerCase() !== client.delegate.toLowerCase()) ||
+        (q.has('scope') && q.get('scope')!.split(' ').some(s => !client.allowed_scopes.includes(s)))) return null;
+    return { path, label: client.name || new URL(redirect).host, app: true };
   } catch { return null; }
 }
 
-export function forgetAppRequest(): void { try { sessionStorage.removeItem(KEY); } catch { /* It ends by itself. */ } }
-
-/** Where a finished setup goes: back to the app's request, else Today. The person just chose this agent, so Home does
- *  not ask which one to use (the same per-request mark the sign-in page sets). */
-export function afterSetup(): string {
-  const path = waitingAppRequest();
+type GoogleSession = { agent: string; method: string; expires?: number };
+// A provider round trip returns to /. The server independently requires the
+// browser-bound one-use Google result and the original, active private cookie.
+export function rememberGoogleSetup(session: GoogleSession, epoch: string | undefined, target?: SetupTarget) {
+  if (!epoch || session.method !== 'google' || !session.expires || session.expires * 1000 <= Date.now()) throw Error('Missing session');
   forgetAppRequest();
+  sessionStorage.setItem(GOOGLE, JSON.stringify({ agent: session.agent, expires: session.expires,
+    epoch, path: target?.path ?? '/', at: Date.now() }));
+}
+
+export function googleSetupPath(session: GoogleSession, epoch: string | undefined): string | null {
+  try {
+    const mark = JSON.parse(sessionStorage.getItem(GOOGLE) ?? 'null');
+    const { pathname, search, hash } = window.location;
+    if (!epoch || !mark || pathname !== '/' || search || hash || session.method !== 'google' ||
+        mark.agent !== session.agent || mark.epoch !== epoch || !session.expires || session.expires !== mark.expires ||
+        session.expires * 1000 <= Date.now() || typeof mark.at !== 'number' ||
+        mark.at > Date.now() || Date.now() - mark.at >= 300_000) return null;
+    return mark.path === '/' || setupFeature(mark.path) ? mark.path : requestAt(mark.path);
+  } catch { return null; }
+}
+
+export function afterSetup(target?: SetupTarget): string {
+  forgetAppRequest();
+  if (!target) return '/';
+  if (!target.app) return setupFeature(target.path)?.path ?? '/';
+  const path = requestAt(target.path);
   if (!path) return '/';
-  const q = new URL(path, window.location.origin).searchParams;
-  try { sessionStorage.setItem(`ap_chooser:${q.get('state') || q.get('code_challenge')}`, '1'); } catch { /* It asks. */ }
+  const state = new URLSearchParams(path.slice(2)).get('state');
+  try { sessionStorage.setItem('ap_chooser:' + state, '1'); } catch { /* Ask again. */ }
   return path;
 }

@@ -48,7 +48,7 @@ export async function browserBundle() {
           exchangeCode=forbidden, estateCredentialsBegun=forbidden, finishEstateCredentials=forbidden,
           requestEstateCredentials=forbidden, parseAgentSubdomain=forbidden, setSsoCookie=()=>window.performSetup ? undefined : forbidden(), // only once the account is set up
           readSsoCookie=()=>null, clearSsoCookie=forbidden, isAllowedRelyingOrigin=forbidden,
-          clientAllowsRedirect=forbidden, clientAllowsTemplate=forbidden, getClient=forbidden,
+          clientAllowsRedirect=(client,uri)=>client.redirect_uris.includes(uri), clientAllowsTemplate=(client,t)=>client.allowed_delegation_templates.includes(t), getClient=id=>id==='church'?{client_id:id,name:'Church',redirect_uris:['https://church.example/'],allowed_scopes:['openid','agent'],allowed_delegation_templates:['site-login'],delegate:'0x'+'d'.repeat(40)}:null,
           ensurePlaybook=forbidden, activateInteractionsIfNeeded=forbidden, activateVaultIfNeeded=forbidden,
           flushPendingPlaneGrants=forbidden, personPlanesInPlace=forbidden, moveStewardedAgents=forbidden,
           refreshStewardedGrantCoverage=forbidden, resolveVia=forbidden, isDemoCustodyHome=forbidden,
@@ -58,7 +58,7 @@ export async function browserBundle() {
           secureHomeNoName=async (auth, opts)=>window.performSetup ? window.performSetup(auth,opts) : forbidden(),
           personPlanesComing=forbidden,signHashFor=forbidden,
           DEPLOYMENT_EPOCH='fixture1',
-          bootstrapWithPasskey=forbidden,bootstrapWithWallet=forbidden,deriveEoaSa=forbidden,
+          storageWithDeploy=forbidden,bootstrapWithPasskey=forbidden,bootstrapWithWallet=forbidden,deriveEoaSa=forbidden,
           derivePasskeySa=forbidden,isAgentDeployed=forbidden,passkeyLogin=forbidden,siweLogin=forbidden,
           addPasskeyCredential=forbidden,claimName=forbidden,fetchProfile=async token=>window.profile ? window.profile(token) : forbidden(),chainReady=()=>{},
           CENTRAL_AUTH_DOMAIN='home.example.test', nameLabel=forbidden,

@@ -32,11 +32,10 @@ export function AgentIdentity({ session }: { session: ReservedSession }) {
       {result && <p role="status">{result}</p>}
     </Section>
     {setup ? <FullHomeSetup session={session} cancel={() => setSetup(false)} /> :
-      <Section title="Account deployment">
-        <Card><p>You can keep using your personal pages without a deployment fee. Changing custody or recovery settings, registering a public name and connecting to deployed services require account deployment.</p>
-          <p>Deployment can incur fees. You can download your earlier personal records from Records afterward.</p>
-          <Button disabled={session.method === 'google'} onClick={() => setSetup(true)}>Review deployment</Button>
-          {session.method === 'google' && <p>Deployment through Google sign-in is unavailable.</p>}
+      <Section title="Account activation">
+        <Card><p>You can keep using your personal pages without network fees. Changing custody or recovery settings, registering a public name and connecting to some services require activation.</p>
+          <p>Activation can incur fees. You can download your earlier personal records from Records afterward.</p>
+          <Button onClick={() => setSetup(true)}>Review activation</Button>
         </Card>
       </Section>}
   </>;
