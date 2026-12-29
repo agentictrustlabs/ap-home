@@ -54,10 +54,15 @@ UNIVERSAL_SIGNATURE_VALIDATOR = "0x3bc65655d4b6fb57731A256fcd47Db2F8Fe36907"
 name = "demo-mcp-faithnet"
 workers_dev = true
 
+# The vault runs beside its D1 database (running_in_region WNAM) and its chain. Applies to the default `fetch` only.
+[env.faithnet.placement]
+region = "aws:us-west-1"
+
 [env.faithnet.triggers]
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.faithnet.vars]
+AUTHORITY_READS_NEAR = "wnam:2,5,7,9"
 RESERVED_ESTATE_MEMBER = "v2"
 ESTATE_ID = "faithnet"
 MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:faithnet"
@@ -680,6 +685,15 @@ class_name = "IssuerPublicationClock"
 [[env.faithnet.migrations]]
 tag = "v2"
 new_sqlite_classes = ["IssuerPublicationClock"]
+
+# The authority checks, in an object beside the chain in San Francisco (spec 466 L29); the numbers are the ones measured there.
+[[env.faithnet.durable_objects.bindings]]
+name = "AUTHORITY_READS"
+class_name = "AuthorityReads"
+
+[[env.faithnet.migrations]]
+tag = "v3"
+new_sqlite_classes = ["AuthorityReads"]
 
 # Verification only. No custodian or signing methods on this entrypoint.
 [[env.faithnet.services]]

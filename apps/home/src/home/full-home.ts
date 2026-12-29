@@ -73,5 +73,5 @@ export async function setUpFullHome(session: ReservedSession, email: string, otp
   forgetActingAsReturn();
   const via = method === 'siwe-eoa' ? 'wallet' : method;
   localStorage.setItem(SESSION_KEY, JSON.stringify({token, via, deploymentEpoch:DEPLOYMENT_EPOCH}));
-  window.location.replace('/you');
+  window.location.replace('/');
 }
