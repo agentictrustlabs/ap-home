@@ -9,14 +9,14 @@ import { addr } from '@ap-home/shared/private-agent';
 import { sha256, stringToHex } from 'viem';
 import { CHAIN_ID } from '../../../src/lib/chain';
 import { isHomeAgent } from '../../../src/lib/home-locator';
-import { recordEmailOwner, recordOidcFacet } from '../../../src/lib/kv-indexer';
+import { recordEmailOwner, recordOidcFacet, unlinkOidcFacet } from '../../../src/lib/kv-indexer';
 import { proveSetup, setupBinding, setupRequested } from '../../_lib/full-home';
 import { firstPartyPage } from '../../_lib/private-agent';
 import { privateFailure, privateNonce, privateScope, reservationState } from '../../_lib/private-sign-in';
 import { withRecognition } from '../../_lib/recognition';
 import { getServer, type FnContext } from '../../_lib/server-broker';
 import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
-import { audience, bindBrowser, googleLogin, matchesSubject, personalGoogleConfigured, provider, SETUP } from './personal';
+import { audience, bindBrowser, googleLogin, supersededLinks, personalGoogleConfigured, provider, SETUP } from './personal';
 
 const cookie = '__Host-ap-google-setup=';
 const lifetime = 300;
@@ -44,7 +44,7 @@ async function start(ctx: FnContext, scope: { iss: string; aud: string }) {
 /** The callback, after the browser, PKCE and ID token checks. Nothing is recorded, issued or deployed here. */
 export async function holdGoogleSetup({ env }: FnContext, agent: string, p: { sub: string; email: string | null; rotation: number; state: string; setup: string }) {
   try {
-    if (!isHomeAgent(agent, CHAIN_ID) || p.rotation !== 0 || !await matchesSubject({ env }, p.sub, agent)) return privateFailure();
+    if (!isHomeAgent(agent, CHAIN_ID) || p.rotation !== 0 || !await supersededLinks({ env }, p.sub, agent)) return privateFailure();
     const id = privateNonce();
     const { sub, email, state, setup } = p;
     await env.AUTH_CODES.put(held(id), JSON.stringify({ agent, sub, email, state, setup, expires: now() + lifetime } satisfies Held), { expirationTtl: lifetime });
@@ -64,8 +64,11 @@ async function finish(ctx: FnContext, scope: { iss: string; aud: string }) {
   if (expires <= now() || await setupBinding(ctx, 'google', state, scope) !== setup) return privateFailure();
   const address = addr.parse(agent.split(':')[2]);
   await proveSetup(ctx, googleLogin(scope.iss, address, sub, state));
-  if (await reservationState(ctx, scope, address) !== 'reserved' || !await matchesSubject(ctx, sub, agent)) return privateFailure();
+  const superseded = await supersededLinks(ctx, sub, agent);
+  if (await reservationState(ctx, scope, address) !== 'reserved' || !superseded) return privateFailure();
   const person = agent as CanonicalAgentId;
+  // The first live link is the one ordinary sign-in reads: retire the unusable ones before this home is recorded.
+  for (const old of superseded) await unlinkOidcFacet(env.AUTH_CODES, provider, sub, old);
   await recordOidcFacet(env.AUTH_CODES, provider, sub, person);
   if (email) await recordEmailOwner(env.AUTH_CODES, email, person);
   const principal: CredentialPrincipal = { kind: 'oidc', id: oidcFacetId(provider, sub), assurance: 'onchain-confirmed', role: 'custody-grade' };

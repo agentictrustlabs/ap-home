@@ -13,6 +13,7 @@ import { generateBrokerKeypair, mintAgentSession } from '@agenticprimitives/conn
 import { resolveKmsAgent } from '../../_lib/kms-resolve';
 import { onRequestGet as callback } from './callback';
 import { googleSetup } from './setup';
+import { readOidcFacet } from '../../../src/lib/kv-indexer';
 
 const origin = 'https://ap1.agenticprimitives.net', issuer = 'https://accounts.google.com', chainId = 3432073;
 const agent = '0x1111111111111111111111111111111111111111', other = '0x2222222222222222222222222222222222222222';
@@ -73,6 +74,14 @@ it('issues the custody session only after approval, Google and the same private 
   expect(vi.mocked(mintAgentSession).mock.calls[0]![0]).toMatchObject({ sub: agentId, rotation: 0, principal: { kind: 'oidc', id: issuer + '#' + provider.sub } });
   expect(rows.has(facet)).toBe(true);
   expect((await post('finish', { cookie })).status).toBe(403);
+});
+
+it('makes the new home the one this Google account opens, when an older sign-in recorded an address nobody used', async () => {
+  rows.set(facet, JSON.stringify([{ agent: toCanonicalAgentId(chainId, other), ref: 'kv-oidc', assurance: 'asserted' }]));
+  gate.state.mockImplementation(async (q: { agent: string }) => q.agent === agent ? 'reserved' : 'absent');
+  const back = await confirmed();
+  expect((await post('finish', { cookie: cookieOf(back) })).status).toBe(200);
+  expect(await readOidcFacet(kv, issuer, provider.sub)).toBe(agentId);
 });
 
 it.each([
