@@ -715,7 +715,8 @@ async function workspaceFixture(t: { onTestFinished(fn: () => void): void }) {
     redirect_uri: client.redirect_uri, code: new URL(redirect).searchParams.get('code'), code_verifier } });
   const status = () => gate.workspace({ iss, chainId, command: { op: 'status', sessionToken } });
   const read = () => vault.readWorkspace(actor, ref, record.proof.enrollment);
-  return { ...f, vault, actor, ref, record, client, session, review, redirect, sessionToken, read, status };
+  const related = () => gate.workspace({ iss, chainId, command: { op: 'related-orgs', sessionToken } });
+  return { ...f, vault, actor, ref, record, client, session, review, redirect, sessionToken, read, status, related };
 }
 
 it('keeps workspace consent sealed and invalidates it when its enrollment is removed', async t => {
@@ -759,6 +760,33 @@ it('opens the two pinned records concurrently and audits two unwraps for a compl
   f.state.failure = true;
   expect(await f.status()).toBeNull();
   expect(f.calls).toEqual([unwrap, unwrap]); // no unpaired retry
+});
+
+it('fetches both encrypted records in one snapshot and rechecks liveness for each gate call', async t => {
+  const f = await workspaceFixture(t);
+  const statements = vi.spyOn(f.db, 'prepare');
+  const reads = () => statements.mock.calls.map(([sql]) => sql).filter(sql => sql.includes('FROM vault_objects'));
+  for (const use of [f.status, f.related]) {
+    statements.mockClear();
+    f.calls.length = 0;
+    expect(await use()).toMatchObject({ owner: f.actor });
+    expect(reads()).toEqual([expect.stringContaining('SELECT *'), expect.stringContaining('count(*) AS live')]);
+    expect(f.calls).toEqual(['/v1/data-keys/unwrap', '/v1/data-keys/unwrap']);
+  }
+  f.sqlite.prepare('UPDATE vault_objects SET rev=1 WHERE resource=?').run('private-agent:' + f.ref);
+  f.calls.length = 0;
+  expect(await f.status()).toBeNull();
+  expect(await f.related()).toBeNull();
+  expect(f.calls).toEqual([]);
+});
+
+it('refuses a partial pair before using the key service and never retries a missing envelope', async t => {
+  const f = await workspaceFixture(t);
+  const pin = 'private-agent:' + f.record.proof.enrollment;
+  f.sqlite.prepare('UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource=?').run(pin);
+  f.calls.length = 0;
+  expect(await f.status()).toBeNull();
+  expect(f.calls).toEqual([]);
 });
 
 it.runIf(process.env.AP_WORKSPACE_TIMINGS === '20')('measures encrypted workspace status with audited key calls', async t => {

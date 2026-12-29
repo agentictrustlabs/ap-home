@@ -3153,9 +3153,27 @@ export class InteractionsDO {
         if (!invites || !covers(invites, 'vault:org.invite:*', ['read'])) return deny();
         const ports = {
           env: this.env, principal,
-          invitation: (key: string) => this.readDoc(invites, key, null),
+          records: async (invitation: string, membership: string): Promise<[unknown, unknown]> => {
+            // Split grants require two independently authorized reads. Only
+            // explicit null can mean no roster entry. Never turn a scope
+            // omission, failed batch or missing reply into a fresh join.
+            if (invites !== grant) {
+              const [offer, record] = await Promise.all([
+                this.vaultRaw(invites, true).readOne(invitation),
+                this.vaultRaw(grant, true).readOne(membership),
+              ]);
+              return [offer?.data ?? null, record?.data ?? null];
+            }
+            const response = await this.mcpVaultTool(grant, 'get_vault_records', { recordTypes: [invitation, membership] });
+            if (response.status !== 200) throw Error('workspace_records_unavailable');
+            const batch = await response.json() as { ok?: boolean; owner?: string; records?: Record<string, unknown> };
+            const rows = batch.records;
+            if (batch.ok !== true || 'error' in batch || batch.owner?.toLowerCase() !== principal || !rows || Array.isArray(rows) ||
+                Object.keys(rows).length !== 2 || !Object.hasOwn(rows, invitation) || !Object.hasOwn(rows, membership))
+              throw Error('workspace_records_unavailable');
+            return [rows[invitation], rows[membership]];
+          },
           verifyOffer: (digest: Hex, signature: Hex) => this.erc1271(principal as Address, digest, signature),
-          membership: (key: string) => this.readDoc(grant, key, null),
           verify: (w: IncomingDelegation, owner: Address) => this.verifyWire(w, principal, owner,
             this.deps?.authorityReads ?? actReadsOf(this.env as unknown as AuthorityEnv)),
         };

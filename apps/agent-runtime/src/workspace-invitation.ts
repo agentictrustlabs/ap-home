@@ -49,8 +49,7 @@ type Wire = IncomingDelegation;
 type Governor = {
   env: Estate & { ESTATE_ID?: string; DELEGATION_MANAGER?: string; VALUE_ENFORCER?: string; TIMESTAMP_ENFORCER?: string };
   principal: string;
-  invitation(key: string): Promise<unknown>;
-  membership(key: string): Promise<unknown>;
+  records(invitation: string, membership: string): Promise<[unknown, unknown]>;
   verify(w: Wire, owner: Hex): Promise<boolean>;
   verifyOffer(digest: Hex, signature: Hex): Promise<boolean>;
 };
@@ -76,17 +75,15 @@ const record = z.object({
     householdRole: z.never().optional(), kinRelation: z.never().optional(), roleDefinitionId: z.never().optional() }),
 });
 
-// Read both organization records under its own distinct grants. A tombstone
-// remains decisive even while the old grant is still live on the chain.
+// Read both organization records under the governor's own grants. A
+// tombstone remains decisive while the old grant is still live on chain.
 async function current(g: Governor, q: WorkspaceInvitationQuery) {
   const { env, principal } = g;
   const settings = privateSettings(env.ESTATE_ID);
   if (q.governor !== principal || !registeredWorkspaceMembership(env, q) || settings.issuer !== env.BROKER_ISS ||
       settings.chainId !== Number(env.CHAIN_ID) || settings.manager !== env.DELEGATION_MANAGER?.toLowerCase() ||
       settings.enforcers.timestamp !== env.TIMESTAMP_ENFORCER?.toLowerCase()) return null;
-  const [addressed, raw] = await Promise.all([
-    g.invitation('org.invite:agent:' + q.owner), g.membership(membershipRecordKey(q.owner)),
-  ]);
+  const [addressed, raw] = await g.records('org.invite:agent:' + q.owner, membershipRecordKey(q.owner));
   const invite = offer.parse(addressed);
   const existing = raw === null ? null : record.parse(raw);
   if (existing ? existing.memberAgent !== q.owner || existing.organizationAgent !== principal ||
