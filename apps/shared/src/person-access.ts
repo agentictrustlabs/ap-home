@@ -1,5 +1,6 @@
 // Spec 470. A session permission only for the owner's community profile.
 // No ordinary bearer, controller secret, caller-selected key or resource.
+import { privateSignInHomes } from './private-sign-in-homes.js';
 import { z } from 'zod';
 import type { Hex } from 'viem';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
@@ -19,14 +20,14 @@ export interface PersonHome {
   readonly definitionDigest: Hex; readonly policyDigest: Hex;
 }
 export const reservedTerms = Object.freeze({
-  profile: 'ap1-estate-membership-request-v2', iss: 'https://ap1.agenticprimitives.net',
-  estate: 'ap1-estate', chainId: 3432073, issuer: '0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799',
+  profile: 'ap1-estate-membership-request-v2', ...privateSignInHomes.ap1,
+  issuer: '0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799',
   definitionDigest: '0x0a9ddfc6d2d42dcbe55ee9b73f969e5a86f84907ae94c5cd8a9b40284e596820',
   policyDigest: '0x6060f97e335f5e3c6920ad0c6267c1dc720719b7090dc834e633d1d26b3cbe4f',
 } as const satisfies PersonHome);
 export const faithnetTerms = Object.freeze({
-  profile: 'faithnet-estate-membership-request-v2', iss: 'https://www.faithnet.me',
-  estate: 'faithnet', chainId: 34348, issuer: '0xae7abd2b536d4b7bc9a530cbb81470810492957c',
+  profile: 'faithnet-estate-membership-request-v2', ...privateSignInHomes.faithnet,
+  issuer: '0xae7abd2b536d4b7bc9a530cbb81470810492957c',
   definitionDigest: '0x175599dad6b474376fbdfefa3d91d6b58feef1d50a197158572895ef26950d1e',
   policyDigest: '0x5dca6930ff148659bed2a68280a34c5a53a0117f0fe842d4ddc986c07af997da',
 } as const satisfies PersonHome);

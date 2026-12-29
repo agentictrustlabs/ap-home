@@ -189,6 +189,7 @@ test('issuer refuses a tenant bound to another approved request before key creat
 
 test('the AP1 and AP3 Home builds use their own reviewed town deployment and standing registry', async () => {
   const { getDeployments } = await import('@ap-home/deployments');
+  const { signInBuildInputs } = await import('./cloudflare-home.mts');
   for (const id of ['ap1-estate', 'ap3-estate']) {
     const estate = JSON.parse(readFileSync(`estates/${id}.estate.json`, 'utf8'));
     const build = JSON.parse(readFileSync(`estates/${id}.home-build.json`, 'utf8'));
@@ -199,5 +200,13 @@ test('the AP1 and AP3 Home builds use their own reviewed town deployment and sta
     assert.equal(Number(build.NEXT_PUBLIC_CHAIN_ID), deployment.chainId);
     assert.equal(build.NEXT_PUBLIC_HOME_ORIGIN, 'https://' + estate.homeHost);
     assert.deepEqual(JSON.parse(build.NEXT_PUBLIC_CONTRACTS_JSON), deployment);
+    const signIn = signInBuildInputs(true, id, estate.homeHost, deployment.chainId);
+    assert.deepEqual(signIn, { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1' });
+    for (const [key, value] of Object.entries(signIn)) assert.equal(build[key], value);
+    const email = { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email' };
+    assert.deepEqual(signInBuildInputs(false, id, estate.homeHost, deployment.chainId), email);
+    assert.deepEqual(signInBuildInputs(true, id, 'alias.' + estate.homeHost, deployment.chainId), email);
+    assert.deepEqual(signInBuildInputs(true, id, estate.homeHost, 34348), email);
+    assert.deepEqual(signInBuildInputs(true, 'other', estate.homeHost, deployment.chainId), email);
   }
 });

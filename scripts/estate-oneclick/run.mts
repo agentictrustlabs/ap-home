@@ -29,7 +29,7 @@
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
-import { prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile } from './cloudflare-home.mts';
+import { prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile, signInBuildInputs } from './cloudflare-home.mts';
 import { declaredReleaseBindings, releaseBindingsMissing, stageReleaseBindings } from './release-bindings.mts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -1240,11 +1240,7 @@ const steps: Record<string, Step> = {
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',
         // Ring 0 spec 469 §4 — the runtime and the Home answer for people's own web addresses together, or neither does.
         ...(d.extras?.AGENT_WEB_ZONE ? { NEXT_PUBLIC_AGENT_WEB_ZONE: d.extras.AGENT_WEB_ZONE } : {}),
-        // Spec 470. Preserve AP1's reviewed build choices on a hosted rebuild.
-        // Google is offered only on direct Home and checked at request time.
-        ...(cloudHome && request.id === 'ap1-estate' && d.homeHost === 'ap1.agenticprimitives.net'
-          ? { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1' }
-          : { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email' }),
+        ...signInBuildInputs(cloudHome, request.id, d.homeHost, TOWN.chain.id),
         // A hosted rebuild must not restore an earlier demo roster.
         ...deriveHomeVars(d), DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false', NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: 'false',
         ...gateVars.plain,

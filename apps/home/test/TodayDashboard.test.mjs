@@ -87,8 +87,14 @@ test('Today retains the person layout and disables only unavailable activity and
         contentType:'text/html', body:'<!doctype html><body><main class="portal-main" id="root"></main></body>',
       });
       if (req.method()==='POST' && req.url()===origin+'a2a/interactions/0x'+'a'.repeat(40)+'/member.check') {
-        membership.push(req.postDataJSON());
+        membership.push(['check', req.postDataJSON()]);
         return route.fulfill({json:{op:'member.check',state:'approval'}});
+      }
+      // A new wallet session asks once automatically. If preparation fails,
+      // Home must recheck and leave the manual request available.
+      if (req.method()==='POST' && req.url()===origin+'a2a/interactions/0x'+'a'.repeat(40)+'/member.prepare') {
+        membership.push(['prepare', req.postDataJSON()]);
+        return route.fulfill({status:503, json:{error:'unavailable'}});
       }
       failures.push(req.url());
       return route.abort();
@@ -134,7 +140,7 @@ test('Today retains the person layout and disables only unavailable activity and
     const calls=await page.evaluate(()=>window.calls);
     for (const read of ['work','calendar','memory','runs','email','requests','name']) assert.ok(calls.includes(read));
     assert.deepEqual(failures,[]);
-    assert.deepEqual(membership,[{}]);
+    assert.deepEqual(membership,[['check',{}],['prepare',{}],['check',{}]]);
     await page.close();
   }
 });

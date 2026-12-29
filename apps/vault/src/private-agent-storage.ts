@@ -8,7 +8,7 @@ import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY } from '@ag
 import { AKCS_KEY_REF_PREFIX, akcsVaultKeyRef, provisionEnvelopeKey, selectVaultKeyProvider } from '@agenticprimitives/key-custody';
 import { sealEnvelope, openEnvelope } from '@agenticprimitives/vault';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
-import { addr, enrolled, signedGrant, privateRecordCommand, privateRecordKind, privateRecordCapacity, privateRecord,
+import { addr, enrolled, privateSignInHomeOf, signedGrant, privateRecordCommand, privateRecordKind, privateRecordCapacity, privateRecord,
   type PrivateRecordCommand, type PrivateRecordMeta, type PrivateRecordReply } from '@ap-home/shared/private-agent';
 import { APP_RECORDS_MAX, appAccess, appAccessDigest, appRecordName, appVaultRequest, type AppRecordReply, type AppVaultRequest } from '@ap-home/shared/app-access';
 import { workspaceAuthorization } from '@ap-home/shared/workspace-session';
@@ -73,8 +73,9 @@ function scoped(env: Env, owner: Hex, id: Hex) {
   // the signed delegation digest, including its owner, target, window and actor.
   function validateEnrollment(record: z.infer<typeof enrolled>, ref: Hex) {
     const { plan } = record;
+    // A Google sign-in Home need not be a profile delegate or an Estate Member issuer.
     const custodyMatches = record.method === 'email' ? !!record.custody && 'hash' in record.custody
-      : record.method === 'google' ? validGoogleEnrollment(record, home)
+      : record.method === 'google' ? validGoogleEnrollment(record, privateSignInHomeOf(env))
       : !record.custody;
     if (plan.address !== owner || plan.chainId !== chain || plan.initializationDigest !== keccak256(plan.factoryCalldata) ||
         !custodyMatches || accountDigest(record) !== ref)
