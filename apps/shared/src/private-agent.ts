@@ -85,6 +85,8 @@ export type PrivateReply =
   | { action: 'read'; displayName: string };
 export interface PrivateAgentGate {
   workspace?(input: import('./workspace-session.js').WorkspaceQuery): Promise<import('./workspace-session.js').WorkspaceReply | null>;
+  /** Spec 471: an app keeps the person's own records before deployment. */
+  apps?(input: import('./app-access.js').AppAccessQuery): Promise<import('./app-access.js').AppAccessReply | null>;
   archive?(input: { iss: string; chainId: number; agent: Hex; command: PrivateRecordRead }): Promise<PrivateRecordReply | null>;
   open(input: PrivateAgentLogin): Promise<{ session: Hex; agent: Hex; expires: number; method: PrivateMethod } | null>;
   state(input: { iss: string; chainId: number; agent: Hex }): Promise<'absent' | 'reserved' | 'deployed' | 'unavailable'>;

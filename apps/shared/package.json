@@ -17,6 +17,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./app-access": {
+      "types": "./src/app-access.ts",
+      "import": "./src/app-access.ts"
+    },
     "./person-profile": {
       "types": "./src/person-profile.ts",
       "import": "./src/person-profile.ts"

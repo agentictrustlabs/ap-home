@@ -52,6 +52,18 @@ describe('an app waiting in this tab', () => {
     client.allowed_delegation_templates.push('ask-as-me');
     try { expect((await setupApp(asking))?.path).toBe(asking); } finally { client.allowed_delegation_templates.pop(); }
   });
+  it('offers an app without deployment only where the Home has it on and the app is registered for it', async () => {
+    const asking = REQUEST.replace('site-login', 'ask-as-me'), c = client as typeof client & { reserved_records?: boolean; ask_delegate?: string };
+    c.allowed_delegation_templates.push('ask-as-me'); c.reserved_records = true; c.ask_delegate = '0x' + 'e'.repeat(40);
+    try {
+      expect((await setupApp(asking))?.reserved).toBeUndefined();
+      vi.stubEnv('NEXT_PUBLIC_RESERVED_APPS', '1');
+      expect((await setupApp(asking))?.reserved).toBe(true);
+      expect((await setupApp(REQUEST))?.reserved).toBeUndefined(); // another kind of permission still needs an account
+      delete c.reserved_records;
+      expect((await setupApp(asking))?.reserved).toBeUndefined();
+    } finally { vi.unstubAllEnvs(); c.allowed_delegation_templates.pop(); delete c.reserved_records; delete c.ask_delegate; }
+  });
   it('Seed Reader, as registered, is an app a new person can continue to', async () => {
     const { clientAllowsTemplate, getClient } = await import('./oidc-clients');
     const reader = getClient('seed-bible-reader')!;

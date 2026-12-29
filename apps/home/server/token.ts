@@ -154,6 +154,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
       selfVaultGrant?: unknown;
       /** The ask-as-me wire minted in a plain sign-in (`ask_with_login`). */
       askDelegation?: unknown;
+      /** Spec 471 — in place of a delegation: the app may keep this person's records before their account is deployed. */
+      reservedAccess?: { ref: string; client_id: string; owner: string; expires: number };
       /** Spec 397 §11 — the act-as-me standing wires, when the template was act-as-me. */
       delegations?: unknown;
       org: unknown;
@@ -175,6 +177,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
         token_type: 'Bearer',
         expires_in: ttl,
         delegation: grant.delegation ?? undefined,
+        ...(grant.reservedAccess ? { reservedAccess: grant.reservedAccess } : {}),
         sessionDelegation: grant.sessionDelegation ?? undefined, // spec 270 v4 W2 — the DEL-001 leaf
         paymentDelegation: grant.paymentDelegation ?? undefined, // spec 272/243 — x402 payment delegation
         pullDelegation: grant.pullDelegation ?? undefined, // spec 272 recurring — standing subscription pull mandate

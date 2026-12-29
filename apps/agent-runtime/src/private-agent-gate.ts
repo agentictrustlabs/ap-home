@@ -18,6 +18,8 @@ import { custodyDigest, emailCustody, type CustodySubject } from './private-agen
 import { privateMember, heldMember } from './private-agent-member.js';
 import { askRequestRef, privateAgentAsk } from './private-agent-ask.js';
 import type { WorkspaceInvitationPort } from './workspace-invitation.js';
+import { reservedAppAccess } from './reserved-apps.js';
+import type { AppRecordReply, AppVaultRequest, ReservedAppRecords } from '@ap-home/shared/app-access';
 import { reservedWorkspace } from './reserved-workspace.js';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
@@ -54,6 +56,8 @@ export interface PrivateAgentReader extends WorkspaceInvitationPort {
 }
 export interface PrivateAgentPorts {
   workspace?: { town: string; epoch: string; clients: string };
+  /** Spec 471: JSON of the apps that may keep a person's records before deployment. */
+  apps?: string;
   issuer: string; audience: string; chainId: number; factory: Hex; agreementDigest: Hex; manager: Hex;
   enforcers: Parameters<typeof buildMethodAuthorityCaveats>[0]['enforcers'];
   sql: MembershipSql; now(): number;
@@ -68,6 +72,7 @@ export interface PrivateAgentPorts {
     // Separate from the immutable plans and grants. No caller-selected paths.
     assignment?(input: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null>;
     profile?(input: PersonProfileRequest): Promise<PersonProfileReply | null>;
+    app?(input: AppVaultRequest): Promise<AppRecordReply | null>;
     personal?(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null>;
   };
   /** The resource independently enforces its own active consent and entitlement. */
@@ -82,7 +87,7 @@ function originalController(plan: Plan) {
   return call.args[0];
 }
 
-export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate & PersonAccessGate {
+export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate & PersonAccessGate & ReservedAppRecords {
   const { issuer: iss, audience: aud, chainId, factory, agreementDigest, manager, reader, vault } = p;
   const enforcers = Object.freeze({ ...p.enforcers });
   const now = () => z.int().positive().parse(p.now());
@@ -133,7 +138,8 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
       check(plan, permission(plan.address, g), g.entitlement)])).every(Boolean) && now() < g.expires;
   const inScope = (q: { iss: string; chainId: number; agent: Hex }) =>
     q.iss === iss && q.chainId === chainId && addr.safeParse(q.agent).success;
-  const gate: PrivateAgentGate & PersonAccessGate = {
+  const gate: PrivateAgentGate & PersonAccessGate & ReservedAppRecords = {
+    ...reservedAppAccess(p, { ledger, account, sessionId, wrap, load, controller: originalController }),
     workspace: reservedWorkspace(p, { ledger, account, sessionId, wrap,
       load: (owner, opened) => load(owner, 'undeployed', opened) }),
     // This operation is reachable only through the person's scoped

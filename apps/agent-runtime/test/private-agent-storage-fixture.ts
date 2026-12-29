@@ -16,7 +16,7 @@ const owner = '0x1111111111111111111111111111111111111111', actor = '0x222222222
 export const displayName = 'Maya • editorial team';
 
 export { settings };
-export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault'], workspace?: PrivateAgentPorts['workspace']) {
+export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault'], workspace?: PrivateAgentPorts['workspace'], apps?: string) {
   const sql = testMembershipSql(() => db);
   const state = { deployed: false, tamper: '', interrupt: undefined as undefined | (() => void), offset: 0 };
   const now = () => Math.floor(Date.now() / 1000) + state.offset;
@@ -61,7 +61,7 @@ export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']
   };
   const storage = privateAgentStorage({ PRIVATE_AGENT_VAULT: realVault ?? vault }, sql, settings, service, now);
   const gate = createPrivateAgentGate({ ...settings, reader: service, custodian: privateCustodyPort(service),
-    ...storage, sql, now, ...(workspace && { workspace }) });
+    ...storage, sql, now, ...(workspace && { workspace }), ...(apps && { apps }) });
   async function person(agent: Hex, method: 'email' | 'google' = 'email') {
     const scope = { iss: settings.issuer, aud: settings.audience, chainId: settings.chainId, agent };
     const hash = [...subjects].find(([, account]) => account === agent)![0];

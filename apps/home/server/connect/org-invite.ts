@@ -91,7 +91,7 @@ export async function callerFromInviteAuth(env: FnContext['env'], request: Reque
     expectedNonce = nonce;
   }
   const idv = await verifyIdToken(token, { keys, expectedIss: iss, expectedAud: aud, expectedNonce /* spec 445 D5: null unless this caller accepts a fresh login token */ });
-  if (!idv.ok) return null;
+  if (!idv.ok || 'account_state' in idv.claims) return null; // spec 471: not a deployed account
   const sub = (idv.claims.canonical_agent_id ?? idv.claims.sub ?? '') as string;
   const person = (sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase();
   return person ? { person, clientId: aud } : null;

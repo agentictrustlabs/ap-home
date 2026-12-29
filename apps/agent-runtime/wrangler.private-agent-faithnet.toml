@@ -8,6 +8,8 @@ preview_urls = false
 
 [vars]
 PRIVATE_AGENT_ESTATE = "faithnet"
+# Spec 471: apps that may keep a person's records before their account is deployed. Remove a row to stop it at once.
+PRIVATE_APPS = '''[{"client_id":"seed-bible-reader","name":"Seed Bible Reader","key":"0xb77a627a4ad23af518f9626186f7be4d2cc4bff1","folder":"seed-bible"}]'''
 
 [[durable_objects.bindings]]
 name = "PRIVATE_AGENTS"

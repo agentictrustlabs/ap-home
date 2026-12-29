@@ -7,6 +7,7 @@ import { CONTRACTS } from '@ap-home/deployments/fr-town-2';
 import { CONTRACTS as HN } from '@ap-home/deployments/hn-town';
 import { CONTRACTS as FAITHCHAIN } from '@ap-home/deployments/faithchain-5';
 import { reservedRequest, reservedRequestDigest, personProfileDigest, personProfileGrant } from '@ap-home/shared/person-access';
+import { appAccessDigest, appAccessGrant } from '@ap-home/shared/app-access';
 import { addr, privateDisplayName } from '@ap-home/shared/private-agent';
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
@@ -45,6 +46,7 @@ export const purpose = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('workspace-member'), agent: addr, proof: workspaceProof }),
   z.strictObject({ kind: z.literal('workspace'), agent: addr, proof: workspaceProof }),
   z.strictObject({ kind: z.literal('profile'), agent: addr, grant: personProfileGrant }),
+  z.strictObject({ kind: z.literal('app'), agent: addr, grant: appAccessGrant }),
   z.strictObject({ kind: z.literal('field'), ...action, displayName: privateDisplayName }),
 ]);
 export type PrivatePurpose = z.infer<typeof purpose>;
@@ -77,6 +79,12 @@ export function messageFor(raw: Subject, intent: PrivatePurpose, now: number, sc
     if (g.owner !== q.agent || g.iss !== iss || g.chainId !== chainId || g.method !== methodName ||
         g.created > now || g.created <= now - 60 || g.expires <= now) throw Error('private_profile_scope');
     return personProfileDigest(g);
+  }
+  if (q.kind === 'app') {
+    const g = q.grant;
+    if (g.owner !== q.agent || g.iss !== iss || g.chainId !== chainId || g.method !== methodName ||
+        g.created > now || g.created <= now - 120 || g.expires <= now) throw Error('reserved_app_scope');
+    return appAccessDigest(g);
   }
   const at = 'start' in q ? q.start : q.created;
   if (at > now + 5 || at <= now - 60) throw Error('private_expired');

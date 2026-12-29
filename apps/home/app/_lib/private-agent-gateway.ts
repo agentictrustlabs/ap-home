@@ -16,5 +16,5 @@ export function privateAgentGatewayBinding(url: string | undefined, token: strin
     if (!body || typeof body !== 'object' || !('answer' in body)) throw new Error(`the private agent gate did not answer (HTTP ${res.status})`);
     return body.answer as never;
   };
-  return { workspace: (q) => ask('workspace', q), open: (q) => ask('open', q), state: (q) => ask('state', q), act: (q) => ask('act', q), archive: (q) => ask('archive', q) };
+  return { workspace: (q) => ask('workspace', q), apps: (q) => ask('apps', q), open: (q) => ask('open', q), state: (q) => ask('state', q), act: (q) => ask('act', q), archive: (q) => ask('archive', q) };
 }

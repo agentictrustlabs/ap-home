@@ -117,6 +117,10 @@ export interface RelyingApp {
    *  holds a site delegate for sign-in but asks the person's agent from a DIFFERENT key (a Worker's own
    *  custody key that signs `A2A-Session` assertions). Absent ⇒ `delegate`, as the Home MCP's entry has it. */
   ask_delegate?: `0x${string}`;
+  /** OPTIONAL — spec 471: may a person use this app without deploying their account? The app then keeps their records in
+   *  its own folder at their Home under a separate 7-day permission. The private gate has its own list (`PRIVATE_APPS`),
+   *  and both must name the app and the same `ask_delegate`. Absent means no. Turns something ON — review it hardest. */
+  reserved_records?: boolean;
   /** OPTIONAL — spec 445: may a sign-in by a person who already allowed this app skip the sheet? Absent means no: the
    *  sheet, every time. `'shadow'` decides and records the decision and still shows the sheet. `'on'` skips it, signing
    *  nothing, when the app asks for nothing more and its wires still verify on chain. Turns something ON — review it hardest. */
