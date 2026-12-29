@@ -7,6 +7,17 @@ import { Button, Card, Chip, Toolbar } from '../../ui';
 
 type Props = { session: ReservedSession; summary?: boolean };
 type Action = 'check' | 'request' | 'download';
+// A wallet or passkey person is asked for this signature once per sign-in, right after it, without finding a button.
+// It is still a request only they can sign. Only the session's end time is kept, and only in this tab.
+const ASKED = 'ap.estate-member.asked';
+function firstAsk(expires?: number) {
+  try {
+    if (!expires || expires - Date.now() / 1000 < 300 || document.visibilityState !== 'visible' ||
+        sessionStorage.getItem(ASKED) === String(expires)) return false;
+    sessionStorage.setItem(ASKED, String(expires));
+    return true;
+  } catch { return false; }
+}
 type State = MemberState | 'checking' | 'trouble';
 
 const labels: Record<State, string> = {
@@ -47,7 +58,13 @@ function Member({ session: { agent, method, expires }, summary }: Props) {
     setBusy(action);
     setNotice('');
     try {
-      const result = await estateMember(session, operation.signal, action);
+      let result = await estateMember(session, operation.signal, action);
+      if (action === 'check' && result.state === 'approval' && !operation.signal.aborted && firstAsk(session.expires)) {
+        setBusy('request');
+        // Declined, or the browser wants a click first: read the true state again and leave the button.
+        result = await estateMember(session, operation.signal, 'request')
+          .catch(() => estateMember(session, operation.signal, 'check'));
+      }
       if (!operation.signal.aborted) setView(result);
     } catch (error) {
       if (!operation.signal.aborted) {
@@ -66,8 +83,8 @@ function Member({ session: { agent, method, expires }, summary }: Props) {
   }, [session]);
 
   useEffect(() => {
-    // The initial check never opens a device prompt. Defer until mounted so
-    // a discarded render cannot start an automatic issuance.
+    // Defer until mounted so a discarded render cannot start an automatic
+    // issuance or open a device prompt.
     let active = true;
     queueMicrotask(() => { if (active) void run('check'); });
     return () => {
@@ -104,6 +121,7 @@ function Member({ session: { agent, method, expires }, summary }: Props) {
 
   if (summary) return <div role="status" className="ui-toolbar" style={{ marginBottom: 'var(--sp-4)' }}>
     <strong>Estate Member</strong> {status}
+    {busy === 'request' && <span>Approve it in your {method === 'siwe-eoa' ? 'wallet' : 'passkey prompt'}.</span>}
     <a href="/credentials">{approval && !renew ? 'Review request' : 'View credentials'} →</a>
   </div>;
 
