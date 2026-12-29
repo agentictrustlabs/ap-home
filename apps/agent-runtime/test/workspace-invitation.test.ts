@@ -218,3 +218,25 @@ it('accepts a plain addressed harness invitation with optional governor evidence
   f.live.revoked = true;
   expect(await f.review()).toBeNull();
 });
+
+it('requires both checks on one block and never retries a refused pair as individual signatures', async t => {
+  const f = fixture(t), { digest } = (await f.review())!;
+  const join = f.accept(digest);
+  verified.verifyAt.mockResolvedValueOnce({ epoch, checkedAt: now(), block: 99 });
+  expect(await f.account.workspaceAccept(join)).toBe(false);
+  verified.verifyAt.mockClear();
+  const pair = vi.fn().mockResolvedValue(null);
+  Object.assign(verified, { verifyPairAt: pair });
+  t.onTestFinished(() => { Reflect.deleteProperty(verified, 'verifyPairAt'); });
+  expect(await f.account.workspaceAccept(join)).toBe(false);
+  expect(verified.verifyAt).not.toHaveBeenCalled();
+  const { plan, proof, wrapper, memberSignature } = join.authorization;
+  const first = { purpose: 'delegation-grant' as const, plan, wrapper, digest: workspaceDigest(proof) };
+  const second = { ...first, wrapper: memberSignature, digest: membershipDigest(proof) };
+  expect(pair).toHaveBeenCalledExactlyOnceWith(first, second);
+  expect(f.writes).toEqual([]);
+  pair.mockResolvedValue({ epoch, checkedAt: now(), block: 101 });
+  expect(await f.account.verifyPairAt(first, second)).toMatchObject({ block: 101, epoch });
+  expect(await f.account.workspaceAccept(join)).toBe(true);
+  expect(f.writes).toEqual([key]);
+});

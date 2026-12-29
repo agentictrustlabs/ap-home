@@ -151,9 +151,16 @@ export async function acceptInvitation(g: Acceptance, input: unknown): Promise<b
         accountDigest(q.membershipDelegation) !== accountDigest(membershipWire(proof, memberSignature))) return false;
     // Independently verify both the reviewed action and the exact member profile
     // grant against the pinned factory and verified undeployed account.
-    for (const [digest, signature] of [[workspaceDigest(proof), wrapper], [membershipDigest(proof), memberSignature]] as const) {
-      const evidence = await g.reader.verifyAt?.({ purpose: 'delegation-grant', plan, digest, wrapper: signature });
-      if (!evidence || evidence.epoch !== client.epoch || !Number.isSafeInteger(evidence.block) || evidence.block < 1 ||
+    const consent = { purpose: 'delegation-grant' as const, plan, digest: workspaceDigest(proof), wrapper };
+    const grant = { ...consent, digest: membershipDigest(proof), wrapper: memberSignature };
+    // An adapter that implements joint verification must answer for both or
+    // refuse. Never retry a rejected pair with individual observations.
+    const observations = g.reader.verifyPairAt
+      ? [await g.reader.verifyPairAt(consent, grant)]
+      : await Promise.all([g.reader.verifyAt?.(consent), g.reader.verifyAt?.(grant)]);
+    for (const evidence of observations) {
+      if (!evidence || evidence.epoch !== client.epoch || evidence.block !== observations[0]?.block ||
+          !Number.isSafeInteger(evidence.block) || evidence.block < 1 ||
           !Number.isSafeInteger(evidence.checkedAt) || evidence.checkedAt < proof.created ||
           evidence.checkedAt > seconds() || !timely()) return false;
     }

@@ -91,6 +91,10 @@ it('rejects appended bytes, arbitrary factory calls, a changed plan and unsuppor
     make((encode(0n) + '00') as Hex), { ...q, wrapper: signature },
     { ...q, plan: { ...q.plan, initializationDigest: random() } }, { ...q, wrapper: make(encode(1n)).wrapper }])
     expect(await reader.verify(invalid)).toBe(false);
+  const a = { ...q, purpose: 'delegation-grant' as const }, b = { ...a, digest: random() };
+  for (const other of [q, a, { ...b, plan: { ...b.plan, address: ap1.factory.address } },
+    { ...b, plan: { ...b.plan, initializationDigest: random() } }, { ...b, wrapper: signature }])
+    expect(await reader.verifyPairAt!(a, other)).toBeNull();
   expect(send).not.toHaveBeenCalled();
 });
 
@@ -117,16 +121,20 @@ it.runIf(core)('checks a real disposable key, passkey, revocation and transition
     const { createPrivateAgentReader: create } = await import('../src/private-agent-reader.js');
     const config = { chainId, factory: local.factory.address, agreementDigest: random(), manager: local.manager.address,
       enforcers: { timestamp: local.timestamp.address, allowedTargets: local.allowedTargets.address, allowedMethods: local.allowedMethods.address } };
+    const batches: number[] = [];
+    let checkpoints = 0;
     const finality = { async verifiedHead() {
+      checkpoints++;
       const b = await client.getBlock({ blockTag: 'latest' });
       return { height: Number(b.number), epoch: ap1.epoch, hash: b.hash, stateRoot: b.stateRoot, timestamp: Number(b.timestamp) };
     } };
     const send = globalThis.fetch;
-    let reads = 0, forbidden = 0, revoked = false, substitutions = 0;
+    let reads = 0, forbidden = 0, revoked: Hex | undefined, substitutions = 0;
     const allowed = new Set(['eth_chainId', 'eth_getBlockByNumber', 'eth_getCode', 'eth_getStorageAt', 'eth_call']);
     const route = async (url: string, init: RequestInit) => {
       if (url !== rpc) return send(url, init);
       const batch = JSON.parse(String(init.body));
+      batches.push(batch.length);
       for (const q of batch) {
         if (!allowed.has(q.method)) { forbidden++; throw Error(); }
         if (!['eth_chainId', 'eth_getBlockByNumber'].includes(q.method) && !q.params.at(-1).requireCanonical)
@@ -137,7 +145,8 @@ it.runIf(core)('checks a real disposable key, passkey, revocation and transition
       if (revoked && batch.some((q: { params: { to?: string }[] }) => q.params[0]?.to === local.manager.address)) {
         // Emulate a newly revoked digest, leaving every other contract read real.
         const rows = await r.json() as { id: number; result: string }[];
-        for (const row of rows) if (batch[row.id].params[0]?.to === local.manager.address) {
+        for (const row of rows) if (batch[row.id].params[0]?.to === local.manager.address &&
+            batch[row.id].params[0].data.endsWith(revoked.slice(2))) {
           row.result = toHex(1n, { size: 32 }); substitutions++;
         }
         return Response.json(rows);
@@ -155,22 +164,48 @@ it.runIf(core)('checks a real disposable key, passkey, revocation and transition
     const plan = await account.describeAgentAccount({ salt: 0n, custodians: [key.address] });
     const address = lower(plan.address);
     expect(await reader.state(address)).toBe('undeployed');
+    expect([batches.splice(0).length, checkpoints]).toEqual([2, 2]);
+    checkpoints = 0;
     const fresh = await reader.describe({ address, controller: { kind: 'key', signer: lower(key.address) } });
     expect(fresh?.factoryCalldata).toBe(plan.factoryCalldata);
+    expect([batches.splice(0).length, checkpoints]).toEqual([2, 2]);
+    checkpoints = 0;
     const wrapper = serializeErc6492Signature({ address: factory, data: plan.factoryCalldata,
       signature: await key.signMessage({ message: { raw: digest } }) });
     const q = { plan: fresh!, wrapper, digest, purpose: 'account-signature' as const };
     expect(await reader.verify(q)).toBe(true);
     expect(await reader.verify({ ...q, digest: random() })).toBe(false);
+    batches.length = 0; checkpoints = 0;
     expect(await reader.verifyAt!({ ...q, purpose: 'delegation-grant' })).toEqual({
       block: Number(start.number), epoch: ap1.epoch, checkedAt: chain.clock.now,
     });
+    expect([batches.length, checkpoints]).toEqual([3, 2]);
     expect(await reader.verify({ ...q, purpose: 'delegation-grant' })).toBe(true);
-    revoked = true;
+    expect([batches.length, checkpoints]).toEqual([6, 4]);
+    const other = random();
+    const first = { ...q, purpose: 'delegation-grant' as const };
+    const second = { ...first, digest: other, wrapper: serializeErc6492Signature({ address: factory,
+      data: plan.factoryCalldata, signature: await key.signMessage({ message: { raw: other } }) }) };
+    batches.length = 0; checkpoints = 0;
+    expect(await reader.verifyPairAt!(first, second)).toEqual({
+      block: Number(start.number), epoch: ap1.epoch, checkedAt: chain.clock.now,
+    });
+    expect([batches.length, checkpoints]).toEqual([3, 2]);
+    expect(batches.slice(1)).toEqual([2, 1]);
+    expect(await reader.verifyPairAt!(first, { ...second, digest: random() })).toBeNull();
+    expect(await reader.verifyPairAt!({ ...first, digest: random() }, second)).toBeNull();
+    revoked = digest;
     expect(await reader.verify({ ...q, purpose: 'delegation-grant' })).toBe(false);
     expect(substitutions).toBe(1);
     expect(await reader.verifyAt!({ ...q, purpose: 'delegation-grant' })).toBeNull();
-    revoked = false;
+    for (const id of [digest, other]) {
+      revoked = id;
+      batches.length = 0;
+      expect(await reader.verifyPairAt!(first, second)).toBeNull();
+      expect(batches.length).toBe(1); // no probe after either failed revocation check
+    }
+    expect(substitutions).toBe(4);
+    revoked = undefined;
     const passkey = softPasskey();
     const pk = await account.describeAgentAccount({ salt: 0n, passkey });
     const enrolled = await reader.describe({ address: lower(pk.address), controller: { kind: 'passkey',
@@ -190,6 +225,11 @@ it.runIf(core)('checks a real disposable key, passkey, revocation and transition
     const advancing = create({ ...env, TOWN_FINALITY: { verifiedHead } }, config);
     expect(await advancing.verify(q)).toBe(true);
     expect(verifiedHead).toHaveBeenCalledTimes(4);
+    // Even after both successful simulations the exit checkpoint is mandatory.
+    const current = await finality.verifiedHead();
+    verifiedHead.mockClear().mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, stateRoot: random() });
+    expect(await advancing.verifyPairAt!(first, second)).toBeNull();
+    expect(verifiedHead).toHaveBeenCalledTimes(2);
     verifiedHead.mockClear().mockResolvedValue(stale);
     expect(await advancing.verify(q)).toBe(false);
     expect(verifiedHead).toHaveBeenCalledTimes(5);
@@ -206,6 +246,7 @@ it.runIf(core)('checks a real disposable key, passkey, revocation and transition
     await wallet.sendTransaction({ account: payer, to: factory, data: plan.factoryCalldata });
     await chain.settle();
     expect(await reader.state(address)).toBe('deployed');
+    expect(await reader.verifyPairAt!(first, second)).toBeNull();
     expect(await reader.verify(q)).toBe(false);
     expect(guard.refused).toEqual([]);
   } finally {

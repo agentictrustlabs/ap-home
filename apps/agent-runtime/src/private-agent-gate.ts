@@ -45,6 +45,8 @@ const ttl = 900;
 const canOpenProfile = (method: PrivateMethod) => method === 'email' || method === 'google';
 
 export interface PrivateAgentReader extends WorkspaceInvitationPort {
+  verifyPairAt?(first: Parameters<PrivateAgentReader['verify']>[0], second: Parameters<PrivateAgentReader['verify']>[0]):
+    Promise<{ block: number; epoch: string; checkedAt: number } | null>;
   verifyAt?(input: Parameters<PrivateAgentReader['verify']>[0]): Promise<{ block: number; epoch: string; checkedAt: number } | null>;
   state(address: Hex): Promise<'deployed' | 'undeployed' | 'unavailable'>;
   describe(input: { address: Hex; controller: Controller }): Promise<Plan | null>;
@@ -62,6 +64,7 @@ export interface PrivateAgentPorts {
   vault: {
     put(owner: Hex, id: Hex, data: object): Promise<boolean>;
     read(owner: Hex, id: Hex): Promise<unknown>;
+    readWorkspace?(owner: Hex, id: Hex, enrollment: Hex): Promise<{ authorization: unknown; enrollment: unknown } | null>;
     // Separate from the immutable plans and grants. No caller-selected paths.
     assignment?(input: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null>;
     profile?(input: PersonProfileRequest): Promise<PersonProfileReply | null>;
@@ -97,15 +100,18 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
   });
   const check = async (plan: Plan, id: Hex, wrapper: Hex, purpose: 'account-signature' | 'delegation-grant' = 'account-signature') =>
     await reader.verify({ plan, purpose, digest: id, wrapper }) === true;
-  async function load(agent: Hex, required: 'deployed' | 'undeployed' = 'undeployed') {
+  async function load(agent: Hex, required: 'deployed' | 'undeployed' = 'undeployed', opened?: { enrollment: unknown }) {
     const id = account(agent), pin = ledger.pin(id);
     if (!pin || pin.frozen !== 0) return null;
     const ref = hash.parse(pin.plan);
-    const data = enrolled.parse(await vault.read(agent, ref));
+    // This record is immutable and pinned by the ledger. Read it while the
+    // account service checks chain state, then recheck the pin after both.
+    const [record, state] = await Promise.all([opened ? opened.enrollment : vault.read(agent, ref), reader.state(agent)]);
+    const data = enrolled.parse(record);
     if (digest(data) !== ref || data.subject !== pin.subject || data.plan.address !== agent ||
         data.plan.chainId !== chainId || data.plan.factory !== factory ||
         data.plan.initializationDigest !== keccak256(data.plan.factoryCalldata) ||
-        await reader.state(agent) !== required || !ledger.same(id, ref)) return null;
+        state !== required || !ledger.same(id, ref)) return null;
     if (data.method === 'email' || data.method === 'google') {
       if (!data.custody || ('iss' in data.custody) !== (data.method === 'google') ||
           custodyDigest(scope, data.custody) !== data.subject) return null;
@@ -128,7 +134,8 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
   const inScope = (q: { iss: string; chainId: number; agent: Hex }) =>
     q.iss === iss && q.chainId === chainId && addr.safeParse(q.agent).success;
   const gate: PrivateAgentGate & PersonAccessGate = {
-    workspace: reservedWorkspace(p, { ledger, account, sessionId, load, wrap }),
+    workspace: reservedWorkspace(p, { ledger, account, sessionId, wrap,
+      load: (owner, opened) => load(owner, 'undeployed', opened) }),
     // This operation is reachable only through the person's scoped
     // InteractionsDO service. It is absent from the sign-in entrypoint.
     async interact(raw) {
@@ -278,7 +285,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         const start = now(), id = account(agent);
         if (!ledger.take(digest({ ...scope, method, nonce }))) return null;
         let controller: Controller, custody: Enrollment['custody'];
-        let signature: Hex, signed: Hex, subject: Hex;
+        let signature: Hex, signed: Hex, subject: Hex, described: Plan | null | undefined;
         if (identity.kind === 'email' || identity.kind === 'google') {
           const { kind, nonce: challenge, ...principal } = identity;
           const key = await p.custodian(principal);
@@ -288,7 +295,11 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           subject = custodyDigest(scope, principal);
           const profile = kind === 'email' ? 'ap-home-email-sign-in-v1' : 'ap-home-google-sign-in-v1';
           signed = digest({ ...scope, profile, agent, agreementDigest, nonce, start, subject });
-          signature = await key.sign(signed, { kind, agent, nonce: challenge, start });
+          // The sign-in attestation and the factory lookup share no result.
+          [signature, described] = await Promise.all([
+            key.sign(signed, { kind, agent, nonce: challenge, start }),
+            reader.describe({ address: agent, controller }),
+          ]);
         } else if (identity.kind === 'passkey') {
           if (!await verifyPrivatePasskey(identity, iss)) return null;
           const { x, y, credentialIdDigest } = identity;
@@ -312,7 +323,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           signed = hashMessage(message);
           signature = identity.signature;
         }
-        const plan = descriptor.parse(await reader.describe({ address: agent, controller }));
+        const plan = descriptor.parse(described === undefined ? await reader.describe({ address: agent, controller }) : described);
         if (plan.address !== agent || plan.chainId !== chainId || plan.factory !== factory ||
             keccak256(plan.factoryCalldata) !== plan.initializationDigest) return null;
         const record = enrolled.parse({ plan, subject, method, ...(custody && { custody }) });
@@ -351,12 +362,19 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         }
         if (cmd.action === 'summary') {
           const grants: PrivateGrant[] = [];
-          for (const row of ledger.grants(me)) {
-            const g = signedGrant.parse(await vault.read(agent, hash.parse(row.id)));
-            if (g.grant !== row.id || g.expires !== row.expires || account(g.delegate) !== row.recipient ||
-                !ledger.active(g.grant, me, account(g.delegate))) return null;
-            grants.push({ delegate: g.delegate, grant: g.grant, expires: g.expires });
+          const rows = ledger.grants(me);
+          // Bound concurrent vault calls even for an account at the grant limit.
+          for (let i = 0; i < rows.length; i += 4) {
+            if (!current()) return null;
+            const chunk = await Promise.all(rows.slice(i, i + 4).map(async row => {
+              const g = signedGrant.parse(await vault.read(agent, hash.parse(row.id)));
+              if (g.grant !== row.id || g.expires !== row.expires || account(g.delegate) !== row.recipient)
+                throw Error('private_grant_mismatch');
+              return { delegate: g.delegate, grant: g.grant, expires: g.expires };
+            }));
+            grants.push(...chunk);
           }
+          if (!grants.every(g => ledger.active(g.grant, me, account(g.delegate)))) return null;
           return current() ? { action: 'summary', agent, chainId, method: active.method, expires: ledger.expiry(id), grants } : null;
         }
         if (cmd.action === 'delegate') {
@@ -383,14 +401,15 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         if (cmd.action !== 'read' || cmd.owner === agent) return null;
         const owner = account(cmd.owner);
         if (!ledger.active(cmd.grant, owner, me)) return null;
-        const source = await load(cmd.owner);
-        if (!source) return null;
-        const g = signedGrant.parse(await vault.read(cmd.owner, cmd.grant));
+        const [source, record] = await Promise.all([load(cmd.owner), vault.read(cmd.owner, cmd.grant)]);
+        if (!source || !current() || !ledger.active(cmd.grant, owner, me)) return null;
+        const g = signedGrant.parse(record);
         if (g.delegate !== agent || g.grant !== cmd.grant || !await checkGrant(source.plan, g) || !current() ||
             !ledger.active(cmd.grant, owner, me)) return null;
         const displayName = await p.resource.displayName({ owner: cmd.owner, actor: agent, grant: g.grant, expires: g.expires });
-        if (typeof displayName !== 'string' || displayName !== g.displayName || !displayName.trim() || displayName.length > 160 ||
-            !await checkGrant(source.plan, g) || await reader.state(agent) !== 'undeployed' ||
+        if (typeof displayName !== 'string' || displayName !== g.displayName || !displayName.trim() || displayName.length > 160) return null;
+        const [valid, state] = await Promise.all([checkGrant(source.plan, g), reader.state(agent)]);
+        if (!valid || state !== 'undeployed' ||
             !ledger.consume(id, me, active.ref, owner, source.ref, g.grant)) return null;
         return { action: 'read', displayName };
       } catch { return null; }

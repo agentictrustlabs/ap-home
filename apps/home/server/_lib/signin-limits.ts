@@ -102,14 +102,17 @@ async function refusal(kv: KVNamespace, name: SigninLimitName, subject: string, 
 // The count and expiry are read separately. An unknown expiry cannot
 // justify promising a time when the address will be usable again.
 export async function signinBlock(kv: KVNamespace, env: Record<string, unknown>, checks: Checks): Promise<Refusal | null> {
-  let block: Refusal | null = null;
-  for (const [name, subject] of checks) {
-    if (!subject) continue;
+  // Only the independent counter reads overlap. Keep the caller's priority
+  // for equal reset times and finish every check before the first increment.
+  const results = await Promise.all(checks.map(async ([name, subject]) => {
+    if (!subject) return null;
     const max = limitFor(name, env).max;
     const count = await signinCount(kv, name, subject);
-    if (count < max) continue;
-    const next = await refusal(kv, name, subject, count, max);
-    if (!block || (next.retryAfter ?? Infinity) > (block.retryAfter ?? Infinity)) block = next;
+    return count >= max ? refusal(kv, name, subject, count, max) : null;
+  }));
+  let block: Refusal | null = null;
+  for (const next of results) {
+    if (next && (!block || (next.retryAfter ?? Infinity) > (block.retryAfter ?? Infinity))) block = next;
   }
   return block;
 }
