@@ -10,7 +10,9 @@ import { chromium, expect } from '@playwright/test';
 
 const home=new URL('../',import.meta.url);
 const {build}=createRequire(createRequire(new URL('../../package.json',home)).resolve('tsx'))('esbuild');
-const origin='https://home.example.test';
+// The profile schema pins the origin, chain and delegate as one tuple.
+// Chromium intercepts every request before navigation and blocks service workers.
+const origin='https://www.faithnet.me';
 const agent='0x'+'a'.repeat(40);
 const earlier=origin+'/a2a/interactions/'+agent+'/personal.record';
 
@@ -21,17 +23,18 @@ async function bundle(wire) {
       import Profile from './app/(portal)/profile/page';
       import { ensurePersonProfile } from './src/home/person-interactions';
       window.ensure=ensurePersonProfile;
-      import { personProfileDigest, personProfileTerms } from '@ap-home/shared/person-access';
+      import { personProfileDigest, personProfileTerms, faithnetTerms, reservedTerms } from '@ap-home/shared/person-access';
       window.expiry=Math.floor(Date.now()/1000)+600;
-      window.prepare=(method,override={})=>{
+      window.prepare=(method,home=faithnetTerms)=>{
         const created=Math.floor(Date.now()/1000);
         const grant={...personProfileTerms,operations:['record.get','record.put'],owner:window.owner,
-          method,iss:location.origin,created,expires:window.expiry,chainId:34348,
+          method,iss:home.iss,delegate:home.issuer,created,expires:window.expiry,chainId:home.chainId,
           controller:method==='siwe-eoa'?'0x'+'e'.repeat(40):null,
           kmsKeyRef:'akcs:vault-kek:'+window.owner,
-          enrollment:'0x'+'b'.repeat(64),nonce:'0x'+'c'.repeat(64),sessionId:'0x'+'d'.repeat(64),...override};
+          enrollment:'0x'+'b'.repeat(64),nonce:'0x'+'c'.repeat(64),sessionId:'0x'+'d'.repeat(64)};
         return {op:'profile.prepare',grant,digest:personProfileDigest(grant)};
       };
+      window.foreignPlan=method=>window.prepare(method,reservedTerms);
       const root=createRoot(document.getElementById('root'));
       window.owner='${agent}';
       window.trace=[];
@@ -323,7 +326,8 @@ for (const method of ['passkey','siwe-eoa']) {
     assert.deepEqual(calls,[{op:'profile.status',body:{}}]);
     assert.deepEqual(await trace(),[]);
     const plan=model.plan;
-    model.plan=await page.evaluate(m=>window.prepare(m,{chainId:9999}),method);
+    // Even a well-formed plan for another Home must fail before signing.
+    model.plan=await page.evaluate(m=>window.foreignPlan(m),method);
     await enable.click();
     await expect(page.getByRole('alert')).toBeVisible();
     assert.deepEqual(ops(),['profile.status','profile.prepare']);
