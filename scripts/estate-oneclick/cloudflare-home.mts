@@ -120,7 +120,9 @@ export function signInBuildInputs(cloud: boolean, estate: string, host: string, 
   const home = privateSignInHomeForChain(chainId);
   if (cloud && (estate === 'ap1-estate' || estate === 'ap3-estate') &&
       home?.estate === estate && home.iss === 'https://' + host) {
-    return { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1' };
+    return { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1',
+      // Spec 471: apps before deployment, only where the estate's private gate lists them (`PRIVATE_APPS`).
+      ...(estate === 'ap1-estate' && { NEXT_PUBLIC_RESERVED_APPS: '1' }) };
   }
   return { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email' };
 }

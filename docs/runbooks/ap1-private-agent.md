@@ -44,6 +44,10 @@ For renewal or rollback, keep the active deployment available while preparing a 
 5. Test fresh and returning owners for each method. Confirm identical subject and signed bytes on reconnect, no account deployment, no personal transaction, refusal on replay, current revocation and suspension, and unaffected deployed-member and email issuance. Never put customer identifiers in release notes.
 6. To stop new reserved issuance, disable the runtime and Vault switches. This also pauses reserved membership checks in Home. Preserve sealed copies and status publication. With separate approval use the matching issuer revocation from the same plan to withdraw the issuer permission. Revoking a standing grant and revoking an individual credential are separate operations.
 
+## Apps before deployment
+
+The Seed Bible Reader works for an AP1 person whose account is not deployed ([Seed Reader](https://seed-reader.faithnet.io/), **Where is your Home?** → AP1). Home returns to the Reader after sign-in and asks once to let it keep highlights and notes in its own folder here for 7 days. The person can stop it in **Grants**. Two settings go together: `PRIVATE_APPS` on `ap1-estate-private-agent` names the app and its key, and `NEXT_PUBLIC_RESERVED_APPS=1` in [AP1's Home build](../../estates/ap1-estate.home-build.json) offers it. Deploy the vault, the runtime and the gate before Home. To stop it at once, remove the app's row from `PRIVATE_APPS` and deploy the gate.
+
 ## Ask your person agent
 
 Open **Ask** from Today. Ask “What can you help me with?” to see the approved playbook. An owner with no assignment uses Person Steward. A draft in Playbook stays inactive. Each turn stands alone. Only a question and an explicitly attached Library note can supply personal content to the configured Gemini model. Choose a single note and try “Summarize this note.” The answer does not create a record.
