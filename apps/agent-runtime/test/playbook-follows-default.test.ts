@@ -76,3 +76,45 @@ describe('the default playbook follows the corpus', () => {
     expect(f).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('the registry compiles slowly, so its last good answer is kept', () => {
+  const colo = () => {
+    const held = new Map<string, string>();
+    return { default: { match: async (u: string) => (held.has(u) ? new Response(held.get(u)) : undefined), put: async (u: string, r: Response) => { held.set(u, await r.text()); } }, held };
+  };
+  const NEVER = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+  const MIN = 60_000;
+
+  it('another isolate answers from it without waiting for the registry', async () => {
+    vi.stubGlobal('caches', colo());
+    await withCurrentDefault(stored(OLD), AGENT, undefined, registry(), 0);
+    clearPlaybookMemo(); // a new isolate
+    expect(toolsOf(await withCurrentDefault(stored(OLD), AGENT, undefined, NEVER, 4 * MIN))).toContain('person.church.home.save');
+    clearPlaybookMemo();
+    expect(toolsOf(await withCurrentDefault(stored(OLD), AGENT, undefined, NEVER, 60 * MIN))).toContain('person.church.home.save');
+  });
+
+  it('past five minutes it answers and is brought up to date behind the reply', async () => {
+    vi.stubGlobal('caches', colo());
+    await withCurrentDefault(stored(OLD), AGENT, undefined, registry(), 0);
+    clearPlaybookMemo();
+    const LATER = def(['person.profile.get', 'person.later']);
+    const f = vi.fn(async () => Response.json(compiled(LATER))) as unknown as typeof fetch;
+    expect(toolsOf(await withCurrentDefault(stored(OLD), AGENT, undefined, f, 6 * MIN))).toContain('person.church.home.save');
+    await vi.waitFor(async () => expect(toolsOf(await withCurrentDefault(stored(OLD), AGENT, undefined, f, 6 * MIN))).toContain('person.later'));
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('an answer that does not hash is never kept, and a failed refresh keeps the last good one', async () => {
+    const c = colo(); vi.stubGlobal('caches', c);
+    const bad = (async () => Response.json({ definition: NOW, digest: `0x${'1'.repeat(64)}` })) as unknown as typeof fetch;
+    const old = stored(OLD);
+    expect(await withCurrentDefault(old, AGENT, undefined, bad, 0)).toBe(old);
+    expect(c.held.size).toBe(0);
+    clearPlaybookMemo();
+    await withCurrentDefault(old, AGENT, undefined, registry(), 0);
+    clearPlaybookMemo();
+    expect(toolsOf(await withCurrentDefault(old, AGENT, undefined, bad, 10 * MIN))).toContain('person.church.home.save');
+    expect(c.held.size).toBe(1);
+  });
+});

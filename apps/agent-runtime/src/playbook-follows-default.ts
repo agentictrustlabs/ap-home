@@ -9,6 +9,7 @@
 // reached, or an answer that does not hash or validate, leaves the snapshot standing: never worse than before.
 import { definitionDigest, validateAgentHarnessDefinition, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 import { isPinnedDigest } from './playbook-approval';
+import { waitUntil as defer } from 'cloudflare:workers';
 
 const REGISTRY = 'https://skills-a2a-production.richardpedersen3.workers.dev';
 const BASE = { context: 'agentic-trust', archetype: 'person-steward' };
@@ -22,6 +23,21 @@ interface Pack { context: string; archetype: string; organization?: string; orga
 interface Assignment { type?: string; definition?: AgentHarnessDefinitionV1; definitionDigest?: string; composedFrom?: { base?: { context?: string; archetype?: string; digest?: string }; packs?: Pack[] } }
 
 const memo = new Map<string, { at: number; ttl: number; value: Compiled | null }>();
+
+// THE LAST GOOD ANSWER, KEPT FOR THE COLO. The registry compiles this definition on each request (2.5 to 4.5 s, measured
+// 2026-12-29), so an isolate's first ask waited out TIMEOUT_MS and then ran the snapshot anyway. A definition that was
+// checked here is kept a day; past TTL_MS it still answers, and the registry is asked again behind the reply. It decides
+// nothing more than before: the caller still requires a pinned digest, and the loader still checks the definition's hash.
+const KEPT_S = 24 * 60 * 60;
+const keptUrl = (key: string) => `https://playbook-default.internal/${encodeURIComponent(key)}`;
+const colo = (): Cache | null => (globalThis as { caches?: { default?: Cache } }).caches?.default ?? null;
+type Kept = { at: number; value: Compiled };
+const kept = async (key: string): Promise<Kept | null> => {
+  try { return ((await (await colo()?.match(keptUrl(key)))?.json()) as Kept | undefined) ?? null; } catch { return null; }
+};
+const keep = async (key: string, entry: Kept): Promise<void> => {
+  try { await colo()?.put(keptUrl(key), Response.json(entry, { headers: { 'cache-control': `max-age=${KEPT_S}` } })); } catch { /* the next ask asks the registry */ }
+};
 export const clearPlaybookMemo = (): void => memo.clear();
 
 const trusted = (b: { definition?: AgentHarnessDefinitionV1; digest?: string }): Compiled | null =>
@@ -30,7 +46,19 @@ const trusted = (b: { definition?: AgentHarnessDefinitionV1; digest?: string }):
 async function remembered(key: string, compile: () => Promise<Compiled | null>, now: number): Promise<Compiled | null> {
   const hit = memo.get(key);
   if (hit && now - hit.at < hit.ttl) return hit.value;
-  const value = await compile().catch(() => null);
+  const ask = async () => {
+    const value = await compile().catch(() => null);
+    if (value) await keep(key, { at: now, value });
+    return value;
+  };
+  const last = await kept(key);
+  if (last) {
+    const fresh = now - last.at < TTL_MS;
+    memo.set(key, { at: fresh ? last.at : now, ttl: fresh ? TTL_MS : FAILED_TTL_MS, value: last.value });
+    if (!fresh) defer(ask().then((value) => { if (value) memo.set(key, { at: now, ttl: TTL_MS, value }); }));
+    return last.value;
+  }
+  const value = await ask();
   memo.set(key, { at: now, ttl: value ? TTL_MS : FAILED_TTL_MS, value });
   return value;
 }

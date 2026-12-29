@@ -13800,7 +13800,7 @@ async function warmAgent(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, sa:
   const deps = harnessDeps(env, buildAuditSink(env), { executionCtx: ctx as ExecutionContext });
   const read = subjectRecordReader(deps);
   await Promise.allSettled([
-    read?.(sa, 'archetype.assignment'), read?.(sa, BUDGET_RECORD),
+    loadPlaybook(read, sa, () => undefined), read?.(sa, BUDGET_RECORD),
     remembered(`agent-type:${sa}`, () => deps.agentTypeOf?.(sa).catch(() => null) ?? Promise.resolve(null)),
   ]);
 }
