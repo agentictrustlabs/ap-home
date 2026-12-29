@@ -40,6 +40,21 @@ On the existing pilot deploy the compatible private service in `apps/agent-runti
 
 For a repair, preserve the private ledger, enrollment digests, grant withdrawals, vault objects and key references. Keep the Home binding and required flag together. Rolling Home back to a pre-pilot build after enrollment could send a reserved agent through automatic deployment. Use a gate-aware build and keep sign-in unavailable on an uncertain state until verified. Never copy session cookies, email codes, person identifiers or credential bodies into release records.
 
+## Automatic profile access on AP1
+
+Release `d094419a` updated Home, the private service and the person runtime. The existing Vault service and Google client settings were retained.
+
+| AP1 service | Active version at verification |
+| --- | --- |
+| Home | `413680a2-c61f-4984-b17e-45ae1bbe8630` |
+| Private service | `8bb9e64b-5ed7-4d9b-bff4-fd18a63065ba` |
+| Runtime | `d06a132f-bd62-46cc-84e3-2869926f2747` |
+| Vault | `f85e5731-e19e-42bb-9d84-d87d88f3521e` |
+
+Chromium opened Profile through Settings with a synthetic email address. Two fresh sessions saw the same agent, one automatic grant per session and no approval prompt. Settings to visible form took 11.59 and 11.07 seconds. A save persisted through reload and sign-out. After the owner turned off access, a reload left it off. The test verified empty account code and removed the temporary mailbox route. Google reached the provider login page. Tests of its return and automatic opening used a simulated provider.
+
+A separate synthetic wallet session imported a signed test credential through the person's A2A `personal.record` operation, reloaded Credentials, inspected an identical copy marked Unverified and removed it. No issuer trust, proof verification or presentation was exercised by that storage check. The [person Ask proposal](../../specs/470-person-ask.md) describes the remaining work for an active playbook and conversational intents.
+
 ## Home sign-in release on 28 December 2026
 
 The AP1 development release used commit `b9ca7569`. After installing the two Google OAuth settings as Worker secrets, the other bindings matched the original release. No account deployment or custody change is part of this release.
