@@ -39,10 +39,11 @@ const artifact = z.strictObject({
 });
 const commitment = (body: string) => 'sha256:' + sha256(stringToHex(body)).slice(2);
 const now = () => Math.floor(Date.now() / 1000);
+const validRef = (id: Hex) => typeof id === 'string' && /^0x(?!0{64}$)[a-f0-9]{64}$/.test(id);
 function scoped(env: Env, owner: Hex, id: Hex) {
   const chain = Number(env.CHAIN_ID);
   if (!Number.isSafeInteger(chain) || chain < 1 || String(chain) !== env.CHAIN_ID ||
-      !addr.safeParse(owner).success || typeof id !== 'string' || !/^0x(?!0{64}$)[a-f0-9]{64}$/.test(id) ||
+      !addr.safeParse(owner).success || !validRef(id) ||
       !isAgenticKms(env) || !env.ESTATE_ID || env.AKCS_TENANT_ID !== env.ESTATE_ID ||
       !env.AKCS_TOKEN?.trim() || !env.AKCS_BASE_URL?.startsWith('https://') ||
       new URL(env.AKCS_BASE_URL).origin !== env.AKCS_BASE_URL || env.DEMO_VAULT_PROVISION_SKIP_PROOF === 'true')
@@ -74,6 +75,12 @@ function scoped(env: Env, owner: Hex, id: Hex) {
       throw Error('private_vault_plan');
     return record;
   }
+  function validateWorkspace(record: z.infer<typeof workspaceAuthorization>) {
+    const { proof } = record;
+    if (proof.owner !== owner || proof.chainId !== chain || proof.created > now() || proof.expires <= now() ||
+        accountDigest(record) !== id) throw Error('invalid_workspace_approval');
+    return record;
+  }
   function validate(raw: unknown) {
     const enrollment = enrolled.safeParse(raw);
     if (enrollment.success) return validateEnrollment(enrollment.data, id);
@@ -90,12 +97,7 @@ function scoped(env: Env, owner: Hex, id: Hex) {
       return file;
     }
     const workspace = workspaceAuthorization.safeParse(raw);
-    if (workspace.success) {
-      const { proof } = workspace.data;
-      if (proof.owner !== owner || proof.chainId !== chain || proof.created > now() || proof.expires <= now() ||
-          accountDigest(workspace.data) !== id) throw Error('invalid_workspace_approval');
-      return workspace.data;
-    }
+    if (workspace.success) return validateWorkspace(workspace.data);
     const approval = reservedAuthorization.safeParse(raw);
     if (approval.success) {
       const { proof, plan } = approval.data;
@@ -145,28 +147,51 @@ function scoped(env: Env, owner: Hex, id: Hex) {
 
   // A revision-zero key can also hold a grant or a document. Open this
   // reference only as an enrollment. Never follow a chain of record links.
-  async function checkMemberEnrollment(data: ReturnType<typeof validate>) {
+  const openEnrollment = (ref: Hex) =>
+    readSealed('private-agent:' + ref, raw => validateEnrollment(enrolled.parse(raw), ref));
+  type Validated = ReturnType<typeof validate>;
+  function requireMatchingEnrollment(data: Validated, pin: z.infer<typeof enrolled>, ref: Hex) {
+    if ('proof' in data && (data.proof.enrollment !== ref || pin.method !== data.proof.method ||
+        accountDigest(pin.plan) !== accountDigest(data.plan) || data.proof.expires <= now()))
+      throw Error('invalid_member_enrollment');
+  }
+  async function checkMemberEnrollment(data: Validated) {
     const ref = 'proof' in data ? data.proof.enrollment : 'credential' in data ? data.enrollment : null;
     if (!ref) return;
-    const pin = await readSealed('private-agent:' + ref, raw => validateEnrollment(enrolled.parse(raw), ref));
-    if (!pin || ('proof' in data && (pin.method !== data.proof.method || accountDigest(pin.plan) !== accountDigest(data.plan) ||
-        data.proof.expires <= now()))) throw Error('invalid_member_enrollment');
+    const pin = await openEnrollment(ref);
+    if (!pin) throw Error('invalid_member_enrollment');
+    requireMatchingEnrollment(data, pin, ref);
     return ref;
   }
-
+  // Both immutable rows must still be present together after the key unwraps,
+  // including on a put retry. Recheck the proof window after this last await.
+  async function requireLive(data: Validated, ref: Hex) {
+    const live = await env.DB.prepare(
+      'SELECT count(*) AS live FROM vault_objects WHERE owner_address=? AND resource IN (?,?) ' +
+      'AND classification=? AND rev=0 AND deleted_at IS NULL'
+    ).bind(scope.owner, scope.resource, 'private-agent:' + ref, classification).first<{ live: number }>();
+    if (live?.live !== 2 || ('proof' in data && (data.proof.created > now() || data.proof.expires <= now())))
+      throw Error('invalid_member_enrollment');
+  }
   async function read() {
     const data = await readSealed(scope.resource, validate);
     const ref = data && await checkMemberEnrollment(data);
-    // An unwrap is asynchronous. Both immutable rows must still be present
-    // together when a member record leaves Vault, including on a put retry.
-    if (ref && data) {
-      const live = await env.DB.prepare(
-        'SELECT count(*) AS live FROM vault_objects WHERE owner_address=? AND resource IN (?,?) ' +
-        'AND classification=? AND rev=0 AND deleted_at IS NULL'
-      ).bind(scope.owner, scope.resource, 'private-agent:' + ref, classification).first<{ live: number }>();
-      if (live?.live !== 2 || ('proof' in data && data.proof.expires <= now())) throw Error('invalid_member_enrollment');
-    }
+    if (ref && data) await requireLive(data, ref);
     return data;
+  }
+  // Only the gate knows both immutable references up front. Open each once
+  // with its own authenticated context. A failure never follows a different
+  // reference, returns either half, or abandons the other key operation.
+  async function readWorkspace(ref: Hex) {
+    if (!validRef(ref) || ref === id) return null;
+    const [authorization, enrollment] = await Promise.all([
+      readSealed(scope.resource, raw => validateWorkspace(workspaceAuthorization.parse(raw))).catch(() => null),
+      openEnrollment(ref).catch(() => null),
+    ]);
+    if (!authorization || !enrollment) return null;
+    requireMatchingEnrollment(authorization, enrollment, ref);
+    await requireLive(authorization, ref);
+    return { authorization, enrollment };
   }
 
   async function put(input: object) {
@@ -305,7 +330,7 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     if (current?.ok !== 1 || !fresh()) return null;
     return personAskAssignmentReply.parse({ ok: true, assignment: data });
   }
-  return { read, put, personal, profile, assignment };
+  return { read, readWorkspace, put, personal, profile, assignment };
 }
 
 export class HomePrivateAgentVault extends WorkerEntrypoint<Env> {
@@ -323,6 +348,9 @@ export class HomePrivateAgentVault extends WorkerEntrypoint<Env> {
   }
   async personal(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null> {
     try { return await scoped(this.env, owner, enrollment).personal(expires, cmd); } catch { return null; }
+  }
+  async readWorkspace(owner: Hex, id: Hex, enrollment: Hex): Promise<{ authorization: unknown; enrollment: unknown } | null> {
+    try { return await scoped(this.env, owner, id).readWorkspace(enrollment); } catch { return null; }
   }
   async read(owner: Hex, id: Hex): Promise<object | null> {
     try { return await scoped(this.env, owner, id).read(); } catch { return null; }
