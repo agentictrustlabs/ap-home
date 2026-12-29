@@ -10,7 +10,9 @@ import { sealEnvelope, openEnvelope } from '@agenticprimitives/vault';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { addr, enrolled, privateSignInHomeOf, signedGrant, privateRecordCommand, privateRecordKind, privateRecordCapacity, privateRecord,
   type PrivateRecordCommand, type PrivateRecordMeta, type PrivateRecordReply } from '@ap-home/shared/private-agent';
-import { APP_RECORDS_MAX, appAccess, appAccessDigest, appRecordName, appVaultRequest, type AppRecordReply, type AppVaultRequest } from '@ap-home/shared/app-access';
+import { appAccess, appAccessDigest, appLibraryRequest, type AppLibraryReply, type AppLibraryRequest, type AppPermission,
+  type AppPermissions, type PersonAppLibrary } from '@ap-home/shared/app-access';
+import { appLibrary, permitApp, permittedApps, stopApp } from './person-app-library.js';
 import { workspaceAuthorization } from '@ap-home/shared/workspace-session';
 import { personHomeOf, reservedAuthorization, reservedHolder, personAskAssignmentReply, personAskAssignmentRequest, personAskProposal,
   type PersonAskAssignmentRequest, type PersonAskAssignmentReply, personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
@@ -20,6 +22,7 @@ import { z } from 'zod';
 import { keccak256, sha256, stringToHex, type Hex } from 'viem';
 import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
 import { withPosture } from './audit-posture.js';
+import { cachingDekWrapper } from './dek-cache.js';
 import { createD1AuditSink, getVaultObjectRowAny, putVaultObjectRowGuarded, VaultRevConflictError, type VaultObjectRow } from './db.js';
 
 type Env = AkcsEnv & ProfileEnv & {
@@ -37,11 +40,6 @@ const base64 = (b: Uint8Array) => Buffer.from(b).toString('base64');
 const artifact = z.strictObject({
   type: z.literal('https://agenticprimitives.dev/ns/fulfillment#Artifact'), kind: privateRecordKind,
   commitment: z.string().regex(/^sha256:[0-9a-f]{64}$/), record: privateRecord,
-});
-// Spec 471. A record an app keeps for the person before deployment, in that app's own folder.
-const appArtifact = z.strictObject({
-  type: z.literal('https://agenticprimitives.dev/ns/fulfillment#Artifact'), app: z.string(), name: appRecordName,
-  commitment: z.string().regex(/^sha256:[0-9a-f]{64}$/), revision: z.int().positive(), text: z.string(),
 });
 const commitment = (body: string) => 'sha256:' + sha256(stringToHex(body)).slice(2);
 const now = () => Math.floor(Date.now() / 1000);
@@ -321,61 +319,13 @@ function scoped(env: Env, owner: Hex, id: Hex) {
         saved.crypto_meta !== JSON.stringify(sealed.envelope.crypto) || !fresh()) return null;
     return { action: 'save', kind, record };
   }
-  // Spec 471. The gate has checked the app, the permission and the chain. Here: one owner, one app, its one folder, and
-  // the person's enrollment still in place in the same statement as the record.
-  async function app(input: AppVaultRequest): Promise<AppRecordReply | null> {
-    const { client_id, folder, command: cmd, expires } = appVaultRequest.parse(input);
-    const fresh = () => now() < expires && expires <= now() + 65;
-    if (!signInHome || !fresh()) return null;
-    const prefix = 'vault:content.artifact.private-app.' + client_id + '.' + folder + '/';
-    const enrolledLive = `EXISTS (SELECT 1 FROM vault_objects p WHERE p.owner_address=? AND p.resource=? AND p.rev=0
-      AND p.classification=? AND p.deleted_at IS NULL)`;
-    const pin = [scope.owner, scope.resource, classification] as const;
-    if (cmd.op === 'list') {
-      const live = await env.DB.prepare('SELECT ' + enrolledLive + ' AS ok').bind(...pin).first<{ ok: number }>();
-      if (live?.ok !== 1) return null;
-      const { results } = await env.DB.prepare(`SELECT resource, rev FROM vault_objects WHERE owner_address=? AND resource>=?
-        AND resource<? AND deleted_at IS NULL ORDER BY resource LIMIT ?`)
-        .bind(scope.owner, prefix, prefix.slice(0, -1) + '0', APP_RECORDS_MAX).all<Pick<VaultObjectRow, 'resource' | 'rev'>>();
-      return fresh() ? { op: 'list', records: results.map(r => ({ name: r.resource.slice(prefix.length), revision: r.rev + 1 })) } : null;
-    }
-    const resource = prefix + cmd.name;
-    if (cmd.op === 'read') {
-      const row = await env.DB.prepare('SELECT * FROM vault_objects WHERE owner_address=? AND resource=? AND deleted_at IS NULL AND ' + enrolledLive)
-        .bind(scope.owner, resource, ...pin).first<VaultObjectRow>();
-      if (!row) {
-        // Nothing kept under this name is an answer only while the person is enrolled.
-        const live = await env.DB.prepare('SELECT ' + enrolledLive + ' AS ok').bind(...pin).first<{ ok: number }>();
-        return live?.ok === 1 ? { op: 'read', record: null } : null;
-      }
-      const crypto = JSON.parse(row.crypto_meta);
-      if (row.owner_address !== scope.owner || row.resource !== resource || row.classification !== classification ||
-          crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || !crypto.dekKid || !/^[1-9][0-9]*$/.test(crypto.keyVersion)) return null;
-      const value = appArtifact.parse(await openEnvelope({ envelope: { ...scope, resource, crypto }, wrapper,
-        ciphertext: bytes(row.ciphertext_b64), wrappedDek: bytes(row.wrapped_dek_b64) }));
-      if (value.app !== client_id || value.name !== cmd.name || value.revision !== row.rev + 1 ||
-          value.commitment !== commitment(value.text) || !fresh()) return null;
-      return { op: 'read', record: { name: cmd.name, revision: value.revision, text: value.text } };
-    }
-    const revision = cmd.revision + 1;
-    const data = appArtifact.parse({ type: 'https://agenticprimitives.dev/ns/fulfillment#Artifact', app: client_id,
-      name: cmd.name, commitment: commitment(cmd.text), revision, text: cmd.text });
-    const sealed = await sealEnvelope({ ...scope, resource, data, wrapper });
-    if (!fresh() || !sealed.wrappedDek.length || !sealed.envelope.crypto.dekKid) return null;
-    try {
-      await putVaultObjectRowGuarded(env.DB, {
-        owner_address: scope.owner, resource, classification, ciphertext_b64: base64(sealed.ciphertext),
-        wrapped_dek_b64: base64(sealed.wrappedDek), crypto_meta: JSON.stringify(sealed.envelope.crypto),
-      }, { expectRev: cmd.revision - 1, guard: { resource: scope.resource, rev: 0 },
-        ...(cmd.revision === 0 && { createLimit: { prefix, max: APP_RECORDS_MAX } }) });
-    } catch (e) {
-      if (!(e instanceof VaultRevConflictError)) throw e;
-      if (cmd.revision > 0) return { refused: 'conflict' };
-      // A refused create is either a record that exists after all, or a full folder.
-      return await getVaultObjectRowAny(env.DB, scope.owner, resource) ? { refused: 'conflict' } : { refused: 'full' };
-    }
-    return { op: 'save', record: { name: cmd.name, revision } };
+  /** Ring 0 spec 472. Only what `put` accepted as this person's signed permission becomes one the vault honours. */
+  async function permit() {
+    const allowed = appAccess.parse(await read());
+    return permitApp(env.DB, scope, allowed.grant, id);
   }
+  const library = (input: AppLibraryRequest) => signInHome
+    ? appLibrary(env, signInHome, scope.owner, cachingDekWrapper(wrapper), input) : Promise.resolve({ refused: 'unavailable' as const });
   async function profile(input: PersonProfileRequest) {
     const pin = enrolled.parse(await read());
     return accessProfile(env, input, wrapper, pin);
@@ -412,10 +362,21 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     if (current?.ok !== 1 || !fresh()) return null;
     return personAskAssignmentReply.parse({ ok: true, assignment: data });
   }
-  return { read, readWorkspace, put, personal, profile, assignment, app };
+  return { read, readWorkspace, put, personal, profile, assignment, permit, library };
 }
 
-export class HomePrivateAgentVault extends WorkerEntrypoint<Env> {
+// Ring 0 spec 472. The person's own agent, for a person whose account is not deployed: their Library, one app's folder at
+// a time. Bound to the runtime only. It opens nothing without the app's own signature over the ask it is answering.
+export class PersonAppVault extends WorkerEntrypoint<Env> implements PersonAppLibrary {
+  async library(raw: AppLibraryRequest): Promise<AppLibraryReply> {
+    try {
+      const input = appLibraryRequest.parse(raw);
+      return await scoped(this.env, input.ask.owner, input.ask.ref).library(input);
+    } catch { return { refused: 'unavailable' }; }
+  }
+}
+
+export class HomePrivateAgentVault extends WorkerEntrypoint<Env> implements AppPermissions {
   async assignment(raw: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null> {
     try {
       const input = personAskAssignmentRequest.parse(raw);
@@ -428,12 +389,12 @@ export class HomePrivateAgentVault extends WorkerEntrypoint<Env> {
       return await scoped(this.env, input.owner, input.enrollment).profile(input);
     } catch { return null; }
   }
-  async app(raw: AppVaultRequest): Promise<AppRecordReply | null> {
-    try {
-      const input = appVaultRequest.parse(raw);
-      return await scoped(this.env, input.owner, input.enrollment).app(input);
-    } catch { return null; }
+  async permitApp(owner: Hex, ref: Hex): Promise<boolean> {
+    try { return await scoped(this.env, owner, ref).permit(); } catch { return false; }
   }
+  // These two throw when the vault cannot answer. "Stopped" and "none" are never said on a guess.
+  permittedApps(owner: Hex): Promise<AppPermission[]> { return permittedApps(this.env.DB, addr.parse(owner)); }
+  stopApp(owner: Hex, client_id: string): Promise<void> { return stopApp(this.env.DB, Number(this.env.CHAIN_ID), addr.parse(owner), client_id); }
   async personal(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null> {
     try { return await scoped(this.env, owner, enrollment).personal(expires, cmd); } catch { return null; }
   }

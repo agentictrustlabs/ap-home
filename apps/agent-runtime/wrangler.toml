@@ -502,6 +502,13 @@ id = "7aeeedfa2a7043208193bd57bfb6f63d"
 binding = "RELEASED_CARDS"
 id = "7212055cf68d460aac90ac54b0bee5c8"
 
+# Ring 0 spec 472: the Library of a person whose account is not deployed, for an app they allowed. The vault checks
+# the app's signature and the person's permission itself.
+[[env.faithnet.services]]
+binding = "APP_VAULT"
+service = "demo-mcp-faithnet"
+entrypoint = "PersonAppVault"
+
 [[env.faithnet.services]]
 binding = "PERSON_ACCESS"
 service = "faithnet-private-agent"
@@ -2096,6 +2103,13 @@ binding = "RELEASED_CARDS"
 id = "de3f860fc9f04dcdb1d711290dfa6e40"
 
 # A payment that leaves for another chain is carried at once, not at the relay's next minute (spec 466 L17).
+# Ring 0 spec 472: the Library of a person whose account is not deployed, for an app they allowed. The vault checks
+# the app's signature and the person's permission itself.
+[[env.ap1-estate.services]]
+binding = "APP_VAULT"
+service = "ap1-estate-vault"
+entrypoint = "PersonAppVault"
+
 [[env.ap1-estate.services]]
 binding = "PERSON_ACCESS"
 service = "ap1-estate-private-agent"
@@ -2367,6 +2381,13 @@ binding = "MCP"
 service = "ap3-estate-vault"
 
 # App records before deployment (spec 471). AP3 has no person-service row, so every other use of this binding refuses.
+# Ring 0 spec 472: the Library of a person whose account is not deployed, for an app they allowed. The vault checks
+# the app's signature and the person's permission itself.
+[[env.ap3-estate.services]]
+binding = "APP_VAULT"
+service = "ap3-estate-vault"
+entrypoint = "PersonAppVault"
+
 [[env.ap3-estate.services]]
 binding = "PERSON_ACCESS"
 service = "ap3-estate-private-agent"

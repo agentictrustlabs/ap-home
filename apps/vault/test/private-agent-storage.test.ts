@@ -15,7 +15,8 @@ import { createDemoVault } from '../src/vault.js';
 import { agenticKmsConfig } from '../src/akcs.js';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
-import { HomePrivateAgentVault } from '../src/private-agent-storage.js';
+import { HomePrivateAgentVault, PersonAppVault } from '../src/private-agent-storage.js';
+import { appAskDigest } from '@ap-home/shared/app-access';
 import { migratedD1 } from './support/d1.js';
 
 const address = (n: number) => ('0x' + String(n).repeat(40)) as Hex;
@@ -72,11 +73,14 @@ function setup(testChain = chainId, tenant = service.ESTATE_ID) {
       const keyId = keys.get(req.purpose);
       const address = req.purpose.slice('vault-kek:'.length);
       const privateStorage = req.aadContext.owner === 'eip155:' + testChain + ':' + address &&
-        /^(private-agent:0x[a-f0-9]{64}|vault:content\.artifact\.private-home\.[a-z]+\.[a-f0-9-]{36}|vault:content\.artifact\.private-app\.[a-z-]+\.[a-z-]+\/[A-Za-z0-9_.~/-]+)$/.test(req.aadContext.resource) &&
+        /^(private-agent:0x[a-f0-9]{64}|vault:content\.artifact\.private-home\.[a-z]+\.[a-f0-9-]{36})$/.test(req.aadContext.resource) &&
         req.aadContext.classification === 'secret.high';
       const contact = tenant === 'ap1-estate' && req.aadContext.owner === address &&
         ['vault:impact-profile','vault:archetype.assignment'].includes(req.aadContext.resource) && req.aadContext.classification === 'internal';
-      if (!keyId || (!privateStorage && !contact)) throw Error('bad context');
+      // Ring 0 spec 472: a person's ordinary Library records, the same before and after deployment.
+      const library = req.aadContext.owner === address && req.aadContext.classification === 'internal' &&
+        /^vault:content\.(catalog(\.root)?|artifact\.[a-z0-9-]+)$/.test(req.aadContext.resource);
+      if (!keyId || (!privateStorage && !contact && !library)) throw Error('bad context');
       const wrappedDataKey = random(), plaintextDataKey = random();
       wraps.set(wrappedDataKey, { keyId, aad, plaintextDataKey });
       return Response.json({ keyId, keyVersion: 1, protectionLevel: state.level, wrappedDataKey, plaintextDataKey });
@@ -881,38 +885,194 @@ for (const which of ['authorization', 'enrollment']) it('rechecks the ' + which 
   expect(removed).toBe(true);
 });
 
-it.for(Object.values(privateSignInHomes))('keeps an app’s records sealed in its own folder, versioned, bounded and tied to the enrollment at $estate (spec 471)', async ({ estate, chainId: chain, iss }, t) => {
+
+// Ring 0 spec 472. One app's folder of an undeployed person's ORDINARY Library, and the permission read with every record.
+async function libraryFixture(t: { onTestFinished(fn: () => void): void }, { estate, chainId: chain, iss }: { estate: string; chainId: number; iss: string }) {
   const f = setup(chain, estate); t.onTestFinished(() => f.sqlite.close());
-  const v = f.vault({ CHAIN_ID: String(chain) }), pin = { ...enrollment, plan: { ...enrollment.plan, chainId: chain } }, ref = accountDigest(pin);
-  expect(await v.put(owner, ref, pin)).toBe(true);
-  const expires = Math.floor(Date.now() / 1000) + 30;
-  // The permission itself is kept here first, and only for this Home's own origin and chain.
-  const permission = (over: object = {}) => ({ grant: { profile: 'ap-reserved-app-access-v1', iss, chainId: chain, owner, enrollment: ref,
-    initializationDigest: pin.plan.initializationDigest, method: 'email', controller: null, client_id: 'seed-bible-reader', app: '0x' + '77'.repeat(20),
-    folder: 'seed-bible', operations: ['record.read', 'record.save'], nonce: hash(9), created: expires - 60, expires: expires - 60 + 7 * 24 * 3600, ...over }, wrapper: '0x01' });
-  const keep = (p: object) => v.put(owner, accountDigest(p), p);
-  expect(await keep(permission({ iss: 'https://other.example' }))).toBe(false);
-  expect(await keep(permission({ chainId: chain + 1 }))).toBe(false);
-  expect(await keep(permission())).toBe(true);
-  const ask = (command: object, over: object = {}) => v.app({ owner, enrollment: ref, client_id: 'seed-bible-reader', folder: 'seed-bible', expires, command, ...over } as never);
-  const name = 'highlights/JHN/3.jsonld', text = 'For God so loved';
-  expect(await ask({ op: 'read', name })).toEqual({ op: 'read', record: null });
-  expect(await ask({ op: 'save', name, revision: 0, text })).toEqual({ op: 'save', record: { name, revision: 1 } });
-  expect(await ask({ op: 'save', name, revision: 0, text: 'other' })).toEqual({ refused: 'conflict' });
-  expect(await ask({ op: 'save', name, revision: 1, text: text + '!' })).toEqual({ op: 'save', record: { name, revision: 2 } });
-  expect(await ask({ op: 'read', name })).toEqual({ op: 'read', record: { name, revision: 2, text: text + '!' } });
-  expect(await ask({ op: 'list' })).toEqual({ op: 'list', records: [{ name, revision: 2 }] });
-  // Another app, another folder and another enrollment see nothing of it.
-  expect(await ask({ op: 'list' }, { client_id: 'seed-bible' })).toEqual({ op: 'list', records: [] });
-  expect(await ask({ op: 'read', name }, { folder: 'seed' })).toEqual({ op: 'read', record: null });
-  expect(await ask({ op: 'read', name }, { enrollment: hash(5) })).toBeNull();
-  expect(await ask({ op: 'read', name }, { expires: expires - 60 })).toBeNull();
+  const chainSays = { state: 'undeployed' as 'undeployed' | 'deployed' | 'unavailable', onState: undefined as (() => Promise<void> | void) | undefined, asked: 0 };
+  const env = { ...service, AKCS_TENANT_ID: estate, ESTATE_ID: estate, DB: f.db, CHAIN_ID: String(chain),
+    PRIVATE_AGENT_ACCOUNT: { verify: async () => true, async state() { chainSays.asked++; await chainSays.onState?.(); return chainSays.state; } } };
+  const gate = new HomePrivateAgentVault({} as ExecutionContext, env as never), door = new PersonAppVault({} as ExecutionContext, env as never);
+  const pin = { ...enrollment, plan: { ...enrollment.plan, chainId: chain } }, enrolledAt = accountDigest(pin);
+  expect(await gate.put(owner, enrolledAt, pin)).toBe(true);
+  const app = privateKeyToAccount(generatePrivateKey()), client_id = 'seed-bible-reader', folder = 'seed-bible';
+  const created = Math.floor(Date.now() / 1000) - 5;
+  const permission = (over: object = {}) => ({ grant: { profile: 'ap-reserved-app-access-v1', iss, chainId: chain, owner, enrollment: enrolledAt,
+    initializationDigest: pin.plan.initializationDigest, method: 'email', controller: null, client_id, app: app.address.toLowerCase(),
+    folder, operations: ['record.read', 'record.save'], nonce: hash(9), created, expires: created + 7 * 24 * 3600, ...over }, wrapper: '0x01' });
+  const allow = async (p = permission()) => {
+    const ref = accountDigest(p);
+    return await gate.put(owner, ref, p) && await gate.permitApp(owner, ref) ? ref : null;
+  };
+  const ask = async (ref: Hex, command: object, over: Record<string, unknown> = {}, key = app) => {
+    const terms = { iss, chainId: chain, owner, client_id, ref, at: Math.floor(Date.now() / 1000), bodyHash: hash(4), ...over };
+    return door.library({ ask: { ...terms, signature: await key.sign({ hash: appAskDigest(terms as never) }) }, command } as never);
+  };
+  const doc = async (id: string, text: string, version = 1, where = folder + '/highlights/JHN') => {
+    const bytesB64 = Buffer.from(text).toString('base64');
+    const commitment = '0x' + createHash('sha256').update(Buffer.from(bytesB64, 'base64')).digest('hex');
+    const shared = { id, kind: 'json-ld', name: '3.jsonld', source: 'blob', contentType: 'application/ld+json', version };
+    return { entry: { ...shared, folder: where, size: bytesB64.length, createdAt: 1, contentCommitment: commitment, grants: [] },
+      document: { ...shared, bytesB64, commitment } };
+  };
+  const key = selectVaultKeyProvider({ kmsKeyRef: akcsVaultKeyRef(owner), agenticKms: agenticKmsConfig({ ...service, AKCS_TENANT_ID: estate }) });
+  // The production ordinary vault adapter: what a deployed person's agent reads and writes with.
+  const ordinary = createDemoVault(f.db, key);
+  const library = () => f.sqlite.prepare("SELECT resource, rev, ciphertext_b64, classification FROM vault_objects WHERE owner_address=? AND resource LIKE 'vault:content.%' ORDER BY resource").all(owner);
+  return { ...f, gate, door, allow, ask, doc, permission, client_id, chainSays, ordinary, library, app };
+}
+
+it.for(Object.values(privateSignInHomes))('keeps an undeployed person’s notes as ordinary Library records that deployment leaves exactly as they are, at $estate (spec 472)', async (home, t) => {
+  const f = await libraryFixture(t, home), ref = (await f.allow())!;
+  expect(ref).toBeTruthy();
+  expect(await f.ask(ref, { op: 'read', ids: [] })).toEqual({ op: 'read', base: -1, entries: [], documents: {} });
+  const text = 'For God so loved', first = await f.doc('art-one', text);
+  expect(await f.ask(ref, { op: 'save', base: -1, ...first })).toEqual({ op: 'save' });
+  expect(await f.ask(ref, { op: 'read', ids: ['art-one'] })).toEqual({ op: 'read', base: 0, entries: [first.entry], documents: { 'art-one': first.document } });
+  // A second device that read before this save is told, and writes nothing.
+  expect(await f.ask(ref, { op: 'save', base: -1, ...await f.doc('art-two', 'other') })).toEqual({ refused: 'conflict' });
+  const second = await f.doc('art-one', text + '!', 2);
+  expect(await f.ask(ref, { op: 'save', base: 0, ...second })).toEqual({ op: 'save' });
+  // The ordinary form: the person's plain address, the ordinary names and class, nothing readable at rest.
+  const before = f.library();
+  expect(before.map(r => [r.resource, r.classification])).toEqual([['vault:content.artifact.art-one', 'internal'], ['vault:content.catalog', 'internal']]);
   expect(JSON.stringify([f.rows(), f.audit()])).not.toContain(text);
-  // Tampering with the stored version or moving the row to another name is refused, not served.
-  f.sqlite.prepare("UPDATE vault_objects SET resource=replace(resource,'JHN/3','JHN/4') WHERE resource LIKE '%JHN/3%'").run();
-  expect(await ask({ op: 'read', name: 'highlights/JHN/4.jsonld' })).toBeNull();
-  // The person's enrollment gone: no read, no list, no save.
-  f.sqlite.prepare("UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource LIKE 'private-agent:%'").run();
-  for (const c of [{ op: 'list' }, { op: 'read', name }]) expect(await ask(c)).toBeNull();
-  expect(await ask({ op: 'save', name: 'a', revision: 0, text })).not.toMatchObject({ op: 'save' });
+  // DEPLOYMENT. The path for undeployed accounts closes, and the ordinary vault opens the SAME rows: nothing moved.
+  f.chainSays.state = 'deployed';
+  expect(await f.ask(ref, { op: 'read', ids: [] })).toEqual({ refused: 'deployed' });
+  expect((await f.ordinary.read({ owner, resource: 'vault:content.catalog' }))?.data).toEqual([second.entry]);
+  expect((await f.ordinary.read({ owner, resource: 'vault:content.artifact.art-one' }))?.data).toEqual(second.document);
+  expect(f.library()).toEqual(before);
+  // And the deployed person goes on editing the same document.
+  await f.ordinary.write({ owner, resource: 'vault:content.artifact.art-one', data: { ...second.document, version: 3 } });
+  expect(f.library().map(r => r.rev)).toEqual([2, 1]);
+});
+
+it('stops at once when the person says stop, also in the middle of a save, and a stopped permission never comes back', async t => {
+  const f = await libraryFixture(t, Object.values(privateSignInHomes)[0]!), ref = (await f.allow())!;
+  const one = await f.doc('art-one', 'kept');
+  expect(await f.ask(ref, { op: 'save', base: -1, ...one })).toEqual({ op: 'save' });
+  const kept = f.library();
+  // The stop lands after the vault has checked everything and before it writes.
+  f.chainSays.onState = async () => { if (f.chainSays.asked === 2) await f.gate.stopApp(owner, f.client_id); };
+  f.chainSays.asked = 0;
+  expect(await f.ask(ref, { op: 'save', base: 0, ...await f.doc('art-two', 'late') })).toEqual({ refused: 'not_allowed' });
+  f.chainSays.onState = undefined;
+  expect(f.library()).toEqual(kept);
+  expect(await f.ask(ref, { op: 'read', ids: ['art-one'] })).toEqual({ refused: 'not_allowed' });
+  expect(await f.gate.permittedApps(owner)).toEqual([]);
+  // The signed record went with it: the same permission cannot be switched on again.
+  expect(await f.gate.permitApp(owner, ref)).toBe(false);
+  expect(await f.ask(ref, { op: 'read', ids: [] })).toEqual({ refused: 'not_allowed' });
+  // A new one, signed again, opens the same folder with the same notes in it.
+  const again = (await f.allow(f.permission({ nonce: hash(8) })))!;
+  expect(again).not.toBe(ref);
+  expect(await f.ask(ref, { op: 'read', ids: [] })).toEqual({ refused: 'not_allowed' });
+  expect(await f.ask(again, { op: 'read', ids: ['art-one'] })).toMatchObject({ op: 'read', documents: { 'art-one': one.document } });
+});
+
+it('opens nothing for another key, person, app, Home or time, after the last day, without the enrollment, or once an ordinary key is bound', async t => {
+  const home = Object.values(privateSignInHomes)[0]!, f = await libraryFixture(t, home), ref = (await f.allow())!, no = { refused: 'not_allowed' };
+  const read = { op: 'read', ids: [] }, now = Math.floor(Date.now() / 1000);
+  expect(await f.ask(ref, read, {}, privateKeyToAccount(generatePrivateKey()))).toEqual(no);
+  expect(await f.ask(ref, read, { owner: delegate })).toEqual(no);
+  expect(await f.ask(ref, read, { client_id: 'another-app' })).toEqual(no);
+  expect(await f.ask(hash(6), read)).toEqual(no);
+  expect(await f.ask(ref, read, { iss: 'https://other.example' })).toEqual(no);
+  expect(await f.ask(ref, read, { chainId: home.chainId + 1 })).toEqual(no);
+  expect(await f.ask(ref, read, { at: now - 61 })).toEqual(no);
+  // A permission the gate never sealed as this person's is not one.
+  expect(await f.gate.permitApp(owner, hash(6))).toBe(false);
+  expect(await f.gate.permitApp(delegate, ref)).toBe(false);
+  expect(await f.ask(ref, read)).toMatchObject({ op: 'read' });
+  f.chainSays.state = 'unavailable';
+  expect(await f.ask(ref, read)).toEqual({ refused: 'unavailable' });
+  f.chainSays.state = 'undeployed';
+  const sql = (q: string, ...a: unknown[]) => f.sqlite.prepare(q).run(...(a as never[]));
+  sql('UPDATE app_permissions SET expires=?', now - 1);
+  expect(await f.ask(ref, read)).toEqual(no);
+  sql('UPDATE app_permissions SET expires=?', now + 600);
+  sql(`INSERT INTO vault_key_bindings (owner_address,server_id,vault_id,kms_key_ref,allowed_resources,classification_ceiling,ops,
+    expires_at,authorization_json,authorization_hash) VALUES (?,'other','other','other','[]','internal','[]','old','{}','hash')`, owner);
+  expect(await f.ask(ref, read)).toEqual(no);
+  sql('DELETE FROM vault_key_bindings');
+  expect(await f.ask(ref, read)).toMatchObject({ op: 'read' });
+  sql("UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource LIKE 'private-agent:%' AND resource<>?", 'private-agent:' + ref);
+  expect(await f.ask(ref, read)).toEqual(no);
+  expect(await f.ask(ref, { op: 'save', base: -1, ...await f.doc('art-one', 'x') })).toEqual(no);
+  expect(f.library()).toEqual([]);
+});
+
+it('never shows or changes anything of the person’s outside the app’s folder', async t => {
+  const f = await libraryFixture(t, Object.values(privateSignInHomes)[0]!), ref = (await f.allow())!, no = { refused: 'not_allowed' };
+  // Their own document, and a folder that only looks like the app's.
+  const own = await f.doc('art-own', 'my private journal', 1, 'journal'), near = await f.doc('art-near', 'x', 1, 'seed-bible-other');
+  await f.ordinary.write({ owner, resource: 'vault:content.catalog', data: [own.entry, near.entry] });
+  await f.ordinary.write({ owner, resource: 'vault:content.artifact.art-own', data: own.document });
+  expect(await f.ask(ref, { op: 'read', ids: ['art-own', 'art-near'] })).toEqual({ op: 'read', base: 0, entries: [], documents: {} });
+  const mine = await f.doc('art-mine', 'a note');
+  const save = (d: { entry: object; document: object }, base = 0) => f.ask(ref, { op: 'save', base, ...d });
+  // Over their document, into another folder, out of the folder, as a folder, public, with a grant, the wrong text.
+  expect(await save(await f.doc('art-own', 'taken', 2))).toEqual(no);
+  expect(await save(await f.doc('art-x', 'x', 1, 'journal'))).toEqual(no);
+  expect(await save(await f.doc('art-x', 'x', 1, 'seed-bible/../journal'))).toEqual(no);
+  expect(await save({ ...mine, entry: { ...mine.entry, isFolder: true } })).toEqual(no);
+  expect(await save({ ...mine, entry: { ...mine.entry, accessPolicy: 'public' } })).toEqual(no);
+  expect(await save({ ...mine, entry: { ...mine.entry, grants: [{ to: delegate }] } })).toEqual(no);
+  expect(await save({ ...mine, entry: { ...mine.entry, bytesB64: 'AAAA' } })).toEqual(no);
+  expect(await save({ ...mine, document: { ...mine.document, bytesB64: Buffer.from('another').toString('base64') } })).toEqual(no);
+  expect(await save({ ...mine, entry: { ...mine.entry, id: 'art-other' } })).toEqual(no);
+  expect(await save({ ...mine, entry: { ...mine.entry, version: 7 }, document: { ...mine.document, version: 7 } })).toEqual(no);
+  expect(await save(mine)).toEqual({ op: 'save' });
+  // Theirs is exactly as it was, beside the app's one.
+  expect((await f.ordinary.read({ owner, resource: 'vault:content.catalog' }))?.data).toEqual([own.entry, near.entry, mine.entry]);
+  expect((await f.ordinary.read({ owner, resource: 'vault:content.artifact.art-own' }))?.data).toEqual(own.document);
+  // A paged index is the ordinary path's alone.
+  await f.ordinary.write({ owner, resource: 'vault:content.catalog.root', data: { active: true } });
+  expect(await f.ask(ref, { op: 'read', ids: [] })).toEqual({ refused: 'unavailable' });
+});
+
+it('carries an app’s ask from the person’s agent to their vault and back: the whole path, with the real Library code on both sides of deployment', async t => {
+  const home = Object.values(privateSignInHomes).find(h => h.estate === 'ap1-estate')!, f = await libraryFixture(t, home), ref = (await f.allow())!;
+  const { appLibraryAsk } = await import(/* @vite-ignore */ new URL('../../agent-runtime/src/app-library.ts', import.meta.url).href);
+  const { libraryInvoker } = await import(/* @vite-ignore */ new URL('../../agent-runtime/src/library-tools.ts', import.meta.url).href);
+  const env = { ESTATE_ID: home.estate, CHAIN_ID: String(home.chainId), APP_VAULT: f.door,
+    APP_STEPS: JSON.stringify({ [f.app.address.toLowerCase()]: ['library.file.read@seed-bible', 'library.files.list@seed-bible', 'library.file.save@seed-bible'] }) };
+  const ask = async (toolId: string, args: object) => {
+    const raw = JSON.stringify({ method: 'harness.ask', nonce: crypto.randomUUID(), addressee: owner, message: 'keep my note', plan: { steps: [{ toolId, args }] }, rowsOnly: true });
+    const terms = { iss: home.iss, chainId: home.chainId, owner, client_id: f.client_id, ref, at: Math.floor(Date.now() / 1000),
+      bodyHash: keccak256(new TextEncoder().encode(raw)) };
+    const token = Buffer.from(JSON.stringify({ ...terms, signature: await f.app.sign({ hash: appAskDigest(terms) }) })).toString('base64url');
+    const res: Response = await appLibraryAsk(new Headers({ authorization: 'AP-App-Access ' + token }), raw, env, async () => true);
+    const out = await res.json() as { ok: boolean; error?: string; reply?: { results: Array<{ result: Record<string, any> }> } };
+    return out.ok ? out.reply!.results[0]!.result : out;
+  };
+  const at = { folder: 'seed-bible/annotations/JHN', name: '3.jsonld' }, note = '{"@graph":[{"text":"born again"}]}';
+  expect(await ask('library.file.read', at)).toMatchObject({ read: false, refused: expect.stringContaining('no document named') });
+  const saved = await ask('library.file.save', { ...at, text: note, kind: 'json-ld', contentType: 'application/ld+json' });
+  expect(saved).toMatchObject({ saved: true, file: { version: 1, ...at } });
+  expect(await ask('library.file.read', at)).toMatchObject({ read: true, text: note, file: { id: saved.file.id, version: 1 } });
+  expect(await ask('library.file.save', { ...at, text: note + ' ', kind: 'json-ld' })).toMatchObject({ saved: true, file: { id: saved.file.id, version: 2 } });
+  expect(await ask('library.files.list', { folder: 'seed-bible', max: 100 })).toMatchObject({ count: 1 });
+  const before = f.library();
+  expect(before).toHaveLength(2);
+
+  // The person stops the app: the next ask gets nothing. They allow it again: the note is where it was.
+  await f.gate.stopApp(owner, f.client_id);
+  expect(await ask('library.file.read', at)).toEqual({ ok: false, error: 'not_allowed' });
+  expect(await ask('library.file.save', { ...at, text: 'after the stop' })).toEqual({ ok: false, error: 'not_allowed' });
+  expect(f.library()).toEqual(before);
+
+  // The account is deployed. Their agent's ordinary Library, over the ordinary vault, reads the same document, at the
+  // same version, from the same rows, and saves its next version. Nothing was copied.
+  f.chainSays.state = 'deployed';
+  const ordinary = libraryInvoker({
+    readSubjectRecord: async (o: string, type: string) => (await f.ordinary.read({ owner: o, resource: 'vault:' + type }))?.data ?? null,
+    writeSubjectRecord: async (o: string, type: string, data: unknown) => { await f.ordinary.write({ owner: o, resource: 'vault:' + type, data }); return { ok: true }; },
+  }, owner, owner);
+  const ctx = { step: { toolId: 'library.file.save', args: {} }, index: 0, intent: { goal: '' } };
+  expect(await ordinary('library.file.read', at, ctx)).toMatchObject({ read: true, text: note + ' ', file: { id: saved.file.id, version: 2 } });
+  expect(f.library()).toEqual(before);
+  expect(await ordinary('library.file.save', { ...at, id: saved.file.id, text: 'edited after deployment' }, ctx)).toMatchObject({ saved: true, file: { id: saved.file.id, version: 3 } });
+  expect(f.library().map(r => r.resource)).toEqual(before.map(r => r.resource));
 });

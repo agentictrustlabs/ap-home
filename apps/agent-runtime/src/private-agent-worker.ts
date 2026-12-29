@@ -2,8 +2,6 @@
 // a deployment port, a raw signing endpoint or a caller-selected object ID.
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { checkedPersonReply, personInteraction, type PersonAccessGate as PersonAccess, type PersonInteraction } from '@ap-home/shared/person-access';
-import { appRecordRequest, type AppCarryRequest, type AppRecordReply, type AppRecordRequest, type ReservedAppRecords } from '@ap-home/shared/app-access';
-import { appRequestIsSigned } from './reserved-apps.js';
 import type { PrivateAgentGate } from '@ap-home/shared/private-agent';
 import { createPrivateAgentGate } from './private-agent-gate.js';
 import { pinnedEpoch } from './private-agent-reader.js';
@@ -25,7 +23,7 @@ const station = 'private-personal-agents-v1';
 type Query<K extends keyof PrivateAgentGate> = Parameters<NonNullable<PrivateAgentGate[K]>>[0];
 
 export class PrivateAgentDO extends DurableObject<Env> {
-  #gate: PrivateAgentGate & PersonAccess & ReservedAppRecords;
+  #gate: PrivateAgentGate & PersonAccess;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     if (!ctx.id.equals(env.PRIVATE_AGENTS.idFromName(station))) throw Error('private_agent_station');
@@ -45,8 +43,6 @@ export class PrivateAgentDO extends DurableObject<Env> {
   workspace(q: Query<'workspace'>) { return this.#gate.workspace!(q); }
   interact(q: PersonInteraction) { return this.#gate.interact(q); }
   apps(q: Query<'apps'>) { return this.#gate.apps!(q); }
-  appRecord(q: AppRecordRequest) { return this.#gate.appRecord(q); }
-  appCarry(q: AppCarryRequest) { return this.#gate.appCarry(q); }
   open(q: Query<'open'>) { return this.#gate.open(q); }
   state(q: Query<'state'>) { return this.#gate.state(q); }
   act(q: Query<'act'>) { return this.#gate.act(q); }
@@ -68,16 +64,7 @@ export default class HomePrivateAgent extends WorkerEntrypoint<Env> implements P
 }
 
 // Bound to the person runtime only. It cannot mint a login or read archives.
-export class PersonAccessGate extends WorkerEntrypoint<Env> implements PersonAccess, ReservedAppRecords {
-  // Spec 471. Unsigned traffic stops here: the station also serves every private sign-in. It checks everything again.
-  async appRecord(raw: AppRecordRequest): Promise<AppRecordReply | null> {
-    try {
-      const q = appRecordRequest.parse(raw);
-      return await appRequestIsSigned(q, this.env.PRIVATE_APPS, Math.floor(Date.now() / 1000))
-        ? await this.env.PRIVATE_AGENTS.getByName(station).appRecord(q) : { refused: 'not_allowed' };
-    } catch { return null; }
-  }
-  appCarry(q: AppCarryRequest) { return this.env.PRIVATE_AGENTS.getByName(station).appCarry(q); }
+export class PersonAccessGate extends WorkerEntrypoint<Env> implements PersonAccess {
   async interact(q: PersonInteraction) {
     try {
       const input = personInteraction.parse(q);

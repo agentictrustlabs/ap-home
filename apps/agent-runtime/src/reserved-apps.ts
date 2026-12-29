@@ -1,17 +1,12 @@
-// Spec 471 step 2. The one place that accepts a `reserved-app-access` permission, inside the private gate.
-//
-// Approval: the person's current Home session, a one-use review, their initial credential's signature over the exact
-// terms, checked through the undeployed account (ERC-6492), sealed in their vault.
-// Use: the app's registered key signs every request. The gate reads the permission's row and the chain's answer
-// ("no code at this address") on EVERY request. A withdrawn, expired, unregistered or deployed one gets nothing.
+// Spec 471 step 2, Ring 0 spec 472. Where a person allows an app, and stops it: part of their Home's sign-in, not of the
+// app's path. The person's current Home session, a one-use review and their initial credential's signature over the exact
+// terms, checked through the undeployed account (ERC-6492). The permission is then a record in their vault. The app never
+// comes here: it asks their agent (`app-library.ts`), and the vault reads the permission with every record.
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
-import {
-  APP_ACCESS_SECONDS, APP_CONTINUE_SECONDS, APP_REQUESTS_PER_MINUTE, APP_REQUEST_SECONDS, appAccess, appAccessDigest, appAccessGrant,
-  appAccessQuery, appCarryRequest, appRecordRequest, appRequestDigest, checkedAppRecordReply, reservedApps,
-  type AppAccessReply, type AppCarryRequest, type AppRecordReply, type AppRecordRequest, type ReservedAppRecords,
-} from '@ap-home/shared/app-access';
+import { APP_ACCESS_SECONDS, APP_CONTINUE_SECONDS, appAccess, appAccessDigest, appAccessGrant, appAccessQuery, reservedApps,
+  type AppAccessReply } from '@ap-home/shared/app-access';
 import type { PrivateAgentGate, descriptor, enrolled } from '@ap-home/shared/private-agent';
-import { recoverAddress, recoverMessageAddress, toHex, type Hex } from 'viem';
+import { recoverMessageAddress, toHex, type Hex } from 'viem';
 import type { z } from 'zod';
 import type { PrivateAgentPorts } from './private-agent-gate.js';
 import type { privateAgentLedger } from './private-agent-ledger.js';
@@ -28,20 +23,12 @@ interface Gate {
   controller(plan: Plan): Controller;
 }
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
-const refused = (why: Extract<AppRecordReply, { refused: string }>['refused']): AppRecordReply => ({ refused: why });
 
-/** Is this the registered app, asking now? Needs no storage, so the runtime's binding asks it before the one shared gate
- *  is woken. The gate asks it again. */
-export async function appRequestIsSigned(q: AppRecordRequest, installed: string | undefined, now: number): Promise<boolean> {
-  const app = installed ? reservedApps.parse(JSON.parse(installed)).find(a => a.client_id === q.client_id) : undefined;
-  if (!app || Math.abs(now - q.at) > APP_REQUEST_SECONDS) return false;
-  const { signature, ...request } = q;
-  return (await recoverAddress({ hash: appRequestDigest(request), signature })).toLowerCase() === app.key;
-}
-
-export function reservedAppAccess(p: PrivateAgentPorts, gate: Gate): ReservedAppRecords & { apps: NonNullable<PrivateAgentGate['apps']> } {
+export function reservedAppAccess(p: PrivateAgentPorts, gate: Gate): { apps: NonNullable<PrivateAgentGate['apps']> } {
   const { issuer: iss, chainId, now, vault, reader } = p;
   const { ledger, account, sessionId, load, wrap } = gate;
+  // Called on the binding itself: a service binding's methods have no life apart from it.
+  const store = { permitApp: (o: Hex, r: Hex) => vault.permitApp!(o, r), permittedApps: (o: Hex) => vault.permittedApps!(o), stopApp: (o: Hex, c: string) => vault.stopApp!(o, c) };
   const installed = p.apps ? reservedApps.parse(JSON.parse(p.apps)) : [];
   const policy = (id: string) => installed.find(a => a.client_id === id) ?? null;
   const scopeOf = (owner: Hex, client: string) => digest({ account: account(owner), app: client });
@@ -52,17 +39,23 @@ export function reservedAppAccess(p: PrivateAgentPorts, gate: Gate): ReservedApp
       if (at.iss !== iss || at.chainId !== chainId) return null;
       const { agent } = q, me = account(agent), id = sessionId(agent, q.session), pin = ledger.pin(me);
       if (!pin || !ledger.session(id, me, pin.plan as Hex)) return null;
-      // Withdrawing and listing need no chain, no vault and no registration: an outage must not keep an app in.
-      if (q.op === 'withdraw') { ledger.withdrawApp(scopeOf(agent, q.client_id)); return { op: q.op }; }
-      if (q.op === 'list') return { op: q.op, owner: agent, apps: ledger.apps(me).map(r => ({
-        client_id: String(r.client), name: policy(String(r.client))?.name ?? null, expires: Number(r.expires) })) };
+      // Withdrawing and listing need no chain and no registration. The review goes first, so an approval on its way
+      // cannot outlive this. If the vault cannot be reached the person is told, and nothing of theirs is open either.
+      if (q.op === 'withdraw') {
+        ledger.dropReview(scopeOf(agent, q.client_id));
+        await store.stopApp(agent, q.client_id);
+        // Said only once the vault itself shows it stopped.
+        return (await store.permittedApps(agent)).some(r => r.client_id === q.client_id) ? null : { op: q.op };
+      }
+      if (q.op === 'list') return { op: q.op, owner: agent, apps: (await store.permittedApps(agent)).filter(r => r.enrollment === pin.plan)
+        .map(r => ({ client_id: r.client_id, name: policy(r.client_id)?.name ?? null, expires: r.expires })) };
 
       const app = policy(q.client_id), scope = scopeOf(agent, q.client_id);
-      if (!app || !vault.app || app.key === agent) return null;
+      if (!app || app.key === agent) return null;
       if (q.op === 'continue') {
-        const given = () => ledger.givenApp(scope, me, app.key), access = given();
-        if (!access || access.expires < now() + APP_CONTINUE_SECONDS || await reader.state(agent) !== 'undeployed' ||
-            !ledger.session(id, me, pin.plan as Hex) || given()?.ref !== access.ref) return null;
+        const given = async () => (await store.permittedApps(agent)).find(r => r.client_id === app.client_id && r.app === app.key && r.enrollment === pin.plan);
+        const [access, state] = await Promise.all([given(), reader.state(agent)]);
+        if (!access || access.expires < now() + APP_CONTINUE_SECONDS || state !== 'undeployed' || !ledger.session(id, me, pin.plan as Hex)) return null;
         return { op: q.op, ref: access.ref, client_id: app.client_id, app: app.key, owner: agent, expires: access.expires };
       }
       const active = await load(agent);
@@ -106,48 +99,12 @@ export function reservedAppAccess(p: PrivateAgentPorts, gate: Gate): ReservedApp
       const record = appAccess.parse({ grant, wrapper: wrap(plan, signature) }), ref = digest(record);
       if (await reader.verify({ plan, purpose: 'delegation-grant', digest: signed, wrapper: record.wrapper }) !== true ||
           !current() || !await vault.put(agent, ref, record) || await reader.state(agent) !== 'undeployed' ||
-          !ledger.enableApp(id, me, active.ref, scope, grant.nonce, app.client_id, ref, app.key, grant.expires)) return null;
+          !await store.permitApp(agent, ref)) return null;
+      // Stopped or signed out while this was being signed: the person's stop wins.
+      if (!ledger.finishApp(id, me, active.ref, scope, grant.nonce)) { await store.stopApp(agent, app.client_id); return null; }
       return { op: q.op, ref, client_id: app.client_id, app: app.key, owner: agent, expires: grant.expires };
     } catch { return null; }
   }
 
-  async function appRecord(raw: unknown): Promise<AppRecordReply | null> {
-    try {
-      const q = appRecordRequest.parse(raw);
-      const app = policy(q.client_id);
-      // One answer for every way of not being allowed. An app that cannot sign learns nothing about the person.
-      if (q.iss !== iss || q.chainId !== chainId || !app || !vault.app ||
-          !await appRequestIsSigned(q, p.apps, now())) return refused('not_allowed');
-      const { owner, command } = q, me = account(owner), scope = scopeOf(owner, app.client_id);
-      const live = () => ledger.app(scope, me, q.ref, app.key);
-      const access = live();
-      if (!access) return refused('not_allowed');
-      if (!ledger.useApp(scope, APP_REQUESTS_PER_MINUTE)) return refused('busy');
-      const ask = () => vault.app!({ owner, enrollment: access.plan, client_id: app.client_id, folder: app.folder,
-        expires: Math.min(access.expires, now() + 60), command });
-      // A read is asked for beside the chain and released only if the chain agrees. A save waits for the chain.
-      const reading = command.op === 'save' ? null : ask().catch(() => null);
-      const state = await reader.state(owner);
-      if (state !== 'undeployed') return refused(state === 'deployed' ? 'deployed' : 'unavailable');
-      if (!live()) return refused('not_allowed');
-      const answer = checkedAppRecordReply(command, await (reading ?? ask()));
-      if (!live()) return refused('not_allowed');
-      return answer ?? refused('unavailable');
-    } catch { return refused('unavailable'); }
-  }
-
-  // The runtime verified the deployed account's own revocable delegation to `app` before calling this. Reads only.
-  async function appCarry(raw: AppCarryRequest): Promise<AppRecordReply | null> {
-    try {
-      const q = appCarryRequest.parse(raw), app = policy(q.client_id);
-      if (q.iss !== iss || q.chainId !== chainId || !app || app.key !== q.app || !vault.app) return refused('not_allowed');
-      // Someone who never had a private account here has nothing to carry. That is an answer, not a failure.
-      if (!ledger.pin(account(q.owner))) return q.command.op === 'list' ? { op: 'list', records: [] } : { op: 'read', record: null };
-      const active = await load(q.owner, 'deployed');
-      if (!active) return refused('unavailable');
-      return checkedAppRecordReply(q.command, await vault.app({ owner: q.owner, enrollment: active.ref,
-        client_id: app.client_id, folder: app.folder, expires: now() + 60, command: q.command })) ?? refused('unavailable');
-    } catch { return refused('unavailable'); }
-  }
-  return { apps, appRecord, appCarry };
+  return { apps };
 }

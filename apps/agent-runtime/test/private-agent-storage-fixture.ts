@@ -6,6 +6,7 @@ import { keccak256, parseErc6492Signature, recoverMessageAddress, toHex, type He
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import type { PersonCommand } from '@ap-home/shared/person-access';
 import type { PrivateAgentAction } from '@ap-home/shared/private-agent';
+import { appAccess, type AppPermission } from '@ap-home/shared/app-access';
 import { createPrivateAgentGate, type PrivateAgentPorts } from '../src/private-agent-gate.js';
 import { privateAgentStorage } from '../src/private-agent-storage.js';
 import { privateCustodyPort, messageFor, settings, type AccountService } from '../src/private-agent-ap1.js';
@@ -18,7 +19,7 @@ export const displayName = 'Maya • editorial team';
 export { settings };
 export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault'], workspace?: PrivateAgentPorts['workspace'], apps?: string) {
   const sql = testMembershipSql(() => db);
-  const state = { deployed: false, tamper: '', interrupt: undefined as undefined | (() => void), offset: 0 };
+  const state = { vaultDown: false, deployed: false, tamper: '', interrupt: undefined as undefined | (() => void), offset: 0 };
   const now = () => Math.floor(Date.now() / 1000) + state.offset;
   const keys = new Map([owner, actor].map(id => [id as Hex, privateKeyToAccount(generatePrivateKey())]));
   const subjects = new Map([owner, actor].map(id => [random().slice(2), id as Hex]));
@@ -46,7 +47,7 @@ export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']
         signer.toLowerCase() === plan.factoryCalldata;
     },
   };
-  const rows = new Map<string, object>();
+  const rows = new Map<string, object>(), permitted = new Map<string, AppPermission>();
   const vault: PrivateAgentPorts['vault'] = {
     async put(account, id, data) {
       if (rows.has(account + id)) return false;
@@ -58,6 +59,18 @@ export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']
       if (data && 'displayName' in data && state.tamper) return { ...data, [state.tamper]: '0x1234' };
       return data;
     },
+    // The vault's own list of app permissions (Ring 0 spec 472), as the real one keeps it: one per person and app.
+    async permitApp(account, ref) {
+      const p = appAccess.safeParse(rows.get(account + ref)).data;
+      if (!p || state.vaultDown) return false;
+      permitted.set(account + p.grant.client_id, { client_id: p.grant.client_id, ref, app: p.grant.app, enrollment: p.grant.enrollment, expires: p.grant.expires });
+      return true;
+    },
+    async permittedApps(account) {
+      if (state.vaultDown) throw Error('down');
+      return [...permitted].filter(([k, r]) => k.startsWith(account) && r.expires > now()).map(([, r]) => r);
+    },
+    async stopApp(account, client) { if (state.vaultDown) throw Error('down'); permitted.delete(account + client); },
   };
   const storage = privateAgentStorage({ PRIVATE_AGENT_VAULT: realVault ?? vault }, sql, settings, service, now);
   const gate = createPrivateAgentGate({ ...settings, reader: service, custodian: privateCustodyPort(service),
@@ -87,5 +100,5 @@ export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']
     const { grant, expires } = released.record;
     return { member, q: { grant, expires, owner, actor } as const, read: () => recipient({ action: 'read', owner, grant }) };
   }
-  return { state, issue, resource: storage.resource, open, person, service, gate, owner, actor, rows, vault } as const;
+  return { state, issue, resource: storage.resource, open, person, service, gate, owner, actor, rows, vault, permitted } as const;
 }

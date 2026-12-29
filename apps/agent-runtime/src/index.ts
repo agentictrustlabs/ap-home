@@ -1,5 +1,6 @@
 import { networkSite } from '@ap-home/shared/network-mandate';
-import { appCarry, appRecords, boundedText } from './app-access-routes.js';
+import { appLibraryAsk } from './app-library.js';
+import { APP_ASK_SCHEME } from '@ap-home/shared/app-access';
 import { receiptOf } from './receipt.js';
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
 import { askRelay, type FederationRelay } from './relay-nudge.js';
@@ -468,7 +469,9 @@ export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberHom
   INFERENCE_APP_KEY?: string;
   /** Spec 434 §10.2 — the estate's heartbeat to its town: the one token the town holds; the estate's id as the town lists it. */
   TOWN_HEARTBEAT_TOKEN?: string;
-  PERSON_ACCESS?: import('@ap-home/shared/person-access').PersonAccessGate & Partial<import('@ap-home/shared/app-access').ReservedAppRecords>;
+  PERSON_ACCESS?: import('@ap-home/shared/person-access').PersonAccessGate;
+  /** Ring 0 spec 472: the Library of a person whose account is not deployed, for an app they allowed. */
+  APP_VAULT?: import('@ap-home/shared/app-access').PersonAppLibrary;
   ESTATE_ID?: string;
   /** From the declaration: whether demo people may act here. */
   DEMO_PERSONAS_ENABLED?: string;
@@ -1340,8 +1343,8 @@ app.use('*', async (c, next) => {
   // It is not a signing oracle: one canonical body, never a caller-supplied digest.
   // Spec 395 — the public provenance projection takes no credentials and returns only anchored digests: no CSRF, like the attestation.
   if (c.req.path === '/peer-attest' || c.req.path === '/provenance/public') return next();
-  // Spec 471 — an app's own key signs the exact request; there is no cookie to defend. The private gate decides.
-  if (c.req.path === '/app-access/records') return next();
+  // Ring 0 spec 472 — an app's own key signs the exact ask of a person whose account is not deployed: no cookie to defend.
+  if (c.req.path === '/harness/ask' && (c.req.header('authorization') ?? '').startsWith(APP_ASK_SCHEME + ' ')) return next();
   // Spec 400 W1b — a runtime's two moves on a pairing code: no browser, no cookie; the code is the credential and
   // the custodian's own object decides (single use, minutes-lived, first key wins).
   if (c.req.path === '/runtime/pair/claim' || c.req.path === '/runtime/pair/take') return next();
@@ -2154,6 +2157,16 @@ async function principalFromAppDelegation(c: Context<{ Bindings: Env }>, raw: st
   return verifyAppDelegation(c.env, c.req.url, auth, raw);
 }
 
+/** Spend one signed ask, once, on the object of the agent it is addressed to. */
+async function claimAssertion(env: Env, agent: string, digest: string, expiresAt: number): Promise<boolean> {
+  const who = String(agent).toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(who)) return false;
+  const stub = env.A2A_TASKS.get(env.A2A_TASKS.idFromName(who));
+  const res = await stub.fetch(new Request('https://a2a-task-do/internal/harness-run/assertion-claim', { method: 'POST', headers: internalHeaders(env as never, { 'content-type': 'application/json' }), body: JSON.stringify({ digest, expiresAt }) }));
+  const out = (await res.json().catch(() => ({}))) as { ok?: boolean; claimed?: boolean };
+  return out.ok === true && out.claimed === true;
+}
+
 /** Spec 397 — the verification itself, so a ROUTED hop (spec 366) can present the same evidence to the subject's
  *  agent: `claimOn` names whose object spends the assertion — the asserting person's own by default, the RECEIVER's
  *  for a forwarded credential (one hop per receiver, never a replay to the same one). */
@@ -2175,15 +2188,7 @@ async function verifyAppDelegation(env: Env, url: string, auth: string, raw: str
     },
     verifyDelegationSig: async (d) => verifySignatureClassified(deps, { signer: d.delegator, digest: hashDelegation(d, chainId, dm), signature: d.signature }, { usv: validator }),
     isRevoked: async (d) => (await deps.readContract({ address: dm, abi: IS_REVOKED_ABI_FOR_STANDING, functionName: 'isRevoked', args: [hashDelegation(d, chainId, dm)] })) === true,
-    claim: async (digest, expiresAt) => {
-      const a = parseSessionAuthorization(auth);
-      const who = String(claimOn ?? a?.agent ?? '').toLowerCase();
-      if (!/^0x[0-9a-f]{40}$/.test(who)) return false;
-      const stub = env.A2A_TASKS.get(env.A2A_TASKS.idFromName(who));
-      const res = await stub.fetch(new Request('https://a2a-task-do/internal/harness-run/assertion-claim', { method: 'POST', headers: internalHeaders(env as never, { 'content-type': 'application/json' }), body: JSON.stringify({ digest, expiresAt }) }));
-      const out = (await res.json().catch(() => ({}))) as { ok?: boolean; claimed?: boolean };
-      return out.ok === true && out.claimed === true;
-    },
+    claim: async (digest, expiresAt) => claimAssertion(env, String(claimOn ?? parseSessionAuthorization(auth)?.agent ?? ''), digest, expiresAt),
     onRefused: (reason, who) => console.warn(`[harness/ask] app delegation refused for ${who ?? '?'}: ${reason}`),
   });
   const p = await principal(new Request(url, { method: 'POST', headers: { authorization: auth, 'content-type': 'application/json' }, body: raw }));
@@ -2194,18 +2199,6 @@ async function verifyAppDelegation(env: Env, url: string, auth: string, raw: str
   if (!wrapped) return {ok:false,status:401,error:'an app ask requires a session delegate'};
   return { ok: true, sa, caip: `eip155:${chainId}:${sa}`, app: true, delegate: wrapped.wire.delegate.toLowerCase() };
 }
-
-// Spec 471 step 2 — an app's records for a person whose account is not deployed. The private gate verifies everything.
-app.post('/app-access/records', (c) => appRecords(c.req.raw, c.env.PERSON_ACCESS));
-// …and, once the account IS deployed, what the app kept before: read under the person's own revocable delegation.
-app.post('/app-access/carry', async (c) => {
-  const raw = await boundedText(c.req.raw);
-  if (raw === null) return c.json({ ok: false, error: 'invalid_request' }, 400);
-  const who = await principalFromAppDelegation(c, raw);
-  if (!who) return c.json({ ok: false, error: 'an A2A-Session app delegation is required' }, 401);
-  if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
-  return appCarry(raw, { owner: who.sa, app: (who as { delegate: string }).delegate }, c.env);
-});
 
 /** Spec 397 W3 — WHO IS ASKING on the ask surface's READ routes (records, runs, progress): the person's Home session
  *  in the body, or the person THROUGH A CLIENT (an `A2A-Session` assertion over their ask-as-me wire, bound to this
@@ -6077,6 +6070,9 @@ app.post('/harness/ask', async (c) => {
   const receivedAt = Date.now(); // Spec 390 W3 — the request's arrival, on the record: what came before the loop is one honest span
   const marks = runMarks(); // — and, itemised, what the runtime awaited before and after it (record.marks → child spans)
   const rawAsk = await c.req.text();
+  // Ring 0 spec 472 — the same ask, for a person whose account is not deployed: signed by the app they allowed.
+  const undeployed = await appLibraryAsk(c.req.raw.headers, rawAsk, c.env, (owner, digest, expiresAtMs) => claimAssertion(c.env, owner, digest, expiresAtMs));
+  if (undeployed) return undeployed;
   const body = ((): Record<string, unknown> | null => { try { return JSON.parse(rawAsk) as Record<string, unknown>; } catch { return null; } })() as {
     session?: string; addressee?: Address; message?: string; presented?: DelegationWireV1 | DelegationWireV1[] | null;
     supplied?: HarnessRunInput['supplied']; approvals?: HarnessRunInput['approvals']; runRef?: string;
