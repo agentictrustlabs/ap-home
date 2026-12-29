@@ -15,11 +15,16 @@
 //     (`credential.receive`): a validator's confirmation of the organization's Secretary of State registration. It is
 //     shown ON the registration badge it confirms (same registration number), or alone when that badge is not held.
 
+import { ACCOUNT_EMAIL_HOLDER_RECORD } from '@ap-home/shared/account-email';
+import { ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
+
 export const RELATIONSHIP_CREDENTIAL_PREFIX = 'relationships.credential:' as const;
 export const RELATIONSHIP_REVOCATION_PREFIX = 'relationships.revocation:' as const;
 export const ANONYMOUS_CREDENTIAL_PREFIX = 'credential.anonymous:' as const;
 export const RECEIVED_CREDENTIAL_PREFIX = 'credential.received:' as const;
 const ORGANIZATION_RECEIPT_PREFIX = 'credential.received:organization:';
+/** Records with a card of their own above this list. Only their own ceremony may read them, so this list never asks. */
+const OWN_CARD_RECORDS: ReadonlySet<string> = new Set([ACCOUNT_EMAIL_HOLDER_RECORD, ESTATE_CREDENTIAL_TYPE_NAMES.name.holderRecord]);
 
 /** A second party's confirmation of what a badge states. */
 export interface BadgeValidation {
@@ -54,7 +59,7 @@ export interface Badge {
 /** Only the record families that can hold a credential — what the page asks the vault to read in full. */
 export function isCredentialRecordType(recordType: string): boolean {
   return recordType.startsWith(RELATIONSHIP_CREDENTIAL_PREFIX) || recordType.startsWith(ANONYMOUS_CREDENTIAL_PREFIX)
-    || (recordType.startsWith(RECEIVED_CREDENTIAL_PREFIX) && !recordType.startsWith(ORGANIZATION_RECEIPT_PREFIX));
+    || (recordType.startsWith(RECEIVED_CREDENTIAL_PREFIX) && !recordType.startsWith(ORGANIZATION_RECEIPT_PREFIX) && !OWN_CARD_RECORDS.has(recordType));
 }
 
 /** Spec 470. A private listing identifies a record only. Never fetch its standing
