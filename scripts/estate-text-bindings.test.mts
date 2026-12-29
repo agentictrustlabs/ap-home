@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { REQUIRED_SECRETS, TEXT_BINDING_FAIL, TEXT_BINDING_LIMIT, TEXT_BINDING_WARN, readDeclarations, textBindingFinding, wranglerVars } from './estate-shape.mts';
+import { parseHarnessSettings } from '../apps/agent-runtime/src/harness-settings.ts';
+import { REQUIRED_SECRETS, TEXT_BINDING_FAIL, TEXT_BINDING_LIMIT, TEXT_BINDING_WARN, readDeclarations, textBindingFinding, rawWranglerVars, wranglerVars } from './estate-shape.mts';
 
 test('Cloudflare\'s 128 text bindings: an env within 3 fails the shape, within 8 warns, with the count (the 2026-12-02 faithnet refusal, code 10055)', () => {
   assert.equal(TEXT_BINDING_LIMIT, 128);
@@ -21,7 +22,16 @@ test('Cloudflare\'s 128 text bindings: an env within 3 fails the shape, within 8
 
 test('no declared estate\'s runtime vars, with the secrets every estate must hold, reach the failing margin', () => {
   for (const d of readDeclarations()) {
-    const vars = Object.keys(wranglerVars('apps/agent-runtime/wrangler.toml', d.id)).length;
+    const vars = Object.keys(rawWranglerVars('apps/agent-runtime/wrangler.toml', d.id)).length;
     assert.notEqual(textBindingFinding(vars, REQUIRED_SECRETS.length, false)?.level, 'fail', `${d.id}: ${vars} vars`);
   }
+});
+
+test('harness settings carried in one setting read under their own names, count once, and carry nothing else', () => {
+  const file = 'apps/agent-runtime/wrangler.toml', raw = rawWranglerVars(file, 'faithnet'), read = wranglerVars(file, 'faithnet');
+  assert.ok(raw.HARNESS_SETTINGS && !raw.PLAN_REGRESSION_DEFAULT);
+  assert.equal(read.PLAN_REGRESSION_DEFAULT, wranglerVars(file, 'ap1-estate').PLAN_REGRESSION_DEFAULT);
+  assert.equal(read.HARNESS_SETTINGS, undefined);
+  assert.throws(() => parseHarnessSettings('{"DELEGATION_MANAGER":"0x0"}', () => false), /may not carry/);
+  assert.throws(() => parseHarnessSettings('{"WARM_AGENTS":"a"}', () => true), /set twice/);
 });

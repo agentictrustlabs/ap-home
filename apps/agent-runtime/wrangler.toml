@@ -10,7 +10,7 @@
 # `process.env`, `Buffer`, and the Web-Crypto interfaces they already use.
 
 name = "demo-a2a"
-main = "src/index.ts"
+main = "src/worker.ts"
 compatibility_date = "2026-05-19"
 compatibility_flags = ["nodejs_compat"]
 
@@ -140,6 +140,8 @@ zone_name = "faithnet.ai"
 binding = "AI"
 
 [env.faithnet.vars]
+# The harness's tuning values, in one setting: this Worker is near Cloudflare's 128 (src/harness-settings.ts).
+HARNESS_SETTINGS = '{"ANSWER_STREAM_DEFAULT":"on","ASSISTANT_RATE_MAX":"60","COMPOSER_MAX_TOKENS":"2400","EVAL_CAPTURE":"on","GATHER_DIGEST_MAX":"120000","GATHER_RECORD_CLIP":"60000","KB_RETRIEVAL":"playbook","OPS_RECORDS_DEFAULT":"cached","ORCHESTRATION_GATEWAY":"on","ORCHESTRATION_GEMINI_STRONG_MODEL":"gemini-3.1-pro-preview","ORCHESTRATION_LLM":"gemini,anthropic","ORCHESTRATION_MODEL":"claude-haiku-5-5","ORCHESTRATION_ROUTE":"budget","PLAN_CONTINUATION_DEFAULT":"on","PLAN_REGRESSION_DEFAULT":"on","RESOLVE_CONTEXT_DEFAULT":"on","SA_BUDGET_LIMIT_UNITS":"50000","SKILL_ANSWER_MODEL_DEFAULT":"minimal","SKILL_SELECTION_ASKER_CONTEXT":"full","SKILL_SELECTION_DEFAULT":"selective","SKILL_SELECTION_PLAN":"choice","WARM_AGENTS":"0x3cec0ed189bfc688072dacf689f689f350a03ed1,0xdd38a35cad4fb6b48be4759263a325836886486b"}'
 ISSUER = '{"type":"ap.estate-issuer.v1","statusMode":"vault","agent":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","chainId":34348,"attestationRegistry":"0xe135d506b9a9b62e0b5d4f682212c7224aa6566f","facets":[{"suite":"es256-vc-jose","akcsKeyId":"01a2bf2c-1b20-78b2-9c63-e8ecd9540f41","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:vc-jose:faithnet-connect-1","suite":"es256-vc-jose","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"tf381r2N7d0UMzEHDRW-YHxprtrSJ8wjJK1hsmuR-LA","y":"lJaR93Dnb3rFuQi0W_5ntzJHxDmoIYTLtzcMzW08ILM"},"credentialTypes":["OpenBadgeCredential","urn:ap:EstateMembership","urn:ap:EstateEmailVerified"],"validFrom":"2026-12-29T00:39:05.739Z"},"facetHash":"sha256:f6189556a918815adf55c524d490c401f6fa8af7c93577fc04f03c3e44ffbc1c","signature":"0xef15146a086b6d9919620135900a065da2b987471577f91f1dde7d82ffa91b2e7a9953c0570a1b8cc30c8a941e9c7ddedcd874eab2d77cf7f0e2fcc4b326cfa11b"},"attestation":"0xc0d2417ab6711418c03f2a605a874465f502dbe53af447d78186828367ab513a"},{"suite":"es256-sd-jwt","akcsKeyId":"01a2bf2c-1e63-7233-befa-6b5cc9d13092","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:sd-jwt:faithnet-connect-1","suite":"es256-sd-jwt","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"xtVWXgh08tnzqF-O2Mabp_2g7qW8Ht3LGCpAS5LLi3k","y":"S6vufJ83ACcq6dkfZf00_ZNiGas3_cX29GqL53U_eAI"},"credentialTypes":["demo-person","email-connected"],"validFrom":"2026-12-29T00:39:05.739Z"},"facetHash":"sha256:86e56efa586da1a270e8e3659678e7051553922ba30c30b7af12bb9c0b762c78","signature":"0x9345c72c65eac5880055e60ecda93a149e46a578b0d0204e6ef58ce79b8105390e27bac960b7e1cce36ce1845c5e5d0a4fd93e22a3c1f9db0484deceb4244af11c"},"attestation":"0xc91825afafa9bdce0cfb358390a7365153d864e99e83a22febd716d7bd158ab6"}]}'
 # Spec 444. Worker secrets CREDENTIAL_EVIDENCE (external authorization) and AKCS_CREDENTIAL_ISSUE_TOKEN (issuance only).
 # Private-scripture W3/W4 — the reader pass (POST /reader-pass/buy), ONE var because this Worker sits at the 128-text-binding
@@ -181,13 +183,11 @@ EXECUTORS = '{"field-circles":{"url":"https://field-a2a.faithnet.io","client":"f
 # Perf (2026-10-02) — the agents the `scheduled` cron keeps warm (comma-separated SAs): the demo persons and
 # orgs a visitor lands on first. Read-only, credential-free. Extend as the demo roster people actually hit
 # grows; keep it small (each agent is two reads per tick). nathan.me + "Northern Colorado Field — Game Night".
-WARM_AGENTS = "0x3cec0ed189bfc688072dacf689f689f350a03ed1,0xdd38a35cad4fb6b48be4759263a325836886486b"   # gen 4: nathan.me, Game Night
 # Spec 408 — the contract generation this estate runs: "1" = the contracts deployed today (raw approved hashes,
 # Spec 445 — GENERATION 4 since 2026-11-11 (fresh Deploy.s.sol on faithchain; faithnet re-chartered in place).
 CONTRACTS_GENERATION = "5"
 # Spec 415 A4 — this is a COMPARISON estate: the `variant` knob on /harness/ask is open to an agent's own steward, and
 # runs by test personas may be exported to an eval store inside a capture window. Never on a production estate.
-EVAL_CAPTURE = "on"
 # Spec 400 W1c — the ACP agent the runtime Container spawns: the deterministic stub (the live gate's) or
 # `claude-code-acp` (Claude Code; the operator's ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN as secrets).
 # Spec 397 W2 — the ARD registry this deployment's agents find other agents in.
@@ -235,25 +235,17 @@ CHAIN_ID = "34348"
 # Haiku, one component changed). Gemini is first and unmetered, so every call that names no provider still goes to Gemini;
 # Anthropic carries only a turn that names it. (Until today the structured call fell through to Claude whatever the route
 # said — every judgment and skill.apply call ran on Haiku while this line read "gemini"; context-wiring now refuses that.)
-ORCHESTRATION_LLM = "gemini,anthropic"
 # Spec 416 §4f — the fast judge picks among a playbook's instruction skills before the planner (one light-model call over
 # ontology cards + the typed reading; "none" hands the ask to the planner). Only agents with instruction skills are affected.
-SKILL_SELECTION_DEFAULT = "selective"
 # Spec 416 §4h — the asker's own recent skills here (+ memory at their own agent) in the reading on REAL asks (ledger: +11/−0, p = 0.001).
-SKILL_SELECTION_ASKER_CONTEXT = "full"
 # Spec 418 §11 — the plan around the pick: one choice among the plans the ontology allows (ledger: chain panel 4 +12/−0).
-SKILL_SELECTION_PLAN = "choice"
 # Spec 418 — the stronger Gemini model a side-by-side compares long answers against (never a default without a ledger verdict).
-ORCHESTRATION_GEMINI_STRONG_MODEL = "gemini-3.1-pro-preview"
 # Spec 418 D5 — the asker's records from the colo cache; the conversation write after the reply (ledger: −63% ask time, same quality).
-OPS_RECORDS_DEFAULT = "cached"
 # Spec 418 A1 — the skill answer streams (adopted 2026-09-28 on stream-a1c: first words 11.8 s vs the whole answer at 23.3 s; tokens and outcome unchanged).
-ANSWER_STREAM_DEFAULT = "on"
 # Spec 418 A1 — the skill answer thinks at MINIMAL effort (adopted 2026-09-28 on effort-a1: first words in-step 3.8 → 0.8 s,
 # 8/8, p = 0.008; from the ask 12.9 → 4.9 s; side by side minimal preferred 5–2–1).
 # Re-adopted 2026-09-28 on effort-c4r2 (chain panel 4, two repeats, 26 pairs): outcome check 0.753 vs 0.748 (6 better,
 # 8 worse, 12 same; p = 0.79) — the one-repeat drop on effort-c4 was per-case noise; first words 7.1 → 4.7 s, in-step 3.3 → 0.8 s.
-SKILL_ANSWER_MODEL_DEFAULT = "minimal"
 # 2026-10-01 — A PLAN WITH A REQUIRED INPUT MISSING (`skill-selection/hold`): `ask` (the skill is told "ask for it rather
 # than invent it" and answers with a question) or `skeleton` (the skill runs anyway: each output's full structure, filled
 # where the request gave the facts, every gap a named [MISSING: …] placeholder, the three to five questions first; the run
@@ -276,16 +268,12 @@ SKILL_ANSWER_MODEL_DEFAULT = "minimal"
 # QUALITY_JUDGE_REPEATS_DEFAULT = "2"
 # Spec 420 §2 — goal regression over situations on every ask (a comparison names its own arm): the room's roster and the
 # asker's standing check each act's preconditions before any signature is asked for.
-PLAN_REGRESSION_DEFAULT = "on"
 # Spec 420 §10 — names resolve in context (the room's roster · household · a shared context · dealings) before asking.
 # ADOPTED 2026-09-28 on the ledger (resolve-context: fixed 6, broken 0, exact McNemar p = 0.031).
-RESOLVE_CONTEXT_DEFAULT = "on"
 # Spec 421 W1 — continue from what was read (read → act chains; whose words each argument came from is on the card).
 # ADOPTED 2026-09-29 on the ledger (plan-continuation: set 9 fixed 7, broken 0, p = 0.016; adversarial 16/16; panel unchanged).
-PLAN_CONTINUATION_DEFAULT = "on"
 # Spec 388 — the cheapest OFFERED provider that carries each call, decided before the request from the prompt estimate, the
 # per-request budget and this minute's spend; recorded on the trace with its reason. A route, never a fallback (ADR-0013).
-ORCHESTRATION_ROUTE = "budget"
 # Spec 434 W3 — THE TOWN'S MODEL GATEWAY. `INFERENCE_URL` says where it is and the secret `INFERENCE_APP_KEY` says
 # who this estate is to it; with both, `ORCHESTRATION_GATEWAY = "on"` carries every model call there BY PROFILE
 # (planner-fast · composer-default · answer-stream · judge-thorough · selection-structured) instead of reaching a
@@ -297,19 +285,12 @@ ORCHESTRATION_ROUTE = "budget"
 # 19.2 s direct, and the gateway's own counters moved only under the gateway arm. A thin sample — it says "no
 # regression on this pair", never "better" — and the provider keys stay on this Worker so `off` is one edit away.
 INFERENCE_URL = "https://inference.faithnet.io"
-ORCHESTRATION_GATEWAY = "on"
 # 2026-09-10 — the cheaper Anthropic model, named here so a targeted deploy keeps it (the package default is the same).
-ORCHESTRATION_MODEL = "claude-haiku-5-5"
 # Spec 387 W2 — a composition over evidence (a six-week study with a link per item) needs more than the composers' 700-token default.
-COMPOSER_MAX_TOKENS = "2400"
-ASSISTANT_RATE_MAX = "60"
 # ASSISTANT_RATE_WINDOW_MS removed from every env (2026-12-02): "600000" was the code default (interactions-do.ts
 # ASSISTANT_RATE_WINDOW_MS_DEFAULT, 10 min), and faithnet was at Cloudflare's limit of 128 text bindings (vars + secrets);
 # SESSION_PROVENANCE_CUTOVER made it 129 and the deploy was refused (code 10055). Set it again only with a value that differs.
-GATHER_RECORD_CLIP = "60000"
-GATHER_DIGEST_MAX = "120000"
 PUBLIC_GRAPH_URL = "https://graphdb.agentkg.io/repositories/gc-public"
-SA_BUDGET_LIMIT_UNITS = "50000"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
 ALLOWED_ORIGINS = "http://localhost:5175,http://127.0.0.1:5175,https://faithnet.me,https://www.faithnet.me,https://*.faithnet.me,https://gamenight.faithnet.io,https://poker.faithnet.io,https://explorer.faithnet.io,https://demo-bible-ontology-faithnet.richardpedersen3.workers.dev,https://faithnet.estate,http://localhost:8795,https://skills.faithnet.io,https://skills.faithnet.town,https://skills-web-7ar.pages.dev,http://localhost:5190"
 # Spec 378 — a CLUB huddle. The card room names a member under the paired secret (`wrangler secret put
@@ -392,7 +373,6 @@ A2A_PUBLIC_BASE_DOMAIN = "faithnet.ai,faithnet.io"
 # Spec 413 — passage retrieval over the public tier (discovery-mcp `/kb/retrieve`, Vectorize + Workers AI THERE — never
 # here: this Worker reads vaults, so it binds no index). `tool` offers `kb.retrieve`; `playbook` also runs one pre-plan
 # retrieval step for a playbook that declares `retrievalQueries`, whose passages ground the answer, never the plan.
-KB_RETRIEVAL = "playbook"
 # Spec 366 R4 — a routed ask goes where the subject's NAME publishes (`atl:a2aEndpoint` / `atl:cardUri`). A name
 # that publishes nothing is served by the estate's default deployment — this one. A second deployment says "false".
 DEMO_EDGE_URL = "https://edge.faithnet.io"

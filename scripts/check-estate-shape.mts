@@ -15,7 +15,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   evidencePlaintextForbidden, FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, runtimeSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
-  deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
+  deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, rawWranglerVars, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
   deployedHomeSettingFindings, vaultSettingFindings, deriveVaultVars, deriveVaultStage, VAULT_DECLARED_SETTINGS,
   auditArchiveFindings, deriveAuditRetentionVar, wranglerR2Bucket, AUDIT_ARCHIVE_BINDING,
   runtimeAuditArchiveFindings, wranglerEnvHas, RUNTIME_AUDIT_CHAIN_BINDING, RUNTIME_AUDIT_RETENTION_CRON,
@@ -236,7 +236,7 @@ for (const d of decls) {
   }
   // Cloudflare's 128 text bindings, vars and secrets together — counted exactly when the secrets were read.
   {
-    const vars = Object.keys(runtime).length, secrets = secretNames?.length ?? REQUIRED_SECRETS.length;
+    const vars = Object.keys(rawWranglerVars(RUNTIME_TOML, d.id)).length, secrets = secretNames?.length ?? REQUIRED_SECRETS.length;
     const f = textBindingFinding(vars, secrets, !!secretNames);
     if (!f) console.log(`  text bindings: ${vars} var(s) + ${secrets} secret(s)${secretNames ? '' : ' (required only)'} = ${vars + secrets} of 128`);
     else if (f.level === 'warn') console.warn(`! ${d.id}: text bindings WARN — ${f.detail}`);

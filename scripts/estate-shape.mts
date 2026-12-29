@@ -17,6 +17,7 @@
 // difference between two estates of one town is drift rather than a choice.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseHarnessSettings } from '../apps/agent-runtime/src/harness-settings.ts';
 
 /** The Vercel project of an estate's Home: the declaration's `homeProject`, else the label of a `*.vercel.app` homeHost,
  *  else `<id>-home` (the builder's naming). A script's own default is never the answer. */
@@ -333,6 +334,10 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
   for (let i = start + 1; i < lines.length; i++) if (lines[i]!.trim().startsWith('[')) { end = i; break; }
   const want = `${key} = ${value.includes('"') ? `'${value}'` : `"${value}"`}`;
   const before = wranglerVars(tomlPath, env)[key];
+  const folded = rawWranglerVars(tomlPath, env).HARNESS_SETTINGS;
+  if (key !== 'HARNESS_SETTINGS' && folded && key in JSON.parse(folded)) {
+    return { before, changed: setWranglerVar(tomlPath, env, 'HARNESS_SETTINGS', JSON.stringify({ ...JSON.parse(folded), [key]: value })).changed };
+  }
   const at = lines.slice(start + 1, end).findIndex((l) => new RegExp(`^${key}\\s*=`).test(l.trim()));
   if (at >= 0) {
     if (lines[start + 1 + at]!.trim() === want) return { before, changed: false };
@@ -759,6 +764,12 @@ export const isTownBaseline = (k: string): boolean =>
  * the `[env.<name>.vars]` tables, and adding a parser to this repo changes every other developer's install.
  */
 export const wranglerVars = (tomlPath: string, env: string): Record<string, string> => {
+  // A runtime near Cloudflare's limit carries its tuning values in one setting: read here under their own names.
+  const { HARNESS_SETTINGS, ...own } = rawWranglerVars(tomlPath, env);
+  return HARNESS_SETTINGS ? { ...own, ...parseHarnessSettings(HARNESS_SETTINGS, (name) => name in own) } : own;
+};
+/** The vars exactly as written: what Cloudflare counts. */
+export const rawWranglerVars = (tomlPath: string, env: string): Record<string, string> => {
   const out: Record<string, string> = {};
   let inside = false;
   for (const line of readFileSync(tomlPath, 'utf8').split('\n')) {
