@@ -310,7 +310,8 @@ export function signerConfigOf(f: SignerFacts) {
     ...(f.accreditors ? { accreditors: { tenant: f.accreditors.tenant, maxPerHour: f.accreditors.maxPerHour, entries: f.accreditors.entries } } : {}),
   };
 }
-const VARIABLE_BYTES = 5000;
+/** Cloudflare's limit for one Worker variable: 5 KB. AP1's approved setting is 5,112 bytes and stays as it was approved. */
+const VARIABLE_BYTES = 5120;
 /** `SIGNER_CONFIG` as text. One that would not fit a Worker variable states what its types share once
  *  (`issue.sharedBadge`, estate-signer.ts); one that fits is written exactly as before. */
 export function signerConfigText(config: ReturnType<typeof signerConfigOf>, limit = VARIABLE_BYTES): string {
