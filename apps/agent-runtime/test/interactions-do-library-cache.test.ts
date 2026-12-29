@@ -272,7 +272,7 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
   const refs = {request:crypto.randomUUID(),holder:crypto.randomUUID(),mailboxVersion:crypto.randomUUID()};
   const prepare = vi.fn(async () => new Response(null,{status:204}));
   const issue = vi.fn(async () => Response.json({state:'accepted',challenge:crypto.randomUUID()}));
-  const status = async (w:ReturnType<typeof world>, code:number, command:object = {action:'status'}) => {
+  const status = async (w:ReturnType<typeof world>, code:number, command:object = {action:'status'}, namesOnly = false) => {
     const site = {
       CHAIN_ID:'84532', ESTATE_ID:'test-estate', ALLOWED_ORIGINS:origin, CSRF_SECRET:'ab'.repeat(32),
       A2A_INTERNAL_MARKER:MARKER, FEDERATED_HOME_ORIGIN:origin,
@@ -284,6 +284,15 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
       INTERACTIONS:{idFromName:(id:string)=>id,get:()=>({fetch:(req:Request)=>
         req.url.endsWith('/internal.holder.mailbox') ? mailbox() : w.obj.fetch(req)})},
     } as unknown as Env;
+    if (namesOnly) {
+      site.FEDERATED_CREDENTIALS_PROFILE = JSON.stringify({audience:'0x'+'8'.repeat(40),
+        profiles:{NameRegistered:{account:'eip155:321:0x'+'7'.repeat(40)}}});
+      site.FEDERATED_NAME_HOLDER = site.FEDERATED_HOLDER;
+      site.FEDERATED_NAME_ISSUERS = site.FEDERATED_ISSUERS;
+      delete site.FEDERATED_HOLDER;
+      delete site.FEDERATED_ISSUERS;
+      delete site.FEDERATED_RECEIPTS;
+    }
     const csrf = await app.fetch(new Request(target+'/auth/csrf',{headers:{origin}}),site);
     const {token}=await csrf.json() as {token:string};
     const cookie=csrf.headers.get('set-cookie')!.split(';')[0]!;
@@ -316,6 +325,12 @@ it('reports an actionable grant gap and distinguishes unavailable services on a 
     home.mockResolvedValueOnce(new Response('private refusal',{status:401}));
     expect(await status(world('current'),503)).toEqual({error:'holder_session_unavailable'});
     expect(mailbox).not.toHaveBeenCalled();
+    // A Home that uses Commons only for names never requests federated mailbox access.
+    const nameStatus = await status(world('current'),200,{action:'status'},true);
+    expect(nameStatus).toMatchObject({name:'none',nameEnrolment:true});
+    expect(nameStatus).not.toHaveProperty('mailboxGrantRequired');
+    expect(mailbox).not.toHaveBeenCalled();
+    expect(await status(world('current'),400,{action:'grant-mailbox',wire:{}},true)).toEqual({error:'invalid_action'});
     mailbox.mockResolvedValueOnce(Response.json({ok:false,error:'private mailbox failure'},{status:403}));
     expect(await status(world('current'),503)).toEqual({error:'holder_mailbox_unavailable'});
     expect(await status(world('current'),200)).toMatchObject({email:'none',mailboxGrantRequired:true});
