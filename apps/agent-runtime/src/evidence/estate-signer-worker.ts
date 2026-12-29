@@ -12,6 +12,7 @@
 //   AKCS_ACCREDITOR_TOKEN (only with accreditors), RELEASE_TOKEN.
 // Bindings: TOWN_FINALITY (service), RELEASE_SIGNER (the private network service to the operator's release signer,
 //   shared by every estate), SIGNER_STATION (this Worker's Durable Object).
+import { reservedVerifier } from '../reserved-evidence.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { ACCOUNT_EMAIL_URLS, accountEmailSign, type SignerWiring } from '../account-email/workers.js';
 import { createEstateSigner, estateSignerConfig, keyServiceSigner, signerLedger, STATUS_READ, type SignerSql } from './estate-signer.js';
@@ -44,6 +45,7 @@ export function estateSignerOf(env: EstateSignerEnv, sql: SignerSql, now: () => 
     sign: keyServiceSigner(config.kms.baseUrl, tokens as never),
     release: releaseClient(env.RELEASE_SIGNER, env.RELEASE_TOKEN?.trim()),
     custodies: custodyAtVerifiedHead(chain),
+    reserved: order => reservedVerifier(env)(order),
     readCommitment: ({ resolver, issuer, predicate }) => chain().readAtHead<`0x${string}`>({ address: resolver, abi: STATUS_READ, functionName: 'getBytes32Property', args: [issuer, predicate] }),
   });
 }

@@ -25,8 +25,8 @@ import { createMembershipIssuance, membershipIssuanceEndpoint, type IssuanceEvid
 import { createScheduledPublication, type ScheduledPublicationOptions } from './issuer-scheduled-publication.js';
 import { approvedMembershipBadge, estateCredential, type KeptEstateBadge, type MembershipIssuerSettings } from '../../agent-runtime/src/estate-membership-issuer.js';
 import {
-  ESTATE_CREDENTIAL_TYPES, type EstateCredentialTypeRow, type EstateEvidencePorts, type VerifyMailboxReceipt,
-  type EstateCredentialTypeKey,
+  ESTATE_CREDENTIAL_TYPES, estateCredentialType, type EstateCredentialTypeRow, type EstateEvidencePorts, type VerifyMailboxReceipt,
+  type EstateIssuanceKey,
 } from '../../agent-runtime/src/estate-credential-types.js';
 
 /** The issuer agent's sender (scripts/lib/agent-userop.mts `SendAsAgent`, or a bound service with the same call). */
@@ -39,7 +39,7 @@ export interface MembershipHostAuthority extends IssuerActOptions, Pick<Schedule
   /** The pause while an `open` waits for another request's signature (estate-membership-issuance.ts `wait`). */
   wait?(ms: number): Promise<void>;
   /** The start of an issuance request (estate-membership-issuance.ts `begin`). */
-  begin?(key?: EstateCredentialTypeKey): void;
+  begin?(key?: EstateIssuanceKey): void;
   /** Is the member's agent on the estate's chain at a verified final head? Asked only after the member rule said no,
    *  to tell "the agent's deployment is not final yet" from a refusal (spec 466 L6). Absent: every no is a refusal. */
   memberSettled?(member: string, observedAt: number): Promise<boolean>;
@@ -49,10 +49,12 @@ export interface MembershipHostAuthority extends IssuerActOptions, Pick<Schedule
    *  service's public key. Absent, this host does not issue Email Verified: the type is refused at `open`. The
    *  single-use ledger is the issuer vault's own (`service.receipts`). */
   mailbox?: { audience: string; verifyMailboxReceipt: VerifyMailboxReceipt };
+  /** Present only on the AP1 deployment that opts into the reserved policy. */
+  reserved?: EstateEvidencePorts['reserved'];
 }
 
 export function estateMembershipHost(settings: MembershipIssuerSettings, authority: MembershipHostAuthority, callerSha256: string) {
-  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, begin, wait, ...status } = authority;
+  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, reserved, begin, wait, ...status } = authority;
   const issuer = settings.issuer.toLowerCase();
   if (status.profile.issuer.toLowerCase() !== issuer || status.profile.chainId !== settings.chainId || status.facets[0] !== settings.keyId)
     throw Error('membership_host_pins');
@@ -70,6 +72,7 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
       try { return await acceptMember(connection, custody); }
       catch (e) { unread.add(connection.operation); throw e; }
     },
+    ...(reserved ? { reserved } : {}),
     ...(mailbox ? { mailbox: { origin: settings.homeOrigin, audience: mailbox.audience, verifyMailboxReceipt: mailbox.verifyMailboxReceipt, receipts: service.receipts } } : {}),
   });
   const entry = (row: EstateCredentialTypeRow): IssuanceType => ({
@@ -78,14 +81,15 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
     interval: row.interval,
     accept: async (connection, evidence) => await row.evidence({ estate: connection.estate, chainId: connection.chainId, member: connection.member,
       operation: connection.operation, observedAt: connection.observedAt, evidence }, evidencePorts(connection)) === true,
-    // Only the member row reads the chain for its evidence, so only it can be waiting for a block to be final.
+    // Only deployed membership permits waiting for custody to become final.
     ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) =>
       unread.has(connection.operation) || await memberSettled(connection.member, connection.observedAt).catch(() => false) === false } : {}),
   });
   const service = createMembershipIssuance({
     acts, vault: status.vault, now: status.now, ...(begin ? { begin } : {}), ...(wait ? { wait } : {}),
     pins: { estate: settings.estate, chainId: settings.chainId, issuer, publicKeyJwk },
-    types: { member: entry(ESTATE_CREDENTIAL_TYPES.member), ...(mailbox ? { email: entry(ESTATE_CREDENTIAL_TYPES.email) } : {}) },
+    types: { member: entry(ESTATE_CREDENTIAL_TYPES.member), ...(mailbox ? { email: entry(ESTATE_CREDENTIAL_TYPES.email) } : {}),
+      ...(reserved ? { reserved: entry(estateCredentialType('reserved')) } : {}) },
   });
   const publication = createScheduledPublication({
     acts, finalizedHead: () => journal.readFinalizedHead('eip155:' + settings.chainId + ':' + issuer),
@@ -101,7 +105,7 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
     async connection(operation: `0x${string}`) { return (await service.approval(operation))?.connection ?? null; },
     /** The fixed observation with the evidence it was opened on (the credential it was proved by, or the mailbox
      *  receipt) and its row, for the approver's own check of that evidence. */
-    async kept(operation: `0x${string}`): Promise<{ type: keyof typeof ESTATE_CREDENTIAL_TYPES; connection: MembershipConnection; custody?: MemberCustody; evidence: IssuanceEvidence; badge: KeptEstateBadge } | null> {
+    async kept(operation: `0x${string}`): Promise<{ type: EstateIssuanceKey; connection: MembershipConnection; custody?: MemberCustody; evidence: IssuanceEvidence; badge: KeptEstateBadge } | null> {
       const k = await service.approval(operation);
       return k ? { type: k.type, connection: k.connection, ...(k.custody ? { custody: k.custody } : {}), evidence: k.evidence, badge: approvedMembershipBadge(settings, k) } : null;
     },

@@ -52,6 +52,15 @@ export type PrivateRecordMeta = z.infer<typeof privateRecordMeta>;
 export type PrivateRecordCommand = z.infer<typeof privateRecordCommand>;
 export type PrivateRecordRead = z.infer<typeof privateRecordRead>;
 export type PrivateRecordReply = z.infer<typeof privateRecordReply>;
+// An authenticated post-deployment archive may additionally include the
+// estate-issued record. The owner collection keeps its original quota.
+const archiveCredentials = z.strictObject({ action: z.literal('list'), kind: z.literal('credential'),
+  records: z.array(privateRecordMeta).max(privateRecordLimit + 1)
+    .refine(records => new Set(records.map(r=>r.id)).size === records.length) });
+export function checkedPrivateArchiveReply(cmd: PrivateRecordRead, answer: unknown): PrivateRecordReply | null {
+  if (cmd.action === 'list' && cmd.kind === 'credential') return archiveCredentials.safeParse(answer).data ?? null;
+  return checkedPrivateRecordReply(cmd,answer);
+}
 export function checkedPrivateRecordReply(cmd: PrivateRecordCommand, answer: unknown): PrivateRecordReply | null {
   const r = privateRecordReply.parse(answer);
   if (r.action !== cmd.action || r.kind !== cmd.kind ||

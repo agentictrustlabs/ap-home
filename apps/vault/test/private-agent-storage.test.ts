@@ -6,7 +6,8 @@ import { decodeFunctionData, keccak256, parseAbi, recoverMessageAddress, type He
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { buildVaultKeyAuthorization, buildVaultKeyVerifier, resolvePersonVault, verifyAndStoreBinding } from '../src/vault-key.js';
 import { akcsVaultKeyRef, selectVaultKeyProvider } from '@agenticprimitives/key-custody';
-import { personProfileDigest, personProfileTerms, type PersonProfileRequest } from '@ap-home/shared/person-access';
+import { enrolled } from '@ap-home/shared/private-agent';
+import { personProfileDigest, personProfileTerms, reservedAuthorization, reservedHolder, reservedTerms, type PersonProfileRequest } from '@ap-home/shared/person-access';
 import { checkedPersonProfileReply, personProfileCommand } from '@ap-home/shared/person-profile';
 import { createDemoVault } from '../src/vault.js';
 import { agenticKmsConfig } from '../src/akcs.js';
@@ -313,6 +314,109 @@ async function profileFixture(t: { onTestFinished(fn: () => void): void }, metho
   const standard = createDemoVault(f.db, key);
   return { ...f, gate: vault, config, get, put, request, checks, standard, verify, person, source, approved, ledger };
 }
+
+// The trusted issuer path verifies the signature before this storage port is
+// called. These opaque samples test the private envelope and its bindings only.
+async function holderFixture(t: { onTestFinished(fn: () => void): void }) {
+  const f = await profileFixture(t);
+  expect(await f.get()).toMatchObject({ ok: true });
+  const { enrollment, authorization } = f.request();
+  const { plan, method } = enrolled.parse(await f.gate.read(owner, enrollment));
+  const created = Math.floor(Date.now() / 1000);
+  const approval = reservedAuthorization.parse({
+    proof: { ...reservedTerms, enrollment, owner, method, controller: null, created, expires: created + 300,
+      initializationDigest: plan.initializationDigest, nonce: hash(7), sessionId: authorization.grant.sessionId },
+    plan, signature: '0x' + '5a'.repeat(65),
+  });
+  const holder = reservedHolder.parse({ profile: 'ap1-reserved-estate-holder-v2', owner, enrollment,
+    credential: 'protectedHeader.privateEstateMembership.opaqueSignature', id: crypto.randomUUID() });
+  return { ...f, approval, holder, otherRef: accountDigest(authorization) };
+}
+
+it('seals the reserved Estate Member proof and holder independently of personal documents and survives restart', async t => {
+  const f = await holderFixture(t);
+  const before = f.rows().length;
+  for (const data of [f.approval, f.holder]) {
+    const ref = accountDigest(data);
+    expect(await f.gate.put(owner, ref, data)).toBe(true);
+    const restarted = f.vault(f.config);
+    expect(await restarted.put(owner, ref, data)).toBe(true);
+    expect(await restarted.read(owner, ref)).toEqual(data);
+    expect(await restarted.read(delegate, ref)).toBeNull();
+    expect(await restarted.read(owner, hash(4))).toBeNull();
+    expect(await restarted.put(delegate, ref, data)).toBe(false);
+    expect(await restarted.put(owner, hash(4), data)).toBe(false);
+    const row = f.rows().find(r => r.resource === 'private-agent:' + ref);
+    expect(row).toMatchObject({ classification: 'secret.high', rev: 0, owner_address: 'eip155:3432073:' + owner });
+    expect(JSON.parse(String(row?.crypto_meta))).toMatchObject({ aadFormat: 2, alg: 'A256GCM' });
+  }
+  expect(f.rows()).toHaveLength(before + 2);
+  const persisted = JSON.stringify([f.rows(), f.audit(), f.calls]);
+  for (const hidden of [f.holder.credential, f.holder.id, f.approval.signature, f.approval.plan.factoryCalldata,
+    f.approval.proof.nonce, f.approval.proof.sessionId]) expect(persisted).not.toContain(hidden);
+  expect(await f.gate.personal(owner, f.holder.enrollment, f.approval.proof.expires,
+    { action: 'get', kind: 'credential', id: f.holder.id })).toBeNull();
+  f.state.failure = true;
+  expect(await f.gate.read(owner, accountDigest(f.holder))).toBeNull();
+});
+
+it('refuses reserved records with an unrelated owner, enrollment, method, plan, policy or stale proof', async t => {
+  const f = await holderFixture(t);
+  const { approval, holder } = f, { proof, plan } = approval;
+  const before = f.rows().length;
+  const otherData = '0xabcdef', otherDigest = keccak256(otherData);
+  for (const data of [
+    { ...holder, owner: delegate }, { ...holder, enrollment: hash(9) }, { ...holder, enrollment: f.otherRef },
+    { ...holder, credential: 'malformed' }, { ...holder, extra: 'unreviewed' },
+    { ...approval, proof: { ...proof, owner: delegate } },
+    { ...approval, proof: { ...proof, enrollment: hash(9) } },
+    { ...approval, proof: { ...proof, enrollment: f.otherRef } },
+    { ...approval, proof: { ...proof, method: 'passkey' } },
+    { ...approval, proof: { ...proof, policyDigest: hash(7) } },
+    { ...approval, proof: { ...proof, created: proof.created - 600, expires: proof.expires - 600 } },
+    { ...approval, plan: { ...plan, address: delegate } },
+    { ...approval, plan: { ...plan, factory: delegate } },
+    { ...approval, plan: { ...plan, factoryCalldata: otherData, initializationDigest: otherDigest },
+      proof: { ...proof, initializationDigest: otherDigest } },
+  ]) expect(await f.gate.put(owner, accountDigest(data), data)).toBe(false);
+  expect(f.rows()).toHaveLength(before);
+});
+
+it('a tombstoned enrollment blocks new, replayed and stored member records', async t => {
+  const f = await holderFixture(t);
+  const records = [f.approval, f.holder];
+  for (const data of records) expect(await f.gate.put(owner, accountDigest(data), data)).toBe(true);
+  const before = f.rows().length;
+  f.sqlite.prepare('UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource=?')
+    .run('private-agent:' + f.holder.enrollment);
+  for (const data of records) {
+    expect(await f.gate.read(owner, accountDigest(data))).toBeNull();
+    expect(await f.gate.put(owner, accountDigest(data), data)).toBe(false);
+  }
+  const other = { ...f.holder, id: crypto.randomUUID() };
+  expect(await f.gate.put(owner, accountDigest(other), other)).toBe(false);
+  expect(f.rows()).toHaveLength(before);
+});
+
+it('does not return a member credential if the enrollment disappears during key unwrap', async t => {
+  const f = await holderFixture(t);
+  const ref = accountDigest(f.holder);
+  expect(await f.gate.put(owner, ref, f.holder)).toBe(true);
+  const kms = globalThis.fetch;
+  let removed = false;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const reply = await kms(url, init);
+    const request = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+    if (request.aadContext?.resource === 'private-agent:' + f.holder.enrollment) {
+      f.sqlite.prepare('UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource=?')
+        .run(request.aadContext.resource);
+      removed = true;
+    }
+    return reply;
+  });
+  expect(await f.gate.read(owner, ref)).toBeNull();
+  expect(removed).toBe(true);
+});
 
 it('rejects a Google enrollment outside AP1 or with substituted identity, scope or custody before provisioning', async t => {
   const f = setup(chainId, 'ap1-estate');

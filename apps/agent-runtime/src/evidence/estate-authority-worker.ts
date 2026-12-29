@@ -20,6 +20,7 @@
 //
 // WHAT IT HOLDS. Its own chain reader, its approver token, its station caller. It holds no evidence key, no
 // key-service caller of any kind and no key that signs a delegation: alone it can decide and cannot sign.
+import { reservedVerifier } from '../reserved-evidence.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import type { Address } from 'viem';
 import { hashDelegation, type Delegation, type MethodAuthorizationChecks } from '@agenticprimitives/delegation';
@@ -61,6 +62,7 @@ export interface EstateAuthorityOverrides {
   now?(): number;
   checks?(): Promise<MethodAuthorizationChecks>;
   custodies?: NonNullable<EstateEvidencePorts['custodies']>;
+  reserved?: EstateEvidencePorts['reserved'];
   /** The estate station's answer. Default: the station over this Worker's private binding. */
   estateSignature?(request: EstateEvidenceRequest): Promise<string>;
 }
@@ -112,7 +114,7 @@ export function estateAuthorityPorts(env: EstateAuthorityEnv, over: EstateAuthor
     },
     grant: (id, intent) => issuerGrant(APPROVER_ORIGIN, approverToken, id, intent,
       (url, init) => env.ESTATE_APPROVER.fetch(new Request(url, init))),
-    estateEvidence: { ...(mailbox ? { mailbox } : {}) },
+    estateEvidence: { ...(mailbox ? { mailbox } : {}), reserved: over.reserved ?? (order => reservedVerifier(env)(order)) },
     estateSignature: over.estateSignature ?? (async (request) => {
       const out = await callBroker(env, 'issue', request);
       if (typeof out.signature !== 'string' || Object.keys(out).length !== 1) throw Error('evidence_denied');

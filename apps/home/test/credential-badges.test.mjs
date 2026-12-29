@@ -26,7 +26,7 @@ test('the person’s other credentials can be empty while a federation credentia
     platform: 'browser', bundle: true, write: false, jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
     plugins: [{ name: 'isolated-badge-sources', setup(builder) {
-      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|credential-badge-sources|ask|domain|config|sign-in-email|CommonsNameCard|credential-requests|use-estate-credentials|ConfirmSession|SectionShell|chain|AgentName|agent-relationships|classified-signature|myorgwallet-issuer)$/ },
+      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|credential-badge-sources|ask|domain|config|sign-in-email|CommonsNameCard|credential-requests|use-estate-credentials|ConfirmSession|SectionShell|chain|AgentName|agent-relationships|classified-signature|myorgwallet-issuer|ReservedSections)$/ },
         () => ({ path: 'fixtures', namespace: 'test' }));
       builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ resolveDir: fileURLToPath(home), contents: `
         export const useSession = () => ({
@@ -52,6 +52,7 @@ test('the person’s other credentials can be empty while a federation credentia
           return window.mode === 'member' ? [{type:'MembershipCredential',hash:'test'}] : [];
         };
         const unused = () => { throw Error('unneeded access'); };
+        export const ReservedCredentials = unused, credentialsDescription='fixture';
         export {unused as readVerifiedEmails, unused as loadImpactProfile, unused as activateInteractionsIfNeeded,
           unused as signHashFor, unused as matchingSignInEmail, unused as homeScope,
           unused as approveCredentialAsk, unused as declineCredentialAsk, unused as shownCredentials, unused as verifierHost,

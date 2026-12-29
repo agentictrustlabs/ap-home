@@ -2,7 +2,7 @@
 // conversion, target specified in the body or delegation is accepted.
 import { importJwks } from '@agenticprimitives/connect';
 import { custodyMutationRefusal } from '@ap-home/shared/custody-change';
-import { addr, checkedPrivateRecordReply, privateRecordRead } from '@ap-home/shared/private-agent';
+import { addr, checkedPrivateArchiveReply, privateRecordRead } from '@ap-home/shared/private-agent';
 import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
 import { principalIsDemo } from './demo-provenance';
 import { verifySession } from './home-session';
@@ -49,7 +49,7 @@ export async function privateArchive({ request, env }: FnContext): Promise<Respo
       rpcUrl: env.RPC_URL || process.env.NEXT_PUBLIC_RPC_URL,
       ...(credential.kind === 'passkey' ? { passkeyDigest: credential.digest } : { custodian: credential.address }),
     })) return archiveRefused();
-    const answer = checkedPrivateRecordReply(command, await gate.archive({ iss, chainId: CHAIN_ID, agent, command }));
+    const answer = checkedPrivateArchiveReply(command, await gate.archive({ iss, chainId: CHAIN_ID, agent, command }));
     if (!answer || await sessionEnded(env.AUTH_CODES, s.sub, s.iat) || s.exp * 1000 <= Date.now()) return archiveRefused();
     return Response.json(answer, { headers });
   } catch { return archiveRefused(); }

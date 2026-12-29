@@ -32,7 +32,7 @@ test('Credentials, Grants and Security keep the Home controls within a reserved 
         x => x.path.startsWith('.') ? { path: 'fixture', namespace: 'fixture' } : undefined);
       builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
         function fail() { throw Error('Unexpected deployed operation'); }
-        export const CHAIN_ID = 3432073, membershipEnabled = true, useSession = () => ({ reserved: window.sessionForTest }),
+        export const CHAIN_ID = 3432073, CHAIN_NAME = 'fixture', DEFAULT_RPC_URL = '', membershipEnabled = true, useSession = () => ({ reserved: window.sessionForTest }),
           sendPrivateCode = fail, sessionGrade = fail, credentialWords = fail, readCredentialSet = fail,
           listControlEvents = fail, rotationAvailability = fail, listPersonRecords = fail, readPersonRecord = fail,
           libraryBadgeReader = fail, CredentialBadges = fail, CredentialRequests = fail, PersonalCredentials = fail,
@@ -70,15 +70,11 @@ test('Credentials, Grants and Security keep the Home controls within a reserved 
     assert.ok(await page.locator('.home-unavailable[aria-disabled=true]').count());
     assert.equal(await page.locator('.home-unavailable :is(button:enabled,a[href])').count(), 0);
   }
-  for (const [method, proof] of [
-    ['email', 'Your email code'], ['google', 'Google'], ['passkey', 'Your passkey'],
-    ['siwe-eoa', 'Your signature from MetaMask or another Ethereum app'],
-  ]) {
+  for (const method of ['email','google','passkey','siwe-eoa']) {
     await show('Credentials', method);
     const member = page.locator('.ui-card').filter({ hasText: 'Estate Member' });
-    await expect(member).toContainText(proof + ' verified your sign-in.');
-    await expect(member).toContainText('the estate must accept you as a member');
-    await expect(member).toContainText('Your account hasn’t been deployed');
+    await expect(member).toContainText('Estate Member is unavailable');
+    await expect(member).not.toContainText('Verified now');
     await expect(member.locator('button, a')).toHaveCount(0);
     await expect(button('Check now')).toHaveCount(0);
     await expect(button('Review deployment')).toHaveCount(0);

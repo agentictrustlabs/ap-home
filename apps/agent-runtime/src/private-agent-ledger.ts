@@ -24,6 +24,10 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
   // Positive, single-use eligibility only for fresh custodian sign-ins.
   // Existing sessions have no entry, including ones withdrawn before rollout.
   run('CREATE TABLE IF NOT EXISTS private_agent_profile_open (session TEXT PRIMARY KEY)');
+  // Holder credentials and request proofs are encrypted in Vault. This
+  // ledger retains only one immutable reference and a per-session challenge.
+  run('CREATE TABLE IF NOT EXISTS private_agent_members (account TEXT PRIMARY KEY, sealed TEXT NOT NULL)');
+  run('CREATE TABLE IF NOT EXISTS private_agent_join (session TEXT PRIMARY KEY, nonce TEXT NOT NULL, created INTEGER NOT NULL, operation TEXT UNIQUE, authorization TEXT)');
   // Ask keeps only digests and time bounds. The selected note, assignment,
   // candidate text and original request stay out of session storage.
   run(`CREATE TABLE IF NOT EXISTS private_agent_ask (
@@ -49,6 +53,38 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
     pin, same, session, grants, active,
     expiry(id: Hex) {
       return Number(run('SELECT expires FROM private_agent_sessions WHERE id=?', id)[0]?.expires);
+    },
+    membership(account: Hex) {
+      return run('SELECT sealed FROM private_agent_members WHERE account=?', account)[0]?.sealed;
+    },
+    challenge(id: Hex) {
+      return run('SELECT nonce,created,operation,authorization FROM private_agent_join WHERE session=? AND created>?',
+        id, now() - 300)[0];
+    },
+    prepareMember(id: Hex, account: Hex, pin: Hex, nonce: Hex, created: number) {
+      return db.transaction(() => session(id, account, pin) && run(`INSERT INTO private_agent_join(session,nonce,created)
+        VALUES (?,?,?) ON CONFLICT(session) DO UPDATE SET nonce=excluded.nonce,created=excluded.created,
+        operation=NULL,authorization=NULL WHERE created<=? OR operation IS NULL RETURNING session`,
+        id, nonce, created, now() - 300).length === 1);
+    },
+    claimMember(id: Hex, account: Hex, pin: Hex, nonce: Hex, operation: Hex) {
+      return db.transaction(() => session(id, account, pin) &&
+        run(`UPDATE private_agent_join SET operation=? WHERE session=? AND nonce=? AND operation IS NULL
+          AND created<=? AND created>? RETURNING session`, operation, id, nonce, now(), now() - 300).length === 1);
+    },
+    proveMember(id: Hex, account: Hex, pin: Hex, operation: Hex, authorization: Hex) {
+      return db.transaction(() => session(id, account, pin) && run(`UPDATE private_agent_join SET authorization=?
+        WHERE session=? AND operation=? AND authorization IS NULL AND created>? RETURNING session`,
+        authorization, id, operation, now() - 300).length === 1);
+    },
+    holdMember(id: Hex, account: Hex, pin: Hex, operation: Hex, sealed: Hex) {
+      return db.transaction(() => {
+        if (!session(id,account,pin)) return false;
+        const result = run(`INSERT INTO private_agent_members(account,sealed) SELECT ?,? WHERE EXISTS
+          (SELECT 1 FROM private_agent_join WHERE session=? AND operation=? AND authorization IS NOT NULL AND created>?)
+          ON CONFLICT(account) DO NOTHING RETURNING account`, account, sealed, id, operation, now() - 300);
+        return result.length === 1;
+      });
     },
     // A begin or consume request is spent before any assignment or note read.
     // Failed attempts count too. Never roll back a request on an RPC failure.
@@ -137,6 +173,7 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
       return db.transaction(() => {
         const t = now();
         run('DELETE FROM private_agent_uses WHERE expires<=?', t);
+        run('DELETE FROM private_agent_join WHERE session IN (SELECT id FROM private_agent_sessions WHERE expires<=?)', t);
         run('DELETE FROM private_agent_ask WHERE session IN (SELECT id FROM private_agent_sessions WHERE expires<=?)', t);
         run('DELETE FROM private_agent_profile_open WHERE session IN (SELECT id FROM private_agent_sessions WHERE expires<=?)', t);
         run('DELETE FROM private_agent_profiles WHERE session IN (SELECT id FROM private_agent_sessions WHERE expires<=?)', t);
@@ -172,6 +209,7 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
     logout(id: Hex) {
       db.transaction(() => {
         run('DELETE FROM private_agent_sessions WHERE id=?', id);
+        run('DELETE FROM private_agent_join WHERE session=?', id);
         run('DELETE FROM private_agent_ask WHERE session=?', id);
         run('DELETE FROM private_agent_profile_open WHERE session=?', id);
         run('DELETE FROM private_agent_profiles WHERE session=?', id);
@@ -182,6 +220,7 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
       db.transaction(() => {
         run('UPDATE private_agent_pins SET frozen=1 WHERE account=?', account);
         run('UPDATE private_agent_grants SET withdrawn=1 WHERE account=? OR recipient=?', account, account);
+        run('DELETE FROM private_agent_join WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_ask WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_profile_open WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_profiles WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);

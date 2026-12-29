@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { buildMessage, verify as verifySiwe } from '@agenticprimitives/connect-auth/siwe';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
-import { HOME_SIWE_STATEMENT, addr, command, descriptor, enrolled, googleCustody, signedGrant, checkedPrivateRecordReply, privateRecordRead,
+import { HOME_SIWE_STATEMENT, addr, command, descriptor, enrolled, googleCustody, signedGrant, checkedPrivateArchiveReply, checkedPrivateRecordReply, privateRecordRead,
   type PrivateAgentGate, type PrivateMethod, type PrivateGrant, type PrivateRecordCommand, type PrivateRecordReply,
 } from '@ap-home/shared/private-agent';
 import { agentAccountFactoryAbi } from '@agenticprimitives/agent-account';
@@ -15,6 +15,7 @@ import {
 } from '@ap-home/shared/person-access';
 import type { PersonProfileReply } from '@ap-home/shared/person-profile';
 import { custodyDigest, emailCustody, type CustodySubject } from './private-agent-principal.js';
+import { privateMember, heldMember } from './private-agent-member.js';
 import { askRequestRef, privateAgentAsk } from './private-agent-ask.js';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
@@ -153,6 +154,11 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           return await privateAgentAsk({ owner: agent, iss, chainId, sessionId: id, account: me, enrollment: active.ref,
             ledger, vault, reader, expires, now, current }, cmd);
         }
+        if (cmd.op === 'member.check' || cmd.op === 'member.prepare' || cmd.op === 'member.issue') return null;
+        if (cmd.op === 'enroll.begin' || cmd.op === 'enroll.store' || cmd.op === 'enroll.current') {
+          if (iss !== 'https://ap1.agenticprimitives.net' || chainId !== 3432073) return null;
+          return await privateMember({ active, id, expires, ledger, now, vault, reader, custodian:p.custodian },cmd);
+        }
         if (!vault.profile) return null;
         const { plan, method } = active;
         if (cmd.op === 'profile.open' && !canOpenProfile(method)) return null;
@@ -235,10 +241,15 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         const active = await load(q.agent, 'deployed');
         if (!active) return null;
         const deadline = now() + 60;
-        const result = await vault.personal(q.agent, active.ref, deadline, q.command);
+        const held = q.command.kind === 'credential' ? await heldMember({active,ledger,vault}) : null;
+        const file = held && {id:held.id, title:'Estate Member · AP1', revision:1};
+        const result = held && file && q.command.action === 'get' && file.id === q.command.id
+          ? { action:'get' as const, kind:'credential' as const, record:{ ...file, body:held.credential } }
+          : await vault.personal(q.agent, active.ref, deadline, q.command);
+        if (result?.action === 'list' && file) result.records.unshift(file);
         if (!result || await reader.state(q.agent) !== 'deployed' || now() >= deadline ||
             !ledger.same(active.id, active.ref)) return null;
-        return checkedPrivateRecordReply(q.command, result);
+        return checkedPrivateArchiveReply(q.command, result);
       } catch { return null; }
     },
     async state(q) {

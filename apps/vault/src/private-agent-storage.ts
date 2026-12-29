@@ -10,7 +10,7 @@ import { sealEnvelope, openEnvelope } from '@agenticprimitives/vault';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { addr, enrolled, signedGrant, privateRecordCommand, privateRecordKind, privateRecordCapacity, privateRecord,
   type PrivateRecordCommand, type PrivateRecordMeta, type PrivateRecordReply } from '@ap-home/shared/private-agent';
-import { personAskAssignmentReply, personAskAssignmentRequest, personAskProposal,
+import { reservedAuthorization, reservedHolder, personAskAssignmentReply, personAskAssignmentRequest, personAskProposal,
   type PersonAskAssignmentRequest, type PersonAskAssignmentReply, personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
 import type { PersonProfileReply } from '@ap-home/shared/person-profile';
 import { accessProfile, validGoogleEnrollment, validProfileAccess, type ProfileEnv } from './person-profile-vault.js';
@@ -61,22 +61,39 @@ function scoped(env: Env, owner: Hex, id: Hex) {
 
   // Reconstruct the storage key from the exact approved record. A grant's ID is
   // the signed delegation digest, including its owner, target, window and actor.
+  function validateEnrollment(record: z.infer<typeof enrolled>, ref: Hex) {
+    const { plan } = record;
+    const custodyMatches = record.method === 'email' ? !!record.custody && 'hash' in record.custody
+      : record.method === 'google' ? env.ESTATE_ID === 'ap1-estate' && validGoogleEnrollment(record)
+      : !record.custody;
+    if (plan.address !== owner || plan.chainId !== chain || plan.initializationDigest !== keccak256(plan.factoryCalldata) ||
+        !custodyMatches || accountDigest(record) !== ref)
+      throw Error('private_vault_plan');
+    return record;
+  }
   function validate(raw: unknown) {
     const enrollment = enrolled.safeParse(raw);
-    if (enrollment.success) {
-      const record = enrollment.data, plan = record.plan;
-      const custodyMatches = record.method === 'email' ? !!record.custody && 'hash' in record.custody
-        : record.method === 'google' ? env.ESTATE_ID === 'ap1-estate' && validGoogleEnrollment(record)
-        : !record.custody;
-      if (plan.address !== owner || plan.chainId !== chain || plan.initializationDigest !== keccak256(plan.factoryCalldata) ||
-          !custodyMatches || accountDigest(record) !== id)
-        throw Error('private_vault_plan');
-      return record;
-    }
+    if (enrollment.success) return validateEnrollment(enrollment.data, id);
     const access = personProfileAccess.safeParse(raw);
     if (access.success) {
       if (accountDigest(access.data) !== id || !validProfileAccess(env, owner, access.data)) throw Error('profile_access_invalid');
       return access.data;
+    }
+    const holder = reservedHolder.safeParse(raw);
+    if (holder.success) {
+      const file = holder.data;
+      if (env.ESTATE_ID !== 'ap1-estate' || chain !== 3432073 || file.owner !== owner || accountDigest(file) !== id)
+        throw Error('invalid_member_record');
+      return file;
+    }
+    const approval = reservedAuthorization.safeParse(raw);
+    if (approval.success) {
+      const { proof, plan } = approval.data;
+      if (proof.owner !== owner || plan.address !== owner || proof.chainId !== chain || plan.chainId !== chain ||
+          proof.estate !== env.ESTATE_ID || proof.created > now() || proof.expires <= now() ||
+          proof.initializationDigest !== plan.initializationDigest || accountDigest(approval.data) !== id)
+        throw Error('invalid_member_proof');
+      return approval.data;
     }
     const proposal = personAskProposal.safeParse(raw);
     if (proposal.success) {
@@ -103,26 +120,53 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     return record;
   }
 
-  async function read() {
-    const row = await getVaultObjectRowAny(env.DB, scope.owner, scope.resource);
+  async function readSealed<T>(resource: string, check: (raw: unknown) => T): Promise<T | null> {
+    const row = await getVaultObjectRowAny(env.DB, scope.owner, resource);
     if (!row) return null;
-    if (row.owner_address !== scope.owner || row.resource !== scope.resource || row.deleted_at !== null ||
+    if (row.owner_address !== scope.owner || row.resource !== resource || row.deleted_at !== null ||
         row.rev !== 0 || row.classification !== classification) throw Error('private_vault_row');
     const crypto = JSON.parse(row.crypto_meta);
     if (crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || typeof crypto.dekKid !== 'string' ||
         !crypto.dekKid || !/^[1-9][0-9]*$/.test(crypto.keyVersion)) throw Error('private_vault_crypto');
-    const data = await openEnvelope({ envelope: { ...scope, crypto }, wrapper,
+    const data = await openEnvelope({ envelope: { ...scope, resource, crypto }, wrapper,
       ciphertext: bytes(row.ciphertext_b64), wrappedDek: bytes(row.wrapped_dek_b64) });
-    return validate(data);
+    return check(data);
+  }
+
+  // A revision-zero key can also hold a grant or a document. Open this
+  // reference only as an enrollment. Never follow a chain of record links.
+  async function checkMemberEnrollment(data: ReturnType<typeof validate>) {
+    const ref = 'proof' in data ? data.proof.enrollment : 'credential' in data ? data.enrollment : null;
+    if (!ref) return;
+    const pin = await readSealed('private-agent:' + ref, raw => validateEnrollment(enrolled.parse(raw), ref));
+    if (!pin || ('proof' in data && (pin.method !== data.proof.method || accountDigest(pin.plan) !== accountDigest(data.plan) ||
+        data.proof.expires <= now()))) throw Error('invalid_member_enrollment');
+    return ref;
+  }
+
+  async function read() {
+    const data = await readSealed(scope.resource, validate);
+    const ref = data && await checkMemberEnrollment(data);
+    // An unwrap is asynchronous. Both immutable rows must still be present
+    // together when a member record leaves Vault, including on a put retry.
+    if (ref && data) {
+      const live = await env.DB.prepare(
+        'SELECT count(*) AS live FROM vault_objects WHERE owner_address=? AND resource IN (?,?) ' +
+        'AND classification=? AND rev=0 AND deleted_at IS NULL'
+      ).bind(scope.owner, scope.resource, 'private-agent:' + ref, classification).first<{ live: number }>();
+      if (live?.live !== 2 || ('proof' in data && data.proof.expires <= now())) throw Error('invalid_member_enrollment');
+    }
+    return data;
   }
 
   async function put(input: object) {
     const data = validate(input);
-    const guard = 'profile' in data && data.profile === 'ap-person-ask-proposal-v1'
-      ? { resource: 'private-agent:' + data.enrollment, rev: 0 } : undefined;
+    const enrollment = 'proof' in data ? data.proof.enrollment : 'profile' in data ? data.enrollment : null;
+    const guard = enrollment ? { resource: 'private-agent:' + enrollment, rev: 0 } : undefined;
     const existing = await read();
     if (existing) return accountDigest(existing) === accountDigest(data);
-    if ('plan' in data) {
+    await checkMemberEnrollment(data);
+    if ('plan' in data && !('proof' in data)) {
       if (env.DEMO_VAULT_PROVISION_ENABLED !== 'true') return false;
       await provisionEnvelopeKey(cfg, provision);
     }
@@ -151,7 +195,7 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     // The gate verified and opened the exact enrollment. Do not allow a
     // missing, replaced or tombstoned pin to create a second vault namespace.
     const pin = await read();
-    if (!pin || !('plan' in pin) || !fresh()) return null;
+    if (!pin || !('plan' in pin) || 'proof' in pin || !fresh()) return null;
 
     async function open(row: VaultObjectRow, resource: string) {
       if (!fresh() || row.owner_address !== scope.owner || row.resource !== resource ||

@@ -144,6 +144,18 @@ export async function connectedAccountsSilent(): Promise<Address[]> {
   catch { return []; }
 }
 
+/** Device approval after sign-in stays on the already selected account and network.
+ * Never open a picker, switch the network, or involve a remote persona. */
+export async function walletSelectionMatches(controller: Address): Promise<boolean> {
+  if (remoteSignerActive() || isRemotePersonaSession()) return false;
+  const eth = provider();
+  const [accounts, chain] = await Promise.all([
+    eth.request({ method: 'eth_accounts' }), eth.request({ method: 'eth_chainId' }),
+  ]);
+  return Array.isArray(accounts) && typeof accounts[0] === 'string' && accounts[0].toLowerCase() === controller.toLowerCase() &&
+    typeof chain === 'string' && chain.toLowerCase() === '0x' + CHAIN_ID.toString(16);
+}
+
 // B5 — per-browser-session cache of the custodian EOA chosen for a given home SA. The picker
 // (`wallet_requestPermissions`) is the "choose your custodian" moment (spec 266); it should fire ONCE per
 // session per home, not on every `signHashFor`. Seeded from the SIWE/bootstrap pick; reused (after a silent

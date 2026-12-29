@@ -29,6 +29,17 @@ function fixture() {
   return { send, interact, env };
 }
 describe('Person Interactions on an undeployed account', () => {
+  it('keeps enrollment evidence and storage internal, and requires explicit issuer enablement', async () => {
+    const { interact, send } = fixture();
+    for (const op of ['enroll.begin', 'enroll.current', 'enroll.store']) expect(await send(op, {})).toBe(403);
+    expect(await send('member.check', {agent: other})).toBe(403);
+    expect(await send('member.check', {op: 'enroll.current'})).toBe(403);
+    expect(await send('member.issue', {nonce: session, credential: 'fake'})).toBe(403);
+    expect(await send('member.prepare', {})).toBe(403);
+    expect(await send('member.check', {})).toBe(200);
+    expect(interact).not.toHaveBeenCalled();
+  });
+
   it('pins the owner and estate and binds the reply to the exact operation and revision', async () => {
     const { interact, send } = fixture();
     interact.mockResolvedValueOnce({ok:true,record:null,revision:0});

@@ -21,14 +21,14 @@ export async function signApprovedEstateBadge(
   const document=structuredClone(credential);
   const current=structuredClone(facet);
   // The order names a row of the estate's table; the live facet must sign every type that row puts in a credential.
-  const row=estateCredentialTypeById(request.credentialType);
+  const row=estateCredentialTypeById(request.credentialType,request.profile);
   const signs=current.credentialTypes;
   if(request.kind!=='estate-membership' || !row ||
     current.subjectAgent!==request.subject || current.keyId!==request.keyId || current.suite!==VC_JOSE_SUITE ||
     !signs || !row.facetCredentialTypes.every(type=>signs.includes(type)))
     throw Error('estate_badge_facet');
   const {input,evidenceToken,disclosures,signature}=await deps.prepareIssuance(request);
-  if(disclosures.length || !evidenceToken===!signature)throw Error('estate_badge_evidence');
+  if((request.profile && !signature) || disclosures.length || !evidenceToken===!signature)throw Error('estate_badge_evidence');
   const jwt=await issueVcJwt(document,{
     facet:current,
     signer:{alg:'ES256',async sign(bytes) {

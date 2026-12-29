@@ -15,6 +15,15 @@ test('passes session only to the broker, explicit setup and scoped person A2A', 
   assert.equal(request(base+'record.put').headers.get('cookie'),'regular=one');
   assert.equal(request(base+'profile.open').headers.get('cookie'),'regular=one');
   assert.equal(request(base+'profile.open',selected,'GET').headers.get('cookie'),'regular=one');
+  for (const op of ['member.check','member.prepare','member.issue']) {
+    assert.equal(request(base+op,selected).headers.get('cookie'),'__Host-ap-private=secret');
+    assert.equal(request(base+op).headers.get('cookie'),'regular=one');
+    assert.equal(request(base+op,selected,'GET').headers.get('cookie'),'regular=one');
+    assert.equal(request(base+op+'.extra',selected).headers.get('cookie'),'regular=one');
+  }
+  assert.equal(request(base+'member.revoke',selected).headers.get('cookie'),'regular=one');
+  for (const op of ['enroll.begin','enroll.current','enroll.store'])
+    assert.equal(request(base+op,selected).headers.get('cookie'),'regular=one');
   for (const op of ['profile.status','profile.open','profile.prepare','profile.disable','profile.enable','record.put','record.get','personal.record','personal.grant','person.ask','person.confirm']) {
     const r=request(base+op,selected);
     assert.equal(r.headers.get('cookie'),'__Host-ap-private=secret');

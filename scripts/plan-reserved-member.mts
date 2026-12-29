@@ -1,0 +1,132 @@
+// Spec 470. Offline only. Each run creates a DIFFERENT grant. Review and keep all
+// four files together. Neither the plan nor its sentinel signature is approval.
+//   pnpm exec tsx scripts/plan-reserved-member.mts --dir /absolute/path/to/new-folder
+// Only the issuer account itself can call approveDigest. Preserve all other Worker
+// variables (especially the deployed-profile ISSUANCE_STANDING) when applying a plan.
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual as same } from 'node:util';
+import type { Address } from 'viem';
+import type { Delegation } from '@agenticprimitives/delegation';
+import { reservedTerms as ap1 } from '../apps/shared/src/person-access.ts';
+import { estateCredentialType } from '../apps/agent-runtime/src/estate-credential-types.ts';
+import { authorityConfig } from '../apps/agent-runtime/src/evidence/authority.ts';
+import { reservedStanding } from '../apps/agent-runtime/src/evidence/estate-badge.ts';
+import { estateSignerConfig } from '../apps/agent-runtime/src/evidence/estate-signer.ts';
+import { buildIssuanceStanding, parseIssuanceStanding } from '../apps/agent-runtime/src/evidence/issuance-standing.ts';
+import { parseIssuanceRecord } from './estate-oneclick/estate-issuance-steps.mts';
+
+const root = realpathSync(resolve(import.meta.dirname, '..'));
+const need: (ok: unknown) => asserts ok = (ok) => { if (!ok) throw Error('AP1 issuance configuration mismatch'); };
+
+export function publicInputs() {
+  const worker = (role: string) => readFileSync(join(root, 'apps/agent-runtime/wrangler.ap1-estate-issuance-' + role + '.toml'), 'utf8');
+  return {
+    estate: readFileSync(join(root, 'estates/ap1-estate.issuance.json'), 'utf8'),
+    approver: worker('approver'), authority: worker('authority'), signer: worker('signer'),
+  };
+}
+
+// Parse only the reviewed public variables in the generated, single-line format.
+function variable(toml: string, name: string) {
+  const declared = toml.split(/\r?\n/).filter(line => new RegExp('^\\s*' + name + '\\s*=').test(line));
+  const text = declared[0]?.match(new RegExp('^' + name + " = '([^']+)'$"))?.[1];
+  need(declared.length === 1 && text);
+  return text;
+}
+
+export function planReservedMember(input: ReturnType<typeof publicInputs>) {
+  const record = parseIssuanceRecord(input.estate, ap1.estate);
+  need(record.signing === 'direct' && record.standing && record.approver);
+  const key = input.approver.split(/\r?\n/).filter(line => /^\s*AKCS_APPROVER_KEY_ID\s*=/.test(line));
+  need(key.length === 1 && key[0] === 'AKCS_APPROVER_KEY_ID = "' + record.approver.keyId + '"');
+  need(!/^\s*ISSUANCE_RESERVED_STANDING\s*=/m.test(input.approver));
+  const prior = parseIssuanceStanding(variable(input.approver, 'ISSUANCE_STANDING'));
+  const authority = authorityConfig.parse(JSON.parse(variable(input.authority, 'AUTHORITY_CONFIG')));
+  const approver = authorityConfig.parse(JSON.parse(variable(input.approver, 'AUTHORITY_CONFIG')));
+  const signerText = variable(input.signer, 'SIGNER_CONFIG');
+  const { issue } = estateSignerConfig(signerText);
+  const row = estateCredentialType('reserved');
+  const pins = row.profile(ap1.iss).pins;
+  need(pins.policyDigest === ap1.policyDigest && pins.definitionDigest === ap1.definitionDigest);
+  need(same(authority, approver) && !authority.facets.some(f => f.profile) && !issue.types.some(t => t.profile));
+  need(same(prior, record.standing.wire) && prior.chainId === ap1.chainId && prior.ref === record.standing.standingHash &&
+    prior.wire.delegator === ap1.issuer && prior.wire.delegate === record.approver.address &&
+    record.standing.approver === record.approver.address && prior.requirement.validUntil === record.standing.validUntil);
+  need(issue.subject === ap1.issuer && issue.estate === ap1.estate && issue.chainId === ap1.chainId &&
+    authority.chainId === ap1.chainId && authority.audience === issue.evidence.audience && authority.issuer === issue.evidence.issuer &&
+    same(authority.enforcers, issue.enforcers) && prior.delegationManager.toLowerCase() === authority.enforcers.delegationManager);
+  for (const [key, value] of Object.entries(authority.enforcers))
+    need(value === prior.enforcers[key as keyof typeof prior.enforcers]?.toLowerCase());
+  const facets = authority.facets.filter(f => f.credentialType === row.typeId);
+  const types = issue.types.filter(t => t.credentialType === row.typeId);
+  const member = facets[0], type = types[0];
+  need(facets.length === 1 && types.length === 1 && member?.kind === 'estate-membership' && type?.badge &&
+    member.keyId === issue.keyId && member.subject === ap1.issuer && member.actor === issue.actor &&
+    member.badge?.homeOrigin === ap1.iss && member.badge.estate === ap1.estate &&
+    member.akcsKeyId === type.akcsKeyId && same(member.badge, type.badge) &&
+    same(member.standing, issue.standing) && member.standing?.standingHash === prior.ref &&
+    member.standing.approver === record.approver.address);
+  const built = buildIssuanceStanding({
+    profile: 'reserved', issuer: ap1.issuer, approver: record.approver.address as Address, homeOrigin: ap1.iss,
+    chainId: ap1.chainId, issuerKeyId: issue.keyId, audience: authority.audience,
+    delegationManager: prior.delegationManager, enforcers: prior.enforcers,
+  });
+  const standing = JSON.stringify(built.standing);
+  const fresh = parseIssuanceStanding(standing);
+  // Check the grant limits alone. No person or credential exists at this stage.
+  need(fresh.ref !== prior.ref && fresh.ref === built.standingHash && reservedStanding(
+    { ...fresh.wire, salt: BigInt(String(fresh.wire.salt)) } as unknown as Delegation, fresh.enforcers,
+    { credentialTypeDigest: pins.definitionDigest, policyDigest: pins.policyDigest, ruleId: row.ruleId,
+      issuerKeyId: issue.keyId, audience: authority.audience, credentialDigest: fresh.ref },
+  ));
+  const extra = { profile: 'reserved', badge: { ...member.badge, policyDigest: pins.policyDigest }, standing: built.pins };
+  // Keep the original variable structures. In particular estateSignerConfig
+  // returns a derived object with a baseUrl, which must never be serialized back.
+  const raw = JSON.parse(signerText);
+  raw.issue.types.push({ ...type, ...extra });
+  const SIGNER_CONFIG = JSON.stringify(raw);
+  estateSignerConfig(SIGNER_CONFIG);
+  const extend = (text: string) => {
+    const config = JSON.parse(variable(text, 'AUTHORITY_CONFIG'));
+    config.facets.push({ ...member, ...extra });
+    authorityConfig.parse(config);
+    return JSON.stringify(config);
+  };
+  const plan = {
+    'authority.vars.json': { AUTHORITY_CONFIG: extend(input.authority) },
+    'approver.vars.json': { AUTHORITY_CONFIG: extend(input.approver), ISSUANCE_RESERVED_STANDING: standing },
+    'signer.vars.json': { SIGNER_CONFIG },
+    'approval.json': {
+      type: 'ap.reserved-estate-membership-plan.v1', estate: ap1.estate, chainId: ap1.chainId, issuer: ap1.issuer,
+      ...pins, ruleId: row.ruleId, ...built.pins, validAfter: built.validAfter, validUntil: built.validUntil,
+      approve: { ...built.approve, value: '0' }, revoke: { ...built.revoke, value: '0' },
+    },
+  };
+  for (const text of [SIGNER_CONFIG, plan['authority.vars.json'].AUTHORITY_CONFIG, plan['approver.vars.json'].AUTHORITY_CONFIG, standing])
+    need(!/"(?:d|token|secret|privateKey|password)"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\.|-----BEGIN /i.test(text));
+  return plan;
+}
+
+export function writePlan(args: string[]) {
+  const [flag, out] = args;
+  if (args.length !== 2 || flag !== '--dir' || !out || !isAbsolute(out)) throw Error('expected --dir /absolute/new-folder');
+  const dir = join(realpathSync(dirname(out)), basename(out));
+  const path = relative(root, dir);
+  if (!path.startsWith('..' + sep)) throw Error('choose a new folder outside the repository');
+  const plan = planReservedMember(publicInputs());
+  mkdirSync(dir, { mode: 0o700 });
+  // Call data comes last. A partial write never leaves an approval to execute.
+  for (const [name, contents] of Object.entries(plan))
+    writeFileSync(join(dir, name), JSON.stringify(contents, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+}
+
+if (import.meta.main) {
+  try {
+    writePlan(process.argv.slice(2));
+    console.log('Wrote three AP1 Worker variable patches and approval.json. No chain checks, approval or deployment performed.');
+  } catch {
+    console.error('No complete plan. Check AP1 public issuance settings and use --dir /absolute/new-folder outside the repository.');
+    process.exitCode = 1;
+  }
+}

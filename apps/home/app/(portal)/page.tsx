@@ -5,6 +5,7 @@
 import { useSession } from '../../src/context/session';
 import { PersonalEmailCredentials } from '../../src/components/portal/PersonalEmailCredentials';
 import { CredentialRequests } from '../../src/components/portal/CredentialRequests';
+import { ReservedEstateMember } from '../../src/components/portal/ReservedEstateMember';
 import { TodayView } from '../../src/components/portal/TodayView';
 import { ExplorerLink } from '../../src/components/shared/ExplorerLink';
 import { whitelabel } from '../../src/whitelabel/config';
@@ -49,7 +50,7 @@ export default function HomeDashboard() {
       )}
 
       {!reserved && (session?.via === 'email' || profile?.credential === 'email') && <PersonalEmailCredentials onConnect />}
-      {!reserved && <CredentialRequests />}
+      {reserved ? <ReservedEstateMember session={reserved} summary /> : <CredentialRequests />}
       <TodayView scope={{ kind: 'person' }} />
 
       <Section title="You" aside={<a href="/profile">Edit your profile →</a>}>

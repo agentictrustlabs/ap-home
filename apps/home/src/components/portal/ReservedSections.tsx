@@ -1,6 +1,5 @@
 'use client';
-// Keep the same page hierarchy without mounting issuance, control-plane or
-// delegation readers until a deployed session is available.
+// Keep the same page hierarchy without mounting deployed-only readers.
 import type { ReactNode } from 'react';
 import type { ReservedSession } from '../../home/private-sign-in';
 import { CHAIN_ID } from '../../lib/chain';
@@ -9,6 +8,7 @@ import { Panel } from '../../ui/panel';
 import { PrivateAgentActions } from '../PrivateAgentActions';
 import { FingerprintIcon, ShieldIcon, HistoryIcon, LinkIcon, LockIcon } from '../shared/Icons';
 import { AgentCredentials } from './AgentCredentials';
+import { ReservedEstateMember } from './ReservedEstateMember';
 import { AgentIdentity } from './AgentHomeTools';
 import { SectionShell } from './SectionShell';
 
@@ -23,24 +23,16 @@ function Unavailable({ children }: { children: ReactNode }) {
 }
 
 export function ReservedCredentials({ session, membershipEnabled }: Props & { membershipEnabled?: boolean }) {
-  const proof = {
-    'siwe-eoa': 'Your signature from MetaMask or another Ethereum app',
-    email: 'Your email code',
-    google: 'Google',
-    passkey: 'Your passkey',
-  }[session.method];
   return <SectionShell title="Credentials" description={credentialsDescription}>
     <Unavailable>
       <Section title="Credential requests">
         <p>Receiving and answering requests here requires account deployment. You can still inspect a request below.</p>
         <Toolbar><Button disabled>Share</Button><Button disabled>Say no</Button></Toolbar>
       </Section>
-      <section aria-label="Your credentials" style={{ marginBottom: 'var(--sp-5)' }}>
-        <Card title="Estate Member" head={<Meta>Unavailable</Meta>}>
-          <p>{proof} verified your sign-in.</p>
-          <p>To issue this credential, the estate must accept you as a member and check on the network
-            that you control your agent’s account. Your account hasn’t been deployed, so the estate can’t make that check.</p>
-        </Card>
+    </Unavailable>
+    <section aria-label="Your credentials" style={{ marginBottom: 'var(--sp-5)' }}>
+      <ReservedEstateMember session={session} />
+      <Unavailable>
         <Card title="Email Verified" head={<Meta>Requires deployment</Meta>}>
           <p>Proof that you control an email address.</p>
           <Button disabled>Verify my email</Button>
@@ -49,14 +41,16 @@ export function ReservedCredentials({ session, membershipEnabled }: Props & { me
           <p>Proof that your agent owns a registered name.</p>
           <Button disabled>Claim a name</Button>
         </Card>
-      </section>
-      {membershipEnabled && <Section title="Prove membership in an organization">
+      </Unavailable>
+    </section>
+    {membershipEnabled && <Unavailable>
+      <Section title="Prove membership in an organization">
         <Card title="A private credential from your organization">
           <p>Checking membership here requires account deployment.</p>
           <Button disabled>Check membership</Button>
         </Card>
-      </Section>}
-    </Unavailable>
+      </Section>
+    </Unavailable>}
     <AgentCredentials agent={session.agent} chainId={CHAIN_ID} />
   </SectionShell>;
 }

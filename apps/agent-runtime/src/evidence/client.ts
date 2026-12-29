@@ -47,6 +47,8 @@ export type EstateBadgeOrder = {
   keyId: string;
   akcsKeyId: string;
   credentialType: EstateCredentialTypeId;
+  /** Absent for the original estate policies. Included in the approved order digest. */
+  profile?: 'reserved';
   operation: `0x${string}`;
 };
 export type IssueOrder = OpenAcOrder | WalletOrder | EstateBadgeOrder;
@@ -82,6 +84,8 @@ export function externalIssuance(env: EvidenceEnv): PrepareIssuance | null {
   return async request => {
     const { url, token, chainId, tenantId } = caller;
     try {
+      const reserved = request.kind === 'estate-membership' && request.profile === 'reserved';
+      if (reserved && !estate) throw Error('reserved_authority_required');
       const init = {
         method: 'POST', redirect: 'manual' as const, credentials: 'omit' as const, signal: AbortSignal.timeout(25_000),
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -101,7 +105,7 @@ export function externalIssuance(env: EvidenceEnv): PrepareIssuance | null {
             !Array.isArray(disclosures) || disclosures.length) throw Error();
         return { input, evidenceToken: '', disclosures: [], signature };
       }
-      if (typeof input !== 'string' || !/^[\w-]+\.[\w-]+$/.test(input) ||
+      if (reserved || typeof input !== 'string' || !/^[\w-]+\.[\w-]+$/.test(input) ||
           typeof evidenceToken !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]{86}$/.test(evidenceToken) ||
           !Array.isArray(disclosures) || (request.kind === 'estate-membership' ? disclosures.length !== 0 : !disclosures.length) ||
           !disclosures.every(v => typeof v === 'string' && /^[\w-]+$/.test(v)))

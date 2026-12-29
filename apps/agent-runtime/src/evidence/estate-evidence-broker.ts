@@ -45,7 +45,7 @@ import { estateCredentialTypeById, type EstateEvidencePorts, type MailboxReceipt
 import { createMailboxReceiptVerifier } from '../estate-mailbox-receipt.js';
 import { standingPins, wire } from './authority.js';
 import { untimed, type StageClock } from './stage-clock.js';
-import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
+import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy, reservedSibling, reservedStanding } from './estate-badge.js';
 import { prepareApprovedIssue, type IssueClaims } from './prepare.js';
 import { estateTenant, managedAuthority, origin, point, requireBroker as check, signingAuthority, time, word, type Authority, type Workload } from './email-workload.js';
 
@@ -68,7 +68,8 @@ export const estateEvidencePins = z.strictObject({
   enforcers: z.strictObject({ delegationManager: address, digestBinding: address, allowedMethods: address,
     allowedTargets: address, timestamp: address, value: address }),
   /** One per credential type the estate issues: the type id, the issuing key's id at the key service, the badge pins. */
-  types: z.array(z.strictObject({ credentialType: z.string().min(1).max(128), akcsKeyId: z.string().regex(/^[\w.:-]{1,200}$/), badge: estateBadgePolicy })).min(1).max(4),
+  types: z.array(z.strictObject({ profile: z.literal('reserved').optional(), standing: standingPins.optional(),
+    credentialType: z.string().min(1).max(128), akcsKeyId: z.string().regex(/^[\w.:-]{1,200}$/), badge: estateBadgePolicy })).min(1).max(4),
   standing: standingPins,
   /** The mailbox challenge's public key and audience, as this host pins them. Absent, no mailbox row is signed. */
   mailbox: z.strictObject({ publicKeyJwk: point, audience: z.string().min(1).max(256) }).optional(),
@@ -76,8 +77,13 @@ export const estateEvidencePins = z.strictObject({
    *  wire names. */
   /** Without `managed` (the direct arrangement) the evidence comes from the `authority` port and from nowhere else. */
   evidence: z.union([signingAuthority, z.strictObject({ issuer: origin, audience: word })]),
-}).refine(p => new Set(p.types.map(t => t.credentialType)).size === p.types.length &&
-  p.types.every(t => !!estateCredentialTypeById(t.credentialType) && t.badge.estate === p.estate) &&
+}).refine(p => new Set(p.types.map(t => [t.credentialType, t.profile].join('/'))).size === p.types.length &&
+  p.types.every(t => {
+    if (!estateCredentialTypeById(t.credentialType, t.profile) || t.badge.estate !== p.estate) return false;
+    if (!t.profile) return !t.standing;
+    const base = p.types.find(row => !row.profile && row.credentialType === t.credentialType);
+    return base && reservedSibling({ ...base, standing: p.standing }, t);
+  }) &&
   new Set([p.subject, p.actor, p.standing.approver]).size === 3);
 export type EstateEvidencePins = z.infer<typeof estateEvidencePins>;
 
@@ -96,6 +102,7 @@ export interface EstateEvidenceBrokerPorts {
   /** This host's own read: does this credential custody the member's agent on the estate's chain now? Absent, no
    *  custody row is signed. */
   custodies?: NonNullable<EstateEvidencePorts['custodies']>;
+  reserved?: EstateEvidencePorts['reserved'];
   /** The station's 30-second key-service tokens (`emailWorkload` over the estate exchange, or the managed mint).
    *  Absent only with an `issue` port of the caller's own (the direct arrangement: a caller token, no exchange). */
   workload?: Workload;
@@ -137,8 +144,8 @@ export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: Es
     check(lease > at);
     const cmd = request.parse(input);
     const { order } = cmd;
-    const row = estateCredentialTypeById(order.credentialType);
-    const types = pins.types.filter(t => t.credentialType === order.credentialType && t.akcsKeyId === order.akcsKeyId);
+    const row = estateCredentialTypeById(order.credentialType, order.profile);
+    const types = pins.types.filter(t => t.credentialType === order.credentialType && t.profile === order.profile && t.akcsKeyId === order.akcsKeyId);
     const type = types[0];
     check(row && type && types.length === 1 && cmd.actor === pins.actor && order.subject === pins.subject && order.keyId === pins.keyId &&
       order.member !== pins.subject && order.member !== pins.actor);
@@ -148,6 +155,7 @@ export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: Es
     // mailbox receipt, spent in its own ledger. A row this host cannot check is not signed.
     await stages.time('evidence', () => checkEstateBadgeEvidence(order, chainId, type.badge, cmd.approval, {
       ...(ports.custodies ? { custodies: ports.custodies } : {}),
+      ...(ports.reserved ? { reserved: ports.reserved } : {}),
       ...(pins.mailbox && mailboxKey ? { mailbox: {
         origin: type.badge.homeOrigin, audience: pins.mailbox.audience, receipts,
         verifyMailboxReceipt: createMailboxReceiptVerifier({ key: mailboxKey, estate: type.badge.estate, origin: type.badge.homeOrigin, audience: pins.mailbox.audience }),
@@ -156,19 +164,22 @@ export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: Es
     // The two wires, against the pins. The standing wire is the installed one, to the installed approver.
     const standing = cmd.standing as Delegation, mandate = cmd.mandate as Delegation;
     const standingHash = digestOf(standing), mandateRef = digestOf(mandate);
-    check(standingHash === pins.standing.standingHash && standing.delegate.toLowerCase() === pins.standing.approver &&
+    const pinned = order.profile === 'reserved' ? type.standing : pins.standing;
+    check(pinned && standingHash === pinned.standingHash && standing.delegate.toLowerCase() === pinned.approver &&
       standing.delegator.toLowerCase() === pins.subject && standing.authority === ROOT_AUTHORITY &&
       !readDigestBindings(standing.caveats, enforcers.digestBinding).intent &&
-      mandate.authority === standingHash && mandate.delegator.toLowerCase() === pins.standing.approver &&
+      mandate.authority === standingHash && mandate.delegator.toLowerCase() === pinned.approver &&
       mandate.delegate.toLowerCase() === pins.actor);
     // The child is the approver key's own signature over its EIP-712 digest.
-    check((await recoverAddress({ hash: mandateRef, signature: mandate.signature })).toLowerCase() === pins.standing.approver);
+    check((await recoverAddress({ hash: mandateRef, signature: mandate.signature })).toLowerCase() === pinned.approver);
     // And it is bound to THIS credential under the pinned type, policy, facet, audience and rule.
     const requirement = readMandate(mandate, ISSUANCE_RAR_TYPE, enforcers, DEFAULT_SUBSET_HANDLERS);
-    const bound = intentDigest(issuanceIntent({
+    const step = {
       credentialDigest: badge.credentialDigest, credentialTypeDigest: type.badge.definitionDigest, policyDigest: type.badge.policyDigest,
       issuerKeyId: pins.keyId, audience, ruleId: row.ruleId,
-    }));
+    };
+    if (order.profile === 'reserved') check(reservedStanding(standing, enforcers, step));
+    const bound = intentDigest(issuanceIntent(step));
     check(requirement && requirement.intentDigest === bound && requirement.validAfter !== undefined && requirement.validAfter >= 1 &&
       requirement.validAfter <= now && now < requirement.validUntil &&
       requirement.validUntil - requirement.validAfter <= ISSUANCE_MANDATE_MAX_SECONDS);

@@ -24,7 +24,7 @@ async function dashboard() {
       };
     ` },
     platform: 'browser', bundle: true, write: false, jsx: 'automatic',
-    define: { 'process.env.NODE_ENV':'"production"', 'process.env':'{}' },
+    define: { 'process.env.NODE_ENV':'"production"', 'process.env.NEXT_PUBLIC_ACCOUNT_FIRST_HOME':'"1"', 'process.env':'{}' },
     plugins: [{ name: 'fixture', setup(b) {
       b.onResolve({filter:/\/(session|use-today-inputs|ManagedAgents|useWork|RunControls|StewardInvitationsCard|calendar-harness|playbook-behind|ask|onboarding|PersonalEmailCredentials|CredentialRequests|chain|domain|reverse-name|use-avatar)$/},
         x=>x.path.startsWith('.') ? {path:'session',namespace:'fixture'} : undefined);
@@ -36,7 +36,7 @@ async function dashboard() {
         };
         export const useSession = () => ({
           agentName:null,agentAddress:address,personName:'Ana',
-          reserved:window.reserved ? {agent:address,method:'email',elapsedMs:317} : undefined,
+          reserved:window.reserved ? {agent:address,method:'siwe-eoa',expires:Math.floor(Date.now()/1000)+600,elapsedMs:317} : undefined,
           session:window.reserved ? null : {token:'ordinary',via:'email'},
           profile:window.reserved ? null : {access:'standard'},
         });
@@ -57,7 +57,8 @@ async function dashboard() {
         export const todayWindow=()=>({}),playbookBehind=()=>null;
         export const activateInteractionsIfNeeded=()=>read('activate'),resolveVia=()=>read('via');
         export const reverseAgentName=async()=>{read('name');return null;};
-        export const A2A_DOMAIN='agent.example.test',AGENT_NAME_PARENT='example.test',
+        export const CHAIN_ID=3432073,CHAIN_NAME='fixture',DEFAULT_RPC_URL='',CENTRAL_AUTH_DOMAIN='home.example.test',
+          A2A_DOMAIN='agent.example.test',AGENT_NAME_PARENT='example.test',
           CONNECT_DOMAIN='home.example.test',HOME_MCP_ORIGIN='https://home.example.test',
           VAULT_SERVER_ID='fixture',EXPLORER='https://explorer.example.test/';
       `}));
@@ -71,19 +72,24 @@ test('Today retains the person layout and disables only unavailable activity and
   const css = await readFile(new URL('app/globals.css',home),'utf8');
   const browser = await chromium.launch();
   t.after(()=>browser.close());
-  const origin = 'https://home.example.test/';
+  // Match the pinned AP1 scope in an intercepted browser. Never use the network.
+  const origin = 'https://ap1.agenticprimitives.net/';
   const sections = ['Needs your decision','Active goals','Today on your calendar','What your agent knows about you',
     'Recent artifacts','Routine exceptions','Next','You','What you steward','Your home'];
   for (const width of [375,1280]) {
     const page = await browser.newPage({serviceWorkers:'block', viewport:{width,height:840}});
     page.setDefaultTimeout(4500);
-    const failures=[];
+    const failures=[], membership=[];
     page.on('pageerror', e=>failures.push(e.message));
     await page.route('**/*', route=>{
       const req=route.request();
       if (req.url()===origin && req.isNavigationRequest()) return route.fulfill({
         contentType:'text/html', body:'<!doctype html><body><main class="portal-main" id="root"></main></body>',
       });
+      if (req.method()==='POST' && req.url()===origin+'a2a/interactions/0x'+'a'.repeat(40)+'/member.check') {
+        membership.push(req.postDataJSON());
+        return route.fulfill({json:{op:'member.check',state:'approval'}});
+      }
       failures.push(req.url());
       return route.abort();
     });
@@ -99,6 +105,8 @@ test('Today retains the person layout and disables only unavailable activity and
       await expect(page.locator('.personal-overview,.personal-shortcuts')).toHaveCount(0);
     };
     await show(true);
+    await expect(page.getByRole('link',{name:'Review request →'})).toHaveAttribute('href','/credentials');
+    await expect(page.getByText('Your approval needed')).toBeVisible();
     await expect(page.getByText('Verified and opened in 0.32 seconds.')).toBeVisible();
     await expect(page.locator('.ui-stat-value')).toHaveText(['—','—','—','—']);
     await expect(page.locator('.ui-stat[href],.ui-panel .ui-count,[data-testid=today-cost]')).toHaveCount(0);
@@ -109,13 +117,14 @@ test('Today retains the person layout and disables only unavailable activity and
       await expect(page.getByRole('button',{name})).toBeDisabled();
     }
     const hrefs=()=>page.locator('a[href]').evaluateAll(nodes=>nodes.map(a=>a.getAttribute('href')).sort());
-    assert.deepEqual(await hrefs(),['/library','/memory','/playbook','/profile','/security','/work']);
+    assert.deepEqual(await hrefs(),['/credentials','/library','/memory','/playbook','/profile','/security','/work']);
     await page.locator('[aria-disabled=true]').evaluateAll(nodes=>nodes.forEach(n=>n.click()));
     assert.equal(page.url(),origin);
     assert.deepEqual(await page.evaluate(()=>window.calls),[]);
     assert.deepEqual(await page.evaluate(()=>Array.from(document.querySelectorAll('*')).filter(e=>e.getBoundingClientRect().right>innerWidth+1).slice(0,8).map(n=>[String(n.className),n.getBoundingClientRect().right])),[]);
 
     await show(false);
+    await expect(page.getByText('Estate Member')).toHaveCount(0);
     await expect(page.getByText('Calendar not connected')).toBeVisible();
     await expect(page.getByText('Nothing remembered yet')).toBeVisible();
     await expect(page.locator('.ui-stat-value')).toHaveText(['0','0','0','0']);
@@ -125,6 +134,7 @@ test('Today retains the person layout and disables only unavailable activity and
     const calls=await page.evaluate(()=>window.calls);
     for (const read of ['work','calendar','memory','runs','email','requests','name']) assert.ok(calls.includes(read));
     assert.deepEqual(failures,[]);
+    assert.deepEqual(membership,[{}]);
     await page.close();
   }
 });

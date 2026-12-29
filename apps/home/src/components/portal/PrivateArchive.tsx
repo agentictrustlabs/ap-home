@@ -4,7 +4,7 @@
 // path never authenticates with a private cookie or writes to either store.
 import { useEffect, useRef, useState } from 'react';
 import {
-  addr, checkedPrivateRecordReply, privateRecordKind, privateRecordKinds, privateRecordRead,
+  addr, checkedPrivateArchiveReply, privateRecordKind, privateRecordKinds, privateRecordRead,
   type PrivateRecord, type PrivateRecordKind, type PrivateRecordMeta, type PrivateRecordRead,
 } from '@ap-home/shared/private-agent';
 import type { Hex } from 'viem';
@@ -27,7 +27,7 @@ async function read(owner: Owner, input: PrivateRecordRead, signal: AbortSignal)
     body: JSON.stringify(cmd),
   });
   if (!response.ok) throw Error('archive_unavailable');
-  const result = checkedPrivateRecordReply(cmd, await response.json());
+  const result = checkedPrivateArchiveReply(cmd, await response.json());
   if (!result) throw Error('archive_mismatch');
   return result;
 }

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Hex } from 'viem';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import {
-  addr, privateRecord, privateRecordId, checkedPrivateRecordReply, command, privateRecordCommand, privateRecordReply, reply, summary,
+  addr, descriptor, privateRecord, privateRecordId, checkedPrivateRecordReply, command, privateRecordCommand, privateRecordReply, reply, summary,
 } from './private-agent.js';
 import { checkedPersonProfileReply, personProfileCommand, personProfileReply } from './person-profile.js';
 
@@ -41,6 +41,64 @@ export const personProfileRequest = z.strictObject({
 }).refine(q => q.owner === q.authorization.grant.owner && q.enrollment === q.authorization.grant.enrollment &&
   q.expires === q.authorization.grant.expires);
 export type PersonProfileRequest = z.infer<typeof personProfileRequest>;
+
+// A separate proof of control for estate enrollment. The session and enrollment
+// commitments are never the Home cookie or the underlying sign-in identifier.
+export const reservedTerms = Object.freeze({
+  profile: 'ap1-estate-membership-request-v2', iss: 'https://ap1.agenticprimitives.net',
+  estate: 'ap1-estate', chainId: 3432073, issuer: personProfileDelegate,
+  definitionDigest: '0x0a9ddfc6d2d42dcbe55ee9b73f969e5a86f84907ae94c5cd8a9b40284e596820',
+  policyDigest: '0x6060f97e335f5e3c6920ad0c6267c1dc720719b7090dc834e633d1d26b3cbe4f',
+} as const);
+export const reservedRequest = z.strictObject({
+  profile: z.literal(reservedTerms.profile), iss: z.literal(reservedTerms.iss), estate: z.literal(reservedTerms.estate),
+  issuer: z.literal(reservedTerms.issuer), chainId: z.literal(reservedTerms.chainId), owner: addr,
+  definitionDigest: z.literal(reservedTerms.definitionDigest), policyDigest: z.literal(reservedTerms.policyDigest),
+  sessionId: hash, enrollment: hash, initializationDigest: hash, nonce: hash, created: time, expires: time,
+  method: summary.shape.method, controller: addr.nullable(),
+}).refine(p => p.expires === p.created + 300 && p.owner !== p.issuer && (p.controller !== null) === (p.method === 'siwe-eoa'));
+export type ReservedRequest = z.infer<typeof reservedRequest>;
+export const reservedRequestDigest = (p: ReservedRequest) => accountDigest(reservedRequest.parse(p));
+export const reservedOperation = (proof: ReservedRequest) =>
+  accountDigest({ type: 'ap1-reserved-issuance-operation-v2', request: reservedRequestDigest(proof) });
+export const reservedAuthorization = z.strictObject({
+  proof: reservedRequest, plan: descriptor, signature,
+});
+export type ReservedAuthorization = z.infer<typeof reservedAuthorization>;
+const vc = z.string().max(16384).regex(/^[\w-]+\.[\w-]+\.[\w-]+$/);
+export const reservedHolder = z.strictObject({
+  profile: z.literal('ap1-reserved-estate-holder-v2'), owner: addr, enrollment: hash, credential: vc, id: privateRecordId,
+});
+export const memberCommand = z.discriminatedUnion('op', [
+  z.strictObject({ op:z.literal('member.check') }),
+  z.strictObject({ op:z.literal('member.prepare') }),
+  z.strictObject({ op:z.literal('member.issue'), nonce:hash, signature }),
+]);
+export type MemberCommand = z.infer<typeof memberCommand>;
+const prepared = z.strictObject({ op:z.literal('member.prepare'), proof:reservedRequest, digest:hash })
+  .refine(p => p.digest === reservedRequestDigest(p.proof));
+const standing = z.strictObject({
+  op:z.enum(['member.check','member.issue']),
+  state:z.enum(['ready','pending','unavailable','approval','expired','revoked','suspended']),credential:vc.optional(),
+}).refine(r => (r.state === 'ready') === !!r.credential);
+export const memberReply = z.union([prepared,standing]);
+export type MemberReply = z.infer<typeof memberReply>;
+
+// Internal RPC only. The public handler accepts only the three member commands.
+const enrollCommand = z.discriminatedUnion('op', [
+  z.strictObject({op:z.literal('enroll.begin'),command:memberCommand}),
+  z.strictObject({op:z.literal('enroll.store'),operation:hash,credential:vc}),
+  z.strictObject({op:z.literal('enroll.current')}),
+]);
+const enrollReply = z.union([
+  z.strictObject({op:z.literal('enroll.begin'), result:z.union([
+    prepared, z.strictObject({state:z.literal('approval')}),
+    z.strictObject({state:z.literal('stored'),credential:vc}),
+    z.strictObject({state:z.literal('proven'),authorization:reservedAuthorization}),
+  ])}),
+  z.strictObject({op:z.literal('enroll.store'),credential:vc}),
+  z.strictObject({op:z.literal('enroll.current')}),
+]);
 
 const requestId = privateRecordId;
 const askRecord = z.strictObject({
@@ -98,7 +156,7 @@ const personalGrant = command.refine((c): c is Extract<z.infer<typeof command>, 
 const personalGrantReply = reply.refine((r): r is Extract<z.infer<typeof reply>, { action: typeof actions[number] }> =>
   r.action === 'delegate' || r.action === 'withdraw' || r.action === 'read');
 export const personCommand = z.union([
-  askGateCommand, personProfileCommand,
+  memberCommand, enrollCommand, askGateCommand, personProfileCommand,
   z.strictObject({ op: z.literal('profile.status') }),
   z.strictObject({ op: z.literal('profile.open') }),
   z.strictObject({ op: z.literal('profile.prepare') }),
@@ -115,7 +173,7 @@ const status = z.strictObject({
   (!r.manual || (r.op === 'profile.status' && !r.enabled)) &&
   (r.op === 'profile.status' || r.enabled === (r.op === 'profile.enable' || r.op === 'profile.open')));
 export const personReply = z.union([
-  askGateReply, personProfileReply, status,
+  memberReply, enrollReply, askGateReply, personProfileReply, status,
   z.strictObject({ op: z.literal('profile.prepare'), grant: personProfileGrant, digest: hash })
     .refine(r => personProfileDigest(r.grant) === r.digest),
   z.strictObject({ op: z.literal('personal.record'), result: privateRecordReply }),
