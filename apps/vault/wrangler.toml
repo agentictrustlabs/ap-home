@@ -694,6 +694,13 @@ DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
 A2A_KMS_BACKEND = "agentic-kms"
 AKCS_BASE_URL = "https://kms.faithnet.io"
 ESTATE_STAGE = "development"
+ESTATE_ISSUER_HOST = '{"estate":"ap3-estate","estateName":"hopenet.me","homeOrigin":"https://ap3.agenticprimitives.net","chainId":3436996,"issuer":"0x8a3d9b8d980030b37cdaddae487d184918d92990","keyId":"issuer-key:vc-jose:ap3-estate-connect-1","akcsKeyId":"01a2a042-a30a-7532-9b89-06015945cd97","facets":["issuer-key:vc-jose:ap3-estate-connect-1","issuer-key:sd-jwt:ap3-estate-connect-1"],"publicKeyJwk":{"kty":"EC","crv":"P-256","x":"OHZpKYenRJTjP7jFuzbT2ddi_TyT5DnuKlEDaB-OIDA","y":"c_RYg5PYIUft4dWbCFEF7cUtLzhDYC4j9LJeQxPGNWE"},"resolver":"0x4c2440d3af6882275371202c70ecb69377ff2c64","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x9cd442b601a5794acfb6cafa865ced57fa13b37c","observerId":"eip155:3431798:0x35b8adf1bb40f0f59bbc92ed558ec15257c034df","townEpoch":"ep_dca0781823f96c45","commonsEpoch":"ep_cec0271ae98be2b6","callerSha256":"9f71d8a937a8fa0e9ea8368e6abec6798a5ccd85982baf6fae14e9ca58e278e8","approverSha256":"171d37fc38820c8420c79de1d8757f1269dabbb745a398919159c20bea00e9fb","operatorSha256":"05a341c0b516932b5022f4f5e2425f0574579598258cb07f48e9cc31a792ed83","accreditation":{"uid":"0xaf49b67802dac459e63c5d42c6ad66bf2758e84e4455449e7bfc5af26b2d858c","chainId":3436996},"rootDigest":"0x3f65d4fe5c3372df77b1561a28b285b8188b929445b6f7792d52d29a53471df8"}'
+COMMONS_FINALITY_URL = "https://commons-finality.agenticprimitives.foundation"
+ISSUER_OBSERVER_URL = "https://observer.agenticprimitives.foundation"
+ESTATE_ISSUER_RECORD = '{"type":"ap.estate-issuer.v1","statusMode":"vault","agent":"0x8a3d9b8d980030b37cdaddae487d184918d92990","chainId":3436996,"attestationRegistry":"0xf5bc85e162d0cab9da10312284ea5585c9b7db68","facets":[{"suite":"es256-vc-jose","akcsKeyId":"01a2a042-a30a-7532-9b89-06015945cd97","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0x8a3d9b8d980030b37cdaddae487d184918d92990","keyId":"issuer-key:vc-jose:ap3-estate-connect-1","suite":"es256-vc-jose","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"OHZpKYenRJTjP7jFuzbT2ddi_TyT5DnuKlEDaB-OIDA","y":"c_RYg5PYIUft4dWbCFEF7cUtLzhDYC4j9LJeQxPGNWE"},"credentialTypes":["OpenBadgeCredential","urn:ap:EstateMembership","urn:ap:EstateEmailVerified"],"validFrom":"2026-12-28T20:25:09.838Z"},"facetHash":"sha256:21bf43f79bee02d64264d2b7f787e1fef3369f0aed633368c5a9568f3966225b","signature":"0x5c6a4c7759a53c46d8dff08442ed27e290a6707954c3cf3f1b66e5cf1a97da6d28b9e3c74de7d267e6cde61e694925e365ee98a4bcec822952332817ad4f5fb51c"},"attestation":"0xbccca060aa2633f0898a1cc5882bc5c1acde30952f869faf1a2b40ef6d220b9a"},{"suite":"es256-sd-jwt","akcsKeyId":"01a2a042-a5c4-7e93-8a83-0606c30d0bc3","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0x8a3d9b8d980030b37cdaddae487d184918d92990","keyId":"issuer-key:sd-jwt:ap3-estate-connect-1","suite":"es256-sd-jwt","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"4fqV3MFYq6yGxdmvcUvSDvgW-Qq-HdEwconISmZ477Q","y":"JCb-MK5aVsg_VG8H7ELoSwIje_5nCcM5NXK9p0ZqhnI"},"credentialTypes":["demo-person","email-connected"],"validFrom":"2026-12-28T20:25:09.838Z"},"facetHash":"sha256:be4ccae1a61fe94e5242d0034850ad7b9f60d339ebe87dc73d290b0ef94790d4","signature":"0xa6835ffaa3e2997d696f58afc6f6038ad482ddefe7e2a78ecc691d399882f9453ea13359c489e7f250966798eae0343e84f2ae87a0781085566972d3cd0a891d1c"},"attestation":"0x7847ac71fee0b0709abbd12f9859ab9910dbb79830d52bce2b317f9220fa2eac"}]}'
+ISSUER_REVISION = '{"keyId":"issuer-publication:ap3-estate-connect-1","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"GG3bVY0-oWN_a8ZF1ZJyi5Wvy_z9xha7K0_KRM8bXIM","y":"WgrEH9QxzRHydXbvifb7QHI82FIc2O71HvQ5zcczBTI"}}'
+ESTATE_SIGNING = "direct"
+
 
 [[env.ap3-estate.d1_databases]]
 binding = "DB"
@@ -712,3 +719,32 @@ class_name = "SmartAgentBudgetDO"
 [[env.ap3-estate.migrations]]
 tag = "v1"
 new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.ap3-estate.durable_objects.bindings]]
+name = "ISSUER_CLOCK"
+class_name = "IssuerPublicationClock"
+
+[[env.ap3-estate.migrations]]
+tag = "v2"
+new_sqlite_classes = ["IssuerPublicationClock"]
+
+[[env.ap3-estate.services]]
+binding = "ISSUER_PLACED"
+service = "ap3-estate-vault"
+
+[[env.ap3-estate.services]]
+binding = "TOWN_FINALITY"
+service = "hn-town-finality"
+
+[[env.ap3-estate.services]]
+binding = "MEMBERSHIP_ACCREDITATION"
+service = "hn-town-accreditation"
+
+[[env.ap3-estate.services]]
+binding = "ISSUER_SENDER"
+service = "ap3-estate-runtime"
+entrypoint = "IssuerSender"
+
+[[env.ap3-estate.services]]
+binding = "ESTATE_PUBLICATION"
+service = "ap3-estate-issuance-signer"
