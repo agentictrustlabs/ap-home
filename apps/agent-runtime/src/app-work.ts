@@ -19,7 +19,8 @@
 // WHO GOVERNS. The organization acts as the managing principal of its own endeavors (spec 382): it adopts what its
 // app opens and allocates the step a member with the step's role takes. No steward clicks, because nothing here is
 // authority: an invitation or an allocation grants no capability (spec 332 §9 rule 1), and the door admits only the
-// app this organization is registered with (`workspace-playbook-readers.json`), acting for a person it signed in.
+// app registered for this exact work operation on this governor (`workspace-playbook-readers.json`),
+// acting for a person it signed in. Role and playbook reads carry no work permissions.
 // No commitment is signed: the step is the organization's assignment, taken up by the person's own act in the app.
 //
 // THE PROJECTION. `coordination.endeavor:app-work` lists what the app opened: the subject each item is about, its

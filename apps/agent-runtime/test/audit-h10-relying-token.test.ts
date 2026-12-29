@@ -1,5 +1,6 @@
 // Negative twins for audit 2026-12-02 H-10 (P3b-1) and P4-5 — from the P3b-1 proof of concept, inverted.
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { APP_WORK_OPS } from '../src/app-work.js';
 import { deliverRuntimeWake, memberWakeSecret, parseRuntimeHost } from '../src/runtime-wake.js';
 import { InteractionsDO, type InteractionsDeps, REQUIRED_SCOPES } from '../src/interactions-do.js';
 import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
@@ -8,6 +9,7 @@ import { withRealAudit } from './helpers/audit-store.js';
 import { definitionDigest, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 
 vi.mock('../src/workspace-playbook-readers.json', () => ({ default: [{
+  scopes: ['org.membership.role', 'channels.workspacePlaybook.read'],
   issuer: 'https://home.example.test', chain: '84532', clientId: 'pilot-app', governor: '0x2222222222222222222222222222222222222222', workspace: '0x1111111111111111111111111111111111111111',
 }] }));
 
@@ -160,6 +162,19 @@ describe('the workspace app reads the connected person’s current role for navi
       method: 'POST', body: JSON.stringify({ session }),
     }));
   };
+  it('rejects all app work for the registered reader even with a valid token and an active member', async () => {
+    records.set('org.membership:member:' + member, { memberAgent: member, roleAssignment: { assignedRole: 'funder' } });
+    const session = await mint(signer, caip(member), 'pilot-app');
+    const before = structuredClone(records);
+    for (const op of APP_WORK_OPS) {
+      const result = await dobj.fetch(new Request(`https://do.test/interactions/${ALICE}/${op}`, {
+        method: 'POST', body: JSON.stringify({ session, scopes: [op] }),
+      }));
+      expect(result.status, op).toBe(403);
+      expect(await result.json()).toMatchObject({ code: 'app_not_registered' });
+    }
+    expect(records).toEqual(before);
+  });
   it('returns only the role from the active membership and reflects replacement and removal', async () => {
     const key = 'org.membership:member:' + member;
     const record = { memberAgent: member, displayName: 'private', roleAssignment: { assignedRole: 'funder' } };
