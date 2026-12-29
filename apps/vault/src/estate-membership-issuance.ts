@@ -393,7 +393,10 @@ export function membershipIssuanceEndpoint(service: ReturnType<typeof createMemb
       if (path === '/v1/estate-membership/record' && keys === 'credential,operation') return Response.json(await service.record(body as never), { headers });
       if (path === '/v1/estate-membership/advance' && keys === 'operation') return Response.json(await service.advance(body.operation as never), { headers });
       throw Error();
-    } catch {
+    } catch (e) {
+      // The caller learns only that it was refused. The operator's log says which check, when the check has a fixed word.
+      const reason = e instanceof Error && /^[a-z_]{1,48}$/.test(e.message) ? e.message : 'unnamed';
+      console.warn(JSON.stringify({ kind: 'membership_issue_refused', reason }));
       return Response.json({ error: 'membership_issue_refused' }, { status: 403, headers });
     }
   };

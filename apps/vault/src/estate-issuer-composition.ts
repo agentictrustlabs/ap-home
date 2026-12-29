@@ -195,7 +195,8 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   }
   // The verdicts of this run of the clock, by receipt digest (spec 466 L3). Emptied when a run starts.
   let verified = new Map<Hex32, Verdict>();
-  const say = (word: string) => { if (!words.includes(word)) words.push(word); };
+  // An issuance's log line carries only durations and counts, so a fixed word is also counted there by its name.
+  const say = (word: string) => { if (!words.includes(word)) words.push(word); span('said_' + word, 1); };
   // Who is acting. An issuance is `null`: it may read the journal and nothing else.
   let acting: null | 'clock' | 'operator' = null;
   async function as<T>(who: 'clock' | 'operator', run: () => Promise<T>): Promise<T> {
