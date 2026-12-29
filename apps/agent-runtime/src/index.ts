@@ -263,6 +263,7 @@ import { EXTERNAL_AGENT_TOOL, externalAgentInvoker } from './external-agent.js';
 import { cardTrustForEnv } from './card-trust.js';
 import { remembered, forget, rememberValue, recall } from './run-memo.js';
 /** How long "this agent declares no budget" is remembered — a budget declared at the Home applies within this. */
+import { readsOnlyLibrary } from './screen-reads.js';
 const BUDGET_ABSENT_MS = 30_000;
 import { DISCOVERY_INSPECT_CAPABILITY, discoveryInspectInvoker } from './enterprise-tools.js';
 import { INVITATIONS_RECEIVED_CAPABILITY, invitationsReceivedInvoker } from './invitations-received.js';
@@ -6437,6 +6438,9 @@ app.post('/harness/ask', async (c) => {
   // AN APP'S SCREEN PLAN (a supplied plan with `rowsOnly`: the reader loading or saving a highlight) composes no answer:
   // it uses none of the asker's conversation, facts or preferences, so they are not read for it.
   const screenTurn = !!body.plan && body.rowsOnly === true;
+  // A person's own screen that only reads her Library needs its index before any document: asked for beside these reads, not
+  // after them. The run's own read joins it (the same memo) and decides as before; nothing here waits for it.
+  if (screenTurn && ownAgent && readsOnlyLibrary(body.plan)) void askDeps.readSubjectRecord?.(addressee, 'content.catalog').catch(() => null);
   const [addresseeKind, askerRecords, budgetRefusal] = await Promise.all([
     // The derived type is an on-chain fact that does not move between two asks: remembered a minute per agent.
     marks.time('read:agent-type', () => remembered(`agent-type:${addressee}`, () => askDeps.agentTypeOf?.(addressee).catch(() => null) ?? Promise.resolve(null))),

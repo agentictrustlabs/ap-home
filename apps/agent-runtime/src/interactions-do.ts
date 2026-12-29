@@ -735,6 +735,17 @@ export class InteractionsDO {
    * app reading under its own grant still meets the vault's gate — for a minute; a failed write drops the entry.
    */
   private libraryDocs = new Map<string, { data: unknown; until: number }>();
+  /** Library reads now at the vault, by grant and record: screens that open together each asked for the same index. A read
+   *  may be joined only until the next vault write begins or ends, so nobody is given an answer older than a finished write. */
+  private readsGoing = new Map<string, Promise<unknown>>();
+  private sharedRead<T>(grant: IncomingDelegation, recordType: string, ask: () => Promise<T>): Promise<T> {
+    const key = `${String(grant.signature)}|${recordType}`;
+    const going = this.readsGoing.get(key);
+    if (going) return going as Promise<T>;
+    const work = ask().finally(() => { if (this.readsGoing.get(key) === work) this.readsGoing.delete(key); });
+    this.readsGoing.set(key, work);
+    return work;
+  }
   /** The playbook and the budget, kept across idling (held-records.ts). */
   private held?: HeldRecords;
   private heldRecords(): HeldRecords { return (this.held ??= new HeldRecords(this.state.storage as never)); }
@@ -1306,8 +1317,11 @@ export class InteractionsDO {
    * page come back plain (catalog-codec.ts); writes of them go compact.
    */
   private vaultRaw(grant: IncomingDelegation, strictReply = false) {
-    const callTool = (toolName: VaultToolName, toolArgs: Record<string, unknown>): Promise<Response> =>
-      this.mcpVaultTool(grant, toolName, toolArgs);
+    const callTool = async (toolName: VaultToolName, toolArgs: Record<string, unknown>): Promise<Response> => {
+      if (toolName !== 'set_vault_record' && toolName !== 'catalog_commit') return this.mcpVaultTool(grant, toolName, toolArgs);
+      this.readsGoing.clear();
+      try { return await this.mcpVaultTool(grant, toolName, toolArgs); } finally { this.readsGoing.clear(); }
+    };
     const isIndexData = (resource: string): boolean => resource === CATALOG_RECORD || (isPagedCatalogRecord(resource) && resource !== CATALOG_ROOT_RECORD);
     const assertOwner = (owner: string): void => {
       if (!owner) return; // the in-file convention: the grant names the owner
@@ -4422,12 +4436,12 @@ export class InteractionsDO {
               return json({ ok: true, recordType, data: row?.data ?? null });
             }
             // The catalog: legacy or paged, from the pages this object holds (never a held copy of the assembled list).
-            if (recordType === CATALOG_RECORD) return json({ ok: true, recordType, data: await this.readCatalogRecords(this.vaultRaw(g), true) });
+            if (recordType === CATALOG_RECORD) return json({ ok: true, recordType, data: await this.sharedRead(g, recordType, () => this.readCatalogRecords(this.vaultRaw(g), true)) });
             // The paged index's root (checked: a broken one is an error) and its immutable page generations, as stored.
-            if (isPagedCatalogRecord(recordType)) return json({ ok: true, recordType, data: await this.readPagedRecord(this.vaultRaw(g), recordType) });
+            if (isPagedCatalogRecord(recordType)) return json({ ok: true, recordType, data: await this.sharedRead(g, recordType, () => this.readPagedRecord(this.vaultRaw(g), recordType)) });
             const held = this.heldLibraryDoc(recordType);
             if (held) return json({ ok: true, recordType, data: held.data });
-            const data = await this.heldRecords().read(recordType, String(g.signature), () => this.readDoc<unknown>(g, recordType, null), (work) => this.state.waitUntil?.(work));
+            const data = LIBRARY_DOC.test(recordType) ? await this.sharedRead(g, recordType, () => this.readDoc<unknown>(g, recordType, null)) : await this.heldRecords().read(recordType, String(g.signature), () => this.readDoc<unknown>(g, recordType, null), (work) => this.state.waitUntil?.(work));
             if (recordType === FEDERATED_HOME || estateCredentialRecord(recordType)) return json({ok:true, recordType, data});
             if (!membershipIssuerRecord(recordType)) console.log(`[334§6 vaultRead] ${recordType} ok hasData=${data !== null && data !== undefined}`);
             if (LIBRARY_DOC.test(recordType) && libraryDocSize(data) <= LIBRARY_DOC_KEEP_MAX) this.libraryDocs.set(recordType, { data, until: Date.now() + LIBRARY_DOC_MS });
