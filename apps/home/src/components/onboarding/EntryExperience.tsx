@@ -160,7 +160,8 @@ type View =
   | { k: 'org'; name: string; agent: Address }
   | { k: 'signin'; name: string };
 
-export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
+type EntryOptions = { initialOptions?: { enabled: true; google: boolean } };
+export function EntryExperience({ mode, initialOptions }: EntryOptions & { mode: 'entry' | 'enroll' }) {
   const api = useEnrollReq();
   const { openSession, session, phase } = useSession();
   const [routeChosen, setRouteChosen] = useState(false);
@@ -463,6 +464,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
   if (view.k === 'credential') {
     return (
       <CredentialFirstStart
+        initialOptions={initialOptions}
         signInMethods={signInMethods}
         onUseName={(reason) => setView({ k: 'name', reason })}
         onSession={async (t, via) => { await openSession(t, via, false); }}
@@ -479,6 +481,7 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
   if (view.k === 'enroll-entry') {
     return (
       <CredentialFirstStart
+        initialOptions={initialOptions}
         enrollApi={api}
         appName={appName}
         reviewName={partnerReview ? api.enroll?.orgBase : undefined}
@@ -719,7 +722,7 @@ function SocialConnect({ onGoogle, onYouVersion, primary }: { onGoogle: () => vo
 // resolves the home server-side with NO name (spec 235); passkeys are subdomain-isolated (RP =
 // <label>.impact-agent.me) so a discoverable assertion here only succeeds for a home reachable
 // from this origin — otherwise we route to the name path (which hops to the right subdomain).
-function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, reviewName, signInMethods }: {
+function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, reviewName, signInMethods, initialOptions }: EntryOptions & {
   /** Absent = offer everything (the default for every client that has not curated). */
   signInMethods?: readonly ('social' | 'email' | 'phone' | 'passkey' | 'name')[];
   onUseName: (reason?: 'passkey' | 'wallet') => void;
@@ -741,11 +744,12 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
   // The wallet button is offered whenever the config names it; whether an injected provider is actually
   // present is a client-only check (set after mount to avoid an SSR/first-paint mismatch) that decides
   // what the CLICK does — the door never hides a configured way in because this browser lacks it.
-  const [options, setOptions] = useState({ enabled: false, google: false });
+  const [options, setOptions] = useState(!reviewName && initialOptions || { enabled: false, google: false });
   const privateHome = options.enabled;
   useEffect(() => {
     if (reviewName) return;
-    void homeSignInOptions().then(async (found) => {
+    // Still check for an existing Strict-cookie session on an app return.
+    void (initialOptions ? Promise.resolve(initialOptions) : homeSignInOptions()).then(async (found) => {
       setOptions(found);
       // Someone already signed in to an account that is not deployed yet. Home's Strict cookie does not travel with a page
       // another site opened, so the page could not know; opened again from here, it does. Once for each app request.
