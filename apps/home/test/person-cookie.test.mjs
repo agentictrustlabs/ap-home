@@ -33,7 +33,7 @@ test('passes session only to the broker, explicit setup and scoped person A2A', 
     assert.equal(request(path,{},'GET').headers.get('cookie'),'regular=one; __Host-ap-private=present');
   }
   assert.match(request('/connect/private-agent').headers.get('cookie'),/secret/);
-  for (const op of ['email/start','email/verify','passkey','siwe']) {
+  for (const op of ['email/start','email/verify','passkey','siwe','google-setup']) {
     assert.match(request('/connect/'+op,{'x-home-setup':'deploy-v1'}).headers.get('cookie'),/secret/);
     assert.doesNotMatch(request('/connect/'+op).headers.get('cookie'),/secret/);
   }
