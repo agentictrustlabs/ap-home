@@ -5,7 +5,11 @@ const KEY = 'ap:app-request';
 const GOOGLE = 'ap:google-setup';
 const MAX_AGE = 15 * 60_000;
 const loginFields = new Set(['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'nonce',
-  'code_challenge', 'code_challenge_method', 'agent_name', 'delegate', 'delegation_template', 'template']);
+  'code_challenge', 'code_challenge_method', 'agent_name', 'delegate', 'delegation_template', 'template', 'mode']);
+// The two permissions an app asks for when a person signs in. `ask-as-me` also lets the app ask that person's agent as
+// them; its registration must allow it, and the person still approves it after setup. Everything else is an action.
+const loginTemplates = new Set(['site-login', 'ask-as-me']);
+const templateOf = (q: URLSearchParams) => q.get('delegation_template') ?? q.get('template') ?? '';
 
 function requestAt(path: unknown): string | null {
   if (typeof path !== 'string' || !path.startsWith('/?') || path.length > 8192 || path.includes('#')) return null;
@@ -15,7 +19,7 @@ function requestAt(path: unknown): string | null {
       q.get('response_type') !== 'code' || q.get('code_challenge_method') !== 'S256' ||
       !/^[\w-]{43}$/.test(q.get('code_challenge') ?? '') || !/^[\w.-]{16,256}$/.test(q.get('state') ?? '') ||
       (q.has('template') && q.has('delegation_template')) ||
-      (q.get('delegation_template') ?? q.get('template')) !== 'site-login') return null;
+      (q.has('mode') && q.get('mode') !== 'popup') || !loginTemplates.has(templateOf(q))) return null;
   return path;
 }
 
@@ -62,7 +66,7 @@ export async function setupApp(path: string): Promise<SetupTarget | null> {
     const q = new URLSearchParams(path.slice(2)), id = q.get('client_id')!;
     const client = await primeRelyingClient(id), redirect = q.get('redirect_uri')!;
     if (!client || client.client_id !== id || !clientAllowsRedirect(client, redirect) ||
-        !clientAllowsTemplate(client, 'site-login') || !client.delegate ||
+        !clientAllowsTemplate(client, templateOf(q)) || !client.delegate ||
         (q.has('delegate') && q.get('delegate')!.toLowerCase() !== client.delegate.toLowerCase()) ||
         (q.has('scope') && q.get('scope')!.split(' ').some(s => !client.allowed_scopes.includes(s)))) return null;
     return { path, label: client.name || new URL(redirect).host, app: true };
