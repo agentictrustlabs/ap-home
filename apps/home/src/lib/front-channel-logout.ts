@@ -1,0 +1,29 @@
+import { whitelabel } from '../whitelabel/config';
+import { getClient } from './oidc-clients';
+
+/** The apps that receive a front-channel sign-out at their `/sso-logout`: each clears its own origin and bounces back here. A Home with
+ *  a verified list walks exactly that (spec 445 §16). Any other Home keeps the older env-driven walk, https from prod, loopback from local. */
+export function frontChannelLogouts(here: string): string[] {
+  const verified = whitelabel.frontChannelLogout?.[here];
+  if (verified) return [...verified];
+  const hereHttps = here.startsWith('https:');
+  const outs: string[] = [];
+  const rpApps = (process.env.NEXT_PUBLIC_LOGOUT_RP_APPS ?? 'commons-app,field-app,bible-explorer')
+    .split(',').map((x) => x.trim()).filter(Boolean);
+  for (const id of rpApps) {
+    const client = getClient(id);
+    if (!client) continue;
+    for (const uri of client.redirect_uris) {
+      try {
+        const u = new URL(uri);
+        if (hereHttps && u.protocol !== 'https:') continue;
+        if (!hereHttps && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') continue;
+        outs.push(new URL('/sso-logout', u.origin).toString());
+        break;
+      } catch {
+        /* skip a malformed registered URI */
+      }
+    }
+  }
+  return outs;
+}
