@@ -6434,10 +6434,13 @@ app.post('/harness/ask', async (c) => {
   const recordsToggle = variantReq?.toggles?.['ops/records'];
   const recordsCached = recordsToggle ? recordsToggle === 'cached' : (c.env as { OPS_RECORDS_DEFAULT?: string }).OPS_RECORDS_DEFAULT?.trim() === 'cached';
   const askerWanted = ownAgent ? [CONVERSATION_RECORD, FACTS_RECORD, PREFERENCES_RECORD] : [CONVERSATION_RECORD];
+  // AN APP'S SCREEN PLAN (a supplied plan with `rowsOnly`: the reader loading or saving a highlight) composes no answer:
+  // it uses none of the asker's conversation, facts or preferences, so they are not read for it.
+  const screenTurn = !!body.plan && body.rowsOnly === true;
   const [addresseeKind, askerRecords, budgetRefusal] = await Promise.all([
     // The derived type is an on-chain fact that does not move between two asks: remembered a minute per agent.
     marks.time('read:agent-type', () => remembered(`agent-type:${addressee}`, () => askDeps.agentTypeOf?.(addressee).catch(() => null) ?? Promise.resolve(null))),
-    marks.time('read:asker-records', () => {
+    screenTurn ? ({} as Record<string, unknown>) : marks.time('read:asker-records', () => {
       const read = () => askDeps.readRecords
         ? askDeps.readRecords(askerSubject, askerWanted).catch(() => ({} as Record<string, unknown>))
         : Promise.all(askerWanted.map((rt) => askDeps.readSubjectRecord?.(askerSubject, rt).catch(() => null) ?? Promise.resolve(null))).then((vals) => Object.fromEntries(askerWanted.map((rt, i) => [rt, vals[i]])));
@@ -6446,6 +6449,9 @@ app.post('/harness/ask', async (c) => {
       return recordsCached ? remembered(`asker-records:${askerSubject}:${askerWanted.join(',')}`, read, 300_000) : read();
     }),
     budgetGate,
+    // The playbook, read beside these instead of after them: the run finds it in the minute's memory. The run's own read
+    // is still the one that decides (a failure here is said there, and not remembered).
+    marks.time('read:playbook-ahead', () => subjectRecordReader(askDeps, () => undefined)?.(addressee, 'archetype.assignment').catch(() => null) ?? Promise.resolve(null)),
   ]);
   if (budgetRefusal) return budgetRefusal; // P1.4 — over budget: said, 429, before any model or step
   // Spec 366 §6 — A PERSON'S AGENT ANSWERS ONLY ITS OWN PERSON. A routed ask whose addressee is a person-class agent and
@@ -6466,10 +6472,8 @@ app.post('/harness/ask', async (c) => {
   // read in a comparison, each case began from whatever the previous cases left (a payer named two cases earlier filled
   // an unnamed one); written, test asks landed in the person's own history. A run under a variant neither reads nor
   // keeps it — the Home never sends a variant (it sends `model`), so no person's conversation changes.
-  // An APP'S SCREEN PLAN (a supplied plan with `rowsOnly`: the reader saving a highlight, the bell reading invitations)
-  // is not something the person said either: kept as a turn it cost a vault write (~1 s) before every such reply and
+  // A screen plan (the reader saving a highlight, the bell reading invitations) is not something the person said either: kept as a turn it cost a vault write (~1 s) before every such reply and
   // filled the person's conversation with lines like "merge my highlights for PSA.79" for the next "him" to resolve in.
-  const screenTurn = !!body.plan && body.rowsOnly === true;
   const isolatedTurn = !!variantReq || evalMarker !== undefined || screenTurn;
   const conversationRaw = isolatedTurn || faithCollaboration ? null : askerRecords[CONVERSATION_RECORD] ?? null;
   const memoryRaw = ownAgent && (!faithCollaboration || ['synthesis', 'validation'].includes(faithCollaboration.role)) ? askerRecords[FACTS_RECORD] ?? null : null;
@@ -6485,7 +6489,7 @@ app.post('/harness/ask', async (c) => {
     const conversation = conversationRaw as ConversationMemoryV1 | null;
     // Spec 402 W1 — what the asker's agent remembers about the asker, ONLY when the asker addresses their own agent: an
     // organization's agent does not read a person's memory. One read; absent ⇒ no memory, which narrows nothing.
-    const memory: RememberedFactsV1 | null = ownAgent ? factsOf(memoryRaw) : null;
+    const memory: RememberedFactsV1 | null = ownAgent && !screenTurn ? factsOf(memoryRaw) : null; // unread is not "none"
     // Spec 403 W4 — how she wants answers (brief, a language, what to call her): one line on the composer's prompt,
     // at her own agent only. Behaviour, never authority.
     const answerLine = (ownAgent ? answerPreferencesForPrompt(preferencesOf(prefsRaw)) : '') + (faithCollaboration ? '\n' + faithCollaborationGuidance(faithCollaboration.role) : '');
@@ -6844,14 +6848,16 @@ app.post('/harness/ask', async (c) => {
     // ago; the message is in an inbox they may not have read and the card is on a page they may not have
     // visited. Reported alongside the answer, never instead of it, and it decides nothing.
     // Spec 418 D5 — `ops/records=cached`: "what is waiting on you" is a note beside the answer; a minute's memory of it.
-    const waitingP = marks.time('read:waiting', () => (recordsCached ? remembered(`waiting:${String(who.sa).toLowerCase()}`, () => waitingOn(askDeps, who.sa, c.env.ALLOWED_ORIGINS).catch(() => null)) : waitingOn(askDeps, who.sa, c.env.ALLOWED_ORIGINS).catch(() => null)));
+    // An app's screen shows neither note (it reads its own rows), so a screen plan through an app looks up neither.
+    const notes = !(screenTurn && (viaApp || body.background));
+    const waitingP = !notes ? null : marks.time('read:waiting', () => (recordsCached ? remembered(`waiting:${String(who.sa).toLowerCase()}`, () => waitingOn(askDeps, who.sa, c.env.ALLOWED_ORIGINS).catch(() => null)) : waitingOn(askDeps, who.sa, c.env.ALLOWED_ORIGINS).catch(() => null)));
     // spec 350 W3 — and the runs on THIS agent that this person could pick up, excluding the one they are
     // in. A durable run only pays for itself if someone can find it again; the ask is the surface they
     // opened, so it is where an unfinished one gets mentioned. A count and a handle — resuming still goes
     // through `/harness/ask` and still re-verifies everything.
     // Started beside the wait above and the conversation write below — three independent reads and a write of
     // the asker's own planes, once run one after another (measured 2.5–3 s after the loop, 2026-09-21).
-    const otherRunsP = marks.time('read:runs', () => runStoreFor(c.env as never).list(addressee)
+    const otherRunsP = !notes ? [] : marks.time('read:runs', () => runStoreFor(c.env as never).list(addressee)
       .then((rs) => visibleRuns(rs.filter(r => r.runRef !== runRef), accessToRuns(c.env, who, viaApp ? undefined : body.session)))
       .catch(() => []));
     // Spec 366 R2 — S: the profile answer naming R, with this agent's own run and receipts as evidence.
@@ -11358,11 +11364,15 @@ app.all('/interactions/:principal/:op', async (c) => {
   }
   // RAW body passthrough — the bridge-HMAC ops hash the exact received bytes (SEC-010); any
   // re-serialization here would invalidate every Home-server signature.
-  return stub.fetch(new Request(`https://do/interactions/${principal}/${op}`, {
+  const answered = await stub.fetch(new Request(`https://do/interactions/${principal}/${op}`, {
     method: c.req.method,
     headers: c.req.raw.headers,
     body: c.req.method === 'POST' ? await c.req.text() : undefined,
   }));
+  // The person has just let an app read with them; its first screen asks this agent within seconds. Read now what every
+  // ask reads first, so that screen does not wait for it.
+  if (op === 'readgrant.put' && answered.ok) c.executionCtx.waitUntil(warmAgent(c.env, c.executionCtx, principal as Address));
+  return answered;
 });
 
 app.post('/custody/oidc/activate-vault', async (c) => {
@@ -13785,6 +13795,16 @@ async function handleInboundEmail(message: ForwardableEmailMessage, env: Env): P
 // — through the same internal vault path the ask uses (`readSubjectRecord` → the owner's InteractionsDO →
 // demo-mcp). That resolves the cold start before a person pays for it. It is read-only, uses the a2a's own
 // service credential (no person's session), and is idempotent; an empty WARM_AGENTS makes it a no-op.
+/** What every ask at this agent reads first: its playbook, its budget and its derived type. Reads only; kept a minute. */
+async function warmAgent(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, sa: Address): Promise<void> {
+  const deps = harnessDeps(env, buildAuditSink(env), { executionCtx: ctx as ExecutionContext });
+  const read = subjectRecordReader(deps);
+  await Promise.allSettled([
+    read?.(sa, 'archetype.assignment'), read?.(sa, BUDGET_RECORD),
+    remembered(`agent-type:${sa}`, () => deps.agentTypeOf?.(sa).catch(() => null) ?? Promise.resolve(null)),
+  ]);
+}
+
 async function warmReadChain(env: Env, ctx: ExecutionContext): Promise<void> {
   const agents = (env.WARM_AGENTS ?? '')
     .split(',').map((s) => s.trim().toLowerCase()).filter((a) => /^0x[0-9a-f]{40}$/.test(a));
