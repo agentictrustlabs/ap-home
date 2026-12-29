@@ -74,7 +74,7 @@ async function callerSa({ request, env }: FnContext): Promise<string | null> {
   // Made AS a steward of an organization: only an app whose curated entry lists this route (`home_api_bearer`).
   if (!appMayBear(aud, 'uupg-alliance-request')) return null;
   const idv = await verifyIdToken(token, { keys, expectedIss: iss, expectedAud: aud, expectedNonce: nonce /* bearerNonce: the relying app checked it at sign-in (spec 445 D5) */ });
-  if (!idv.ok) return null;
+  if (!idv.ok || 'account_state' in idv.claims) return null; // spec 471: not a deployed account
   const sub = (idv.claims.canonical_agent_id ?? idv.claims.sub ?? '') as string;
   return (sub.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? '').toLowerCase() || null;
 }

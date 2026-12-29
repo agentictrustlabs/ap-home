@@ -362,6 +362,8 @@ export async function verifyRelyingIdToken(
   // attention read on faithnet, 2026-11-15 (the Home's twin, person-bearer.ts, fixed in #149).
   const r = await verifyIdToken(token, { keys, expectedIss: iss!, expectedAud: aud, expectedNonce: nonce });
   if (!r.ok) return { ok: false, status: 401, error: `invalid id_token: ${r.reason}` };
+  // Spec 471: a token for an account that is not deployed opens nothing here. Its app has the private gate instead.
+  if ('account_state' in r.claims) return { ok: false, status: 403, error: 'account_not_deployed' };
   if (demoSessionsRefused(env) && madeBy === DEMO_SESSION_MARK) return {ok:false,status:403,error:'this estate does not admit demo people'};
   if (aud === 'wanderwell-studio' && madeBy === DEMO_SESSION_MARK)
     return {ok:false,status:403,error:'Studio business custody requires a personal connection.'};

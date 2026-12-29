@@ -8,7 +8,7 @@ import { accountDigest as digest } from '@agenticprimitives/verifiable-credentia
 import {
   APP_ACCESS_SECONDS, APP_REQUESTS_PER_MINUTE, APP_REQUEST_SECONDS, appAccess, appAccessDigest, appAccessGrant,
   appAccessQuery, appCarryRequest, appRecordRequest, appRequestDigest, checkedAppRecordReply, reservedApps,
-  type AppAccessReply, type AppCarryRequest, type AppRecordReply, type ReservedAppRecords,
+  type AppAccessReply, type AppCarryRequest, type AppRecordReply, type AppRecordRequest, type ReservedAppRecords,
 } from '@ap-home/shared/app-access';
 import type { PrivateAgentGate, descriptor, enrolled } from '@ap-home/shared/private-agent';
 import { recoverAddress, recoverMessageAddress, toHex, type Hex } from 'viem';
@@ -29,6 +29,15 @@ interface Gate {
 }
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
 const refused = (why: Extract<AppRecordReply, { refused: string }>['refused']): AppRecordReply => ({ refused: why });
+
+/** Is this the registered app, asking now? Needs no storage, so the runtime's binding asks it before the one shared gate
+ *  is woken. The gate asks it again. */
+export async function appRequestIsSigned(q: AppRecordRequest, installed: string | undefined, now: number): Promise<boolean> {
+  const app = installed ? reservedApps.parse(JSON.parse(installed)).find(a => a.client_id === q.client_id) : undefined;
+  if (!app || Math.abs(now - q.at) > APP_REQUEST_SECONDS) return false;
+  const { signature, ...request } = q;
+  return (await recoverAddress({ hash: appRequestDigest(request), signature })).toLowerCase() === app.key;
+}
 
 export function reservedAppAccess(p: PrivateAgentPorts, gate: Gate): ReservedAppRecords & { apps: NonNullable<PrivateAgentGate['apps']> } {
   const { issuer: iss, chainId, now, vault, reader } = p;
@@ -98,11 +107,11 @@ export function reservedAppAccess(p: PrivateAgentPorts, gate: Gate): ReservedApp
 
   async function appRecord(raw: unknown): Promise<AppRecordReply | null> {
     try {
-      const q = appRecordRequest.parse(raw), { signature, ...request } = q;
+      const q = appRecordRequest.parse(raw);
       const app = policy(q.client_id);
       // One answer for every way of not being allowed. An app that cannot sign learns nothing about the person.
-      if (q.iss !== iss || q.chainId !== chainId || !app || !vault.app || Math.abs(now() - q.at) > APP_REQUEST_SECONDS ||
-          (await recoverAddress({ hash: appRequestDigest(request), signature })).toLowerCase() !== app.key) return refused('not_allowed');
+      if (q.iss !== iss || q.chainId !== chainId || !app || !vault.app ||
+          !await appRequestIsSigned(q, p.apps, now())) return refused('not_allowed');
       const { owner, command } = q, me = account(owner), scope = scopeOf(owner, app.client_id);
       const live = () => ledger.app(scope, me, q.ref, app.key);
       const access = live();
