@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { privateSignInHomeForChain } from '../../apps/shared/src/private-sign-in-homes.js';
 
 type Settings = Record<string, string>;
 const home = resolve('apps/home');
@@ -111,6 +112,17 @@ export async function prepareCloudflare(id:string,town:string,expected?:string,s
   writeFileSync(cfg,JSON.stringify(config),{mode:0o600});
   run(['d1','execute','HOME_AUTH','--remote','--config',cfg,'--file','app/_lib/broker.sql','--yes']);
   return host;
+}
+
+// Account-first entry needs the estate's own private gate. Only opt in the
+// reviewed Cloudflare builds. Google readiness is checked at request time.
+export function signInBuildInputs(cloud: boolean, estate: string, host: string, chainId: number): Settings {
+  const home = privateSignInHomeForChain(chainId);
+  if (cloud && (estate === 'ap1-estate' || estate === 'ap3-estate') &&
+      home?.estate === estate && home.iss === 'https://' + host) {
+    return { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1' };
+  }
+  return { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email' };
 }
 
 /**

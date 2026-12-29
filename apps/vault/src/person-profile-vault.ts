@@ -56,7 +56,7 @@ function view(raw: unknown) {
 
 // The grant contains only the enrollment commitment. Rebuild the sign-in
 // subject from the encrypted pin, with the provider distinct from Home.
-export function validGoogleEnrollment(pin: Enrollment, home: PersonHome | null): boolean {
+export function validGoogleEnrollment(pin: Enrollment, home: Pick<PersonHome, 'iss' | 'chainId'> | null): boolean {
   const { custody } = pin;
   return !!home && home.chainId === pin.plan.chainId && pin.method === 'google' && !!custody && 'sub' in custody &&
     pin.subject === accountDigest({ iss: home.iss, aud: 'demo-sso', chainId: pin.plan.chainId,

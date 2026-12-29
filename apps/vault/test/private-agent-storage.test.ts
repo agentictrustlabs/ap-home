@@ -419,14 +419,18 @@ it('does not return a member credential if the enrollment disappears during key 
   expect(removed).toBe(true);
 });
 
-it('rejects a Google enrollment outside AP1 or with substituted identity, scope or custody before provisioning', async t => {
-  const f = setup(chainId, 'ap1-estate');
+it.for([
+  { estate: 'ap1-estate', chainId: 3432073, iss: 'https://ap1.agenticprimitives.net' },
+  { estate: 'ap3-estate', chainId: 3436996, iss: 'https://ap3.agenticprimitives.net' },
+  { estate: 'faithnet', chainId: 34348, iss: 'https://www.faithnet.me' },
+])('seals Google enrollment only for the exact $estate sign-in scope', async ({ estate, chainId, iss }, t) => {
+  const f = setup(chainId, estate);
   t.onTestFinished(() => f.sqlite.close());
-  const v = f.vault();
+  const config = { CHAIN_ID: String(chainId) };
+  const v = f.vault(config);
   const custody = { iss: 'https://accounts.google.com', sub: 'synthetic-google-subject', rotation: 0, signer: address(8) };
-  const scope = { iss: 'https://ap1.agenticprimitives.net', aud: 'demo-sso', chainId, method: 'google',
-    issuer: custody.iss, sub: custody.sub };
-  const pin = { plan: enrollment.plan, subject: accountDigest(scope), method: scope.method, custody };
+  const scope = { iss, aud: 'demo-sso', chainId, method: 'google', issuer: custody.iss, sub: custody.sub };
+  const pin = { plan: { ...enrollment.plan, chainId }, subject: accountDigest(scope), method: scope.method, custody };
   for (const changes of [
     { custody: enrollment.custody }, { method: 'email' }, { method: 'passkey' }, { method: 'siwe-eoa' },
     { custody: { ...custody, iss: 'https://other.example' } }, { custody: { ...custody, sub: 'another' } },
@@ -440,10 +444,25 @@ it('rejects a Google enrollment outside AP1 or with substituted identity, scope 
   }
   const absent = { plan: pin.plan, method: pin.method, subject: pin.subject };
   expect(await v.put(owner, accountDigest(absent), absent)).toBe(false);
-  const outside = f.vault({ ESTATE_ID: 'other-estate', AKCS_TENANT_ID: 'other-estate' });
-  expect(await outside.put(owner, accountDigest(pin), pin)).toBe(false);
+  const otherEstate = estate === 'ap1-estate' ? 'ap3-estate' : 'ap1-estate';
+  const ref = accountDigest(pin);
+  for (const tenant of [otherEstate, 'other-estate']) {
+    const outside = f.vault({ ...config, ESTATE_ID: tenant, AKCS_TENANT_ID: tenant });
+    expect(await outside.put(owner, ref, pin)).toBe(false);
+  }
   expect(f.calls).toEqual([]);
   expect(f.rows()).toHaveLength(0);
+
+  expect(await v.put(owner, ref, pin)).toBe(true);
+  expect(await f.vault(config).read(owner, ref)).toEqual(pin);
+  expect(JSON.stringify([f.rows(), f.audit()])).not.toContain(custody.sub);
+  if (estate === 'ap3-estate') {
+    // An estate may support sign-in without being approved for reserved membership.
+    const holder = reservedHolder.parse({ profile: 'ap1-reserved-estate-holder-v2', owner, enrollment: ref,
+      credential: 'protectedHeader.privateEstateMembership.opaqueSignature', id: crypto.randomUUID() });
+    expect(await v.put(owner, accountDigest(holder), holder)).toBe(false);
+    expect(f.rows()).toHaveLength(1);
+  }
 });
 
 it('seals the Google subject, verifies the approved grant and preserves the same canonical profile across deployment', async t => {

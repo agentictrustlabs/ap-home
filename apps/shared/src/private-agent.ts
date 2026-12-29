@@ -2,6 +2,7 @@
 // credential ceremony. None of these inputs are accepted as a general session.
 import { z } from 'zod';
 import type { Hex } from 'viem';
+export { privateSignInHomes, privateSignInHomeForChain, privateSignInHomeOf } from './private-sign-in-homes.js';
 export { HOME_SIWE_STATEMENT } from './home-siwe.js';
 export type PrivateAgentProof =
   | { kind: 'google'; iss: 'https://accounts.google.com'; sub: string; rotation: 0; nonce: string }
