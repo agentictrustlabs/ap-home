@@ -87,7 +87,7 @@ export async function ordinaryChallenge(ctx: Context, method: Method, id: string
   return null;
 }
 
-export async function reservationState(ctx: Pick<Context, 'env'>, scope: SignInScope, agent: string) {
+export async function reservationState(ctx: Pick<Context, 'env'> & Partial<Context>, scope: SignInScope, agent: string) {
   const state = await ctx.env.PRIVATE_AGENT_GATE?.state({
     iss: scope.iss, chainId: CHAIN_ID, agent: agent.toLowerCase() as `0x${string}`,
   });
