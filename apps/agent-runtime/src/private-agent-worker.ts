@@ -1,6 +1,7 @@
 // Spec 470. Private service binding. Never expose a public fetch endpoint,
 // a deployment port, a raw signing endpoint or a caller-selected object ID.
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { checkedPersonReply, personInteraction, type PersonAccessGate as PersonAccess, type PersonInteraction } from '@ap-home/shared/person-access';
 import type { PrivateAgentGate } from '@ap-home/shared/private-agent';
 import { createPrivateAgentGate } from './private-agent-gate.js';
 import { privateAgentStorage, type PrivateAgentStorageEnv } from './private-agent-storage.js';
@@ -18,7 +19,7 @@ const station = 'private-personal-agents-v1';
 type Query<K extends keyof PrivateAgentGate> = Parameters<NonNullable<PrivateAgentGate[K]>>[0];
 
 export class PrivateAgentDO extends DurableObject<Env> {
-  #gate: PrivateAgentGate;
+  #gate: PrivateAgentGate & PersonAccess;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     if (!ctx.id.equals(env.PRIVATE_AGENTS.idFromName(station))) throw Error('private_agent_station');
@@ -32,6 +33,7 @@ export class PrivateAgentDO extends DurableObject<Env> {
       ...privateAgentStorage(env, sql, settings, reader),
     });
   }
+  interact(q: PersonInteraction) { return this.#gate.interact(q); }
   open(q: Query<'open'>) { return this.#gate.open(q); }
   state(q: Query<'state'>) { return this.#gate.state(q); }
   act(q: Query<'act'>) { return this.#gate.act(q); }
@@ -41,6 +43,28 @@ export default class HomePrivateAgent extends WorkerEntrypoint<Env> implements P
   get #station() { return this.env.PRIVATE_AGENTS.getByName(station); }
   open(q: Query<'open'>) { return this.#station.open(q); }
   state(q: Query<'state'>) { return this.#station.state(q); }
-  act(q: Query<'act'>) { return this.#station.act(q); }
+  // Home may maintain a session. Only the person runtime binding may
+  // operate on records or grants, even if a legacy Home calls this directly.
+  async act(q: Query<'act'>) {
+    if (q?.command?.action !== 'summary' && q?.command?.action !== 'logout') return null;
+    return this.#station.act(q);
+  }
   archive(q: Query<'archive'>) { return this.#station.archive(q); }
+}
+
+// Bound to the person runtime only. It cannot mint a login or read archives.
+export class PersonAccessGate extends WorkerEntrypoint<Env> implements PersonAccess {
+  async interact(q: PersonInteraction) {
+    try {
+      const input = personInteraction.parse(q);
+      const response = await this.env.PRIVATE_AGENTS.getByName(station).interact(input);
+      const reply = checkedPersonReply(input.command, response);
+      if (reply && 'op' in reply) {
+        const cmd = input.command;
+        if (reply.op === 'ask.begin' && (cmd.op !== reply.op || !!reply.note !== !!cmd.noteId)) return null;
+        if (reply.op === 'ask.stage' && (cmd.op !== reply.op || cmd.proposalId !== reply.proposalId)) return null;
+      }
+      return reply;
+    } catch { return null; }
+  }
 }

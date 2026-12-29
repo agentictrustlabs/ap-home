@@ -23,11 +23,15 @@ export function reservedSignIn(result: unknown, ok: boolean, started: number): b
   return true;
 }
 
-export async function privateSignInEnabled(): Promise<boolean> {
+export async function homeSignInOptions(): Promise<{ enabled: boolean; google: boolean }> {
   const r = await fetch('/connect/private-agent', { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
   const answer = r.ok && await r.json();
   if (typeof answer?.enabled !== 'boolean') throw Error('Could not confirm sign-in options.');
-  return answer.enabled;
+  return { enabled: answer.enabled, google: answer.enabled && answer.google === true };
+}
+
+export async function privateSignInEnabled(): Promise<boolean> {
+  return (await homeSignInOptions()).enabled;
 }
 
 // A monotonic time point crosses the navigation in this tab. It names no

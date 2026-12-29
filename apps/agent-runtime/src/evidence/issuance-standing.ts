@@ -29,7 +29,7 @@ import {
   deriveFromStanding, hashDelegation, isStandingWire, issuanceNeed, signedStandingWire,
   type Delegation, type EnforcerAddresses, type IssuanceStandingPins, type IssuanceStepV1, type IssuanceTypePin, type StandingWireV1,
 } from '@agenticprimitives/delegation';
-import { ESTATE_CREDENTIAL_ROWS } from '../estate-credential-types.js';
+import { ESTATE_CREDENTIAL_ROWS, estateCredentialType } from '../estate-credential-types.js';
 
 export const ISSUANCE_STANDING_TEMPLATE = 'estate-issuance';
 /** How long a standing issuance wire runs. Issue a new one, with new pins, before it ends. */
@@ -56,9 +56,17 @@ export function estateIssuanceScope(homeOrigin: string): { types: IssuanceTypePi
   };
 }
 
+function reservedScope(homeOrigin: string) {
+  const row = estateCredentialType('reserved');
+  const { definitionDigest, policyDigest } = row.profile(homeOrigin).pins;
+  return { types: [{ credentialTypeDigest: definitionDigest, policyDigest }], ruleIds: [row.ruleId] };
+}
+
 export interface IssuanceStandingInput {
   /** The estate's issuer (Connect) agent: the delegator, and the only agent the wire may be exercised for. */
   issuer: Address;
+  /** A separate grant for reserved accounts. It can only cover its own policy and rule. */
+  profile?: 'reserved';
   /** The approver key A: the delegate. Never the issuer actor and never the issuer agent. */
   approver: Address;
   /** The Home's own origin. The type and policy digests of both rows are derived from it. */
@@ -110,7 +118,9 @@ export function buildIssuanceStanding(input: IssuanceStandingInput): IssuanceSta
     throw Error('issuance_standing_invalid: a chain, an issuer facet and an evidence audience are required');
   if (!Number.isSafeInteger(seconds) || seconds < 3600 || seconds > ISSUANCE_STANDING_SECONDS)
     throw Error('issuance_standing_invalid: a standing wire runs for an hour to 30 days');
-  const scope = estateIssuanceScope(input.homeOrigin);
+  if (input.profile !== undefined && (input.profile !== 'reserved' || input.types !== undefined || input.ruleIds !== undefined))
+    throw Error('issuance_standing_invalid: a reserved approval has exactly one policy and rule');
+  const scope = input.profile === 'reserved' ? reservedScope(input.homeOrigin) : estateIssuanceScope(input.homeOrigin);
   if (input.ruleIds && (!input.ruleIds.length || new Set(input.ruleIds).size !== input.ruleIds.length || input.ruleIds.some((r) => !scope.ruleIds.includes(r))))
     throw Error('issuance_standing_invalid: a wire names at least one of the estate\'s own evidence rules, each once');
   const built = buildStandingWire({

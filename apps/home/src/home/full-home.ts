@@ -43,6 +43,7 @@ async function deployDevice({ agent, method }: ReservedSession, progress: (s:str
 
 export async function setUpFullHome(session: ReservedSession, email: string, otp: string, progress: (s:string)=>void) {
   const { method, agent } = session;
+  if (method === 'google') return fail();
   let token: string;
   if (method === 'email') {
     const r = await setupCall(agent, 'email/verify', {email:email.trim().toLowerCase(), otp:otp.trim()});

@@ -4,12 +4,14 @@
 // this bumps the per-(iss,sub) rotation counter. The member then signs out + signs back in with
 // Google → the next session derives `C_sub(iss,sub,rotation+1)` → a FRESH agent (named via
 // GoogleSecureHome). The old home is left behind (still server-custodied at the old rotation).
+import { PERSON_HOMES } from '@ap-home/shared/person-access';
 import { importJwks } from '@agenticprimitives/connect';
 import type { Address } from 'viem';
 import { custodyChangeGuard } from '../../_lib/custody-change';
 import { sessionCustodies } from '../../_lib/session-custody';
 import { verifySession } from '../../_lib/home-session';
 import { bumpRotation } from '../../../src/lib/kv-indexer';
+import { CHAIN_ID } from '../../../src/lib/chain';
 import { CONNECT_DOMAIN } from '../../../src/lib/domain';
 import { getServer, json, resolveOrigin, type FnContext } from '../../_lib/server-broker';
 
@@ -64,6 +66,12 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   const oidc = parseOidcId(s.principal.id);
   if (!oidc) return json({ error: 'malformed principal id' }, 400);
 
+  // A Home with private accounts accepts only rotation zero for a new Google account. Bumping this
+  // counter would strand an existing person at an unsupported next sign-in.
+  // Check the estate configuration independently of the current host alias.
+  if (env.PRIVATE_AGENT_GATE && PERSON_HOMES.some(h => h.chainId === CHAIN_ID) && oidc.iss === 'https://accounts.google.com') {
+    return json({ error: 'google_rotation_unavailable' }, 409);
+  }
   const refused = await custodyChangeGuard(env, s.sub);
   if (refused) return refused;
   const account = s.sub.split(':')[2] as Address;

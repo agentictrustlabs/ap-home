@@ -4,7 +4,7 @@
 // signed where approvals are signed. The assembly is `src/home/today.ts` (pure, table-tested); this component fetches
 // and renders on the UI system v2: a strip of the day's numbers, then one PANEL per block, each in ONE state — a
 // skeleton while its read is out, the rows once it answered, a fact when there is nothing, the failed read named.
-import { useMemo } from 'react';
+import { useMemo, type ComponentProps, type ReactNode } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { useSession } from '../../context/session';
 import { assembleToday, type Today, type TodayItem } from '../../home/today';
@@ -19,7 +19,7 @@ import { TodayCalendar } from './TodayCalendar';
 import { TodayMemory } from './TodayMemory';
 import { StewardInvitationsCard } from './StewardInvitationsCard';
 import { StatePill } from './StatePill';
-import { AlertIcon, ActivityIcon, FileIcon, RepeatIcon, SparkIcon } from './today-icons';
+import { AlertIcon, ActivityIcon, ClockIcon, FileIcon, RepeatIcon, SparkIcon } from './today-icons';
 
 const RECENT_DAYS = 7;
 
@@ -53,7 +53,22 @@ function addresseeOf(scope: WorkspaceScope, self: string | null | undefined): st
   return workspaceAgent(scope, self ?? '') || null;
 }
 
-export function TodayView({ scope, children }: { scope: WorkspaceScope; children?: React.ReactNode }) {
+type TodayProps = { scope: WorkspaceScope; children?: ReactNode };
+
+export function TodayView(props: TodayProps) {
+  const { reserved, session } = useSession();
+  // Keep the layout and all supported links. A reserved session cannot
+  // mount hooks that read workspaces, invite stewards or run the harness.
+  if (reserved) return props.scope.kind === 'person' ? <TodayPanels scope={props.scope} /> : null;
+  return session ? <ConnectedToday {...props} /> : null;
+}
+
+function ConnectedToday({ scope, children }: TodayProps) {
+  const activity = useActivity(scope);
+  return <TodayPanels scope={scope} activity={activity}>{children}</TodayPanels>;
+}
+
+function useActivity(scope: WorkspaceScope) {
   const { session, agentAddress } = useSession();
   const addressee = addresseeOf(scope, agentAddress);
   // An ORG's Today reads that organization's work and no other's; a SERVICE has no work surface, so it reads none.
@@ -81,6 +96,30 @@ export function TodayView({ scope, children }: { scope: WorkspaceScope; children
   }, [parked, bundles, artifacts, triggers, vocabulary, records, scope]);
 
   const ctx: CardCtx | undefined = addressee ? { token: session?.token ?? '', addressee: addressee as Address, onCanceled: dropRun } : undefined;
+  return { today, ctx, addressee, pending, failed, workLoading };
+}
+
+// A section can remain useful even if its activity feed is unavailable.
+// Keep navigation to personal records outside the disabled group. Never
+// show a placeholder as an empty, successful or failed activity read.
+function ActivityPanel({ unavailable, disabledAction, ...props }: ComponentProps<typeof Panel> & {
+  unavailable?: string | false; disabledAction?: string;
+}) {
+  if (!unavailable) return <Panel {...props} />;
+  return (
+    <Panel title={props.title} icon={props.icon} testId={props.testId} aside={props.aside} state="ready">
+      <div className="ui-empty home-unavailable" role="group" aria-disabled="true" aria-label={unavailable}>
+        <div className="ui-empty-icon">{props.icon}</div>
+        <div className="ui-empty-title">{unavailable}</div>
+        {disabledAction && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm home-unavailable"
+          disabled aria-disabled="true" title={unavailable}>{disabledAction}</button>}
+      </div>
+    </Panel>
+  );
+}
+
+function TodayPanels({ scope, activity, children }: TodayProps & { activity?: ReturnType<typeof useActivity> }) {
+  const { today, ctx, addressee, pending, failed, workLoading } = activity ?? {};
   const libraryHref = workspaceHref(scope, 'library');
   const playbookHref = workspaceHref(scope, 'playbook');
   // "In motion" counts the scoped agent's running/queued goals. A person and an org have a Work page for them
@@ -89,65 +128,82 @@ export function TodayView({ scope, children }: { scope: WorkspaceScope; children
   // `/as/<sa>/work` (reported live 2026-10-03). Send each scope where the page actually exists.
   const workHref = scope.kind === 'persona' || scope.kind === 'service' ? workspaceHref(scope, 'activities') : workspaceHref(scope, 'work');
   const workOpensActivity = scope.kind === 'persona' || scope.kind === 'service';
-  if (!session) return null;
 
   const decisions = today?.decisions ?? []; const active = today?.active ?? []; const arts = today?.artifacts ?? []; const exceptions = today?.exceptions ?? [];
-  const decisionsState = stateOf(pending.runs || workLoading, failed.runs, decisions.length);
-  const activeState = stateOf(pending.runs || workLoading, failed.runs, active.length);
-  const artifactsState = stateOf(pending.artifacts, failed.artifacts, arts.length);
-  const exceptionsState = stateOf(pending.triggers, failed.triggers, exceptions.length);
-  const nextState: PanelState = pending.vocabulary || pending.runs ? 'loading' : today?.next ? 'ready' : 'empty';
+  const decisionsState = stateOf(!!(pending?.runs || workLoading), failed?.runs, decisions.length);
+  const activeState = stateOf(!!(pending?.runs || workLoading), failed?.runs, active.length);
+  const artifactsState = stateOf(!!pending?.artifacts, failed?.artifacts, arts.length);
+  const exceptionsState = stateOf(!!pending?.triggers, failed?.triggers, exceptions.length);
+  const nextState: PanelState = pending?.vocabulary || pending?.runs ? 'loading' : today?.next ? 'ready' : 'empty';
   const cost = today?.cost;
 
   return (
     <div className="today" data-testid="today">
-      <Stats>
+      {!activity ? <div className="home-unavailable" role="group" aria-disabled="true" aria-label="Activity counts require account deployment">
+        <Stats>
+          {['Needs you', 'In motion', 'New in the Library', 'Routine exceptions'].map(label =>
+            <Stat key={label} label={label} value="—" hint="Requires deployment" />)}
+        </Stats>
+      </div> : <Stats>
         <Stat label="Needs you" value={decisions.length} loading={decisionsState === 'loading'} tone={decisions.length ? 'warn' : undefined} hint={decisions.length ? 'decisions waiting for your signature' : 'nothing waiting on you'} href="#today-decisions" />
         <Stat label="In motion" value={active.length} loading={activeState === 'loading'} hint={active.length ? 'goals running or queued' : 'nothing running'} href={workHref} />
         <Stat label="New in the Library" value={arts.length} loading={artifactsState === 'loading'} hint={`last ${RECENT_DAYS} days`} href={libraryHref} />
         <Stat label="Routine exceptions" value={exceptions.length} loading={exceptionsState === 'loading'} tone={exceptions.length ? 'danger' : 'ok'} hint={exceptions.length ? 'a routine did not go through' : 'every routine went through'} href={playbookHref} />
-      </Stats>
+      </Stats>}
 
       {/* An invitation to steward an agent is waiting on YOU, so it sits with what needs you. Nothing when there is none. */}
-      {scope.kind === 'person' && <StewardInvitationsCard />}
+      {activity && scope.kind === 'person' && <StewardInvitationsCard />}
       <div id="today-decisions" />
-      <Panel title="Needs your decision" icon={<AlertIcon />} count={decisions.length} state={decisionsState} rows={2} testId="today-needs-your-decision"
+      <ActivityPanel unavailable={!activity && 'Run approvals require account deployment.'}
+        title="Needs your decision" icon={<AlertIcon />} count={decisions.length} state={decisionsState} rows={2} testId="today-needs-your-decision"
         empty={{ icon: <AlertIcon />, title: 'Nothing is waiting on you', hint: 'When a run needs your signature or an answer, it appears here first.' }}
-        unknown={{ read: `your unfinished asks could not be read (${failed.runs})`, partial: decisions.length > 0 }}>
+        unknown={{ read: `your unfinished asks could not be read (${failed?.runs})`, partial: decisions.length > 0 }}>
         <List>{decisions.map((it) => <ItemRow key={it.id} item={it} {...(ctx ? { ctx } : {})} cta="Decide" />)}</List>
-      </Panel>
+      </ActivityPanel>
 
-      <Panel title="Active goals" icon={<ActivityIcon />} count={active.length} state={activeState} rows={3} testId="today-active-goals" aside={<a href={workHref}>{workOpensActivity ? 'Open activity →' : 'Open Work →'}</a>}
+      <ActivityPanel unavailable={!activity && 'Running goals requires account deployment.'} disabledAction="Ask your agent"
+        title="Active goals" icon={<ActivityIcon />} count={active.length} state={activeState} rows={3} testId="today-active-goals" aside={<a href={workHref}>{workOpensActivity ? 'Open activity →' : 'Open Work →'}</a>}
         empty={{ icon: <ActivityIcon />, title: 'Nothing in motion', hint: 'Ask for something, or take on a piece of work.', action: <a className="ui-btn ui-btn--secondary ui-btn--sm" href="/ask">Ask your agent</a> }}
-        unknown={{ read: `your unfinished asks could not be read (${failed.runs})`, partial: active.length > 0 }}>
+        unknown={{ read: `your unfinished asks could not be read (${failed?.runs})`, partial: active.length > 0 }}>
         <List>{active.map((it) => <ItemRow key={it.id} item={it} {...(ctx ? { ctx } : {})} />)}</List>
-      </Panel>
+      </ActivityPanel>
 
       {/* YOUR calendar and YOUR memory, and only on your own Today. A persona has a vault of its own but it
           is not a second diary: these read the connected person's, and showing them under another of your
           names would say that name owns them. */}
-      {scope.kind === 'person' && addressee && <TodayCalendar person={addressee as Address} />}
-      {scope.kind === 'person' && <TodayMemory />}
+      {scope.kind === 'person' && (activity ? <>
+        {addressee && <TodayCalendar person={addressee as Address} />}
+        <TodayMemory />
+      </> : <>
+        <ActivityPanel title="Today on your calendar" icon={<ClockIcon />} state="ready" testId="today-calendar"
+          unavailable="Connecting a calendar requires account deployment." disabledAction="Connect Google Calendar" />
+        <ActivityPanel title="What your agent knows about you" icon={<SparkIcon />} state="ready" testId="today-memory"
+          aside={<a href="/memory">Open Memory →</a>} unavailable="Learning from conversations requires account deployment."
+          disabledAction="Tell it something" />
+      </>)}
 
-      <Panel title="Recent artifacts" icon={<FileIcon />} count={arts.length} state={artifactsState} rows={2} testId="today-recent-artifacts" aside={<a href={libraryHref}>Open the Library →</a>}
+      <ActivityPanel unavailable={!activity && 'Artifacts from agent runs require account deployment.'}
+        title="Recent artifacts" icon={<FileIcon />} count={arts.length} state={artifactsState} rows={2} testId="today-recent-artifacts" aside={<a href={libraryHref}>Open the Library →</a>}
         empty={{ icon: <FileIcon />, title: `Nothing new in the last ${RECENT_DAYS} days`, hint: 'Artifacts your runs produce land in the Library and show here.' }}
-        unknown={{ read: `the Library could not be read (${failed.artifacts})`, partial: arts.length > 0 }}>
+        unknown={{ read: `the Library could not be read (${failed?.artifacts})`, partial: arts.length > 0 }}>
         <List>{arts.map((it) => <ItemRow key={it.id} item={it} />)}</List>
-      </Panel>
+      </ActivityPanel>
 
-      <Panel title="Routine exceptions" icon={<RepeatIcon />} count={exceptions.length} state={exceptionsState} rows={2} testId="today-routine-exceptions" aside={<a href={playbookHref}>Playbook →</a>}
+      <ActivityPanel unavailable={!activity && 'Scheduling routines requires account deployment.'}
+        title="Routine exceptions" icon={<RepeatIcon />} count={exceptions.length} state={exceptionsState} rows={2} testId="today-routine-exceptions" aside={<a href={playbookHref}>Playbook →</a>}
         empty={{ icon: <RepeatIcon />, title: 'Every routine went through', hint: 'A routine whose last firing failed or parked shows here.' }}
-        unknown={{ read: `the schedule could not be read (${failed.triggers})`, partial: exceptions.length > 0 }}>
+        unknown={{ read: `the schedule could not be read (${failed?.triggers})`, partial: exceptions.length > 0 }}>
         <List>{exceptions.map((it) => <ItemRow key={it.id} item={it} />)}</List>
-      </Panel>
+      </ActivityPanel>
 
-      <Panel title="Next" icon={<SparkIcon />} state={nextState} rows={1} testId="today-next"
-        aside={<span data-testid="today-cost">{cost
+      <ActivityPanel unavailable={!activity && 'Suggestions from active playbooks require account deployment.'} disabledAction="Choose a playbook"
+        title="Next" icon={<SparkIcon />} state={nextState} rows={1} testId="today-next"
+        aside={activity && <span data-testid="today-cost">{cost
           ? <>last {cost.days} days · {cost.runs} run{cost.runs === 1 ? '' : 's'} · {cost.vaultCalls} vault call{cost.vaultCalls === 1 ? '' : 's'} · {cost.doRequests} serving request{cost.doRequests === 1 ? '' : 's'}</>
-          : failed.records ? <span style={{ color: 'var(--st-warn-fg)' }}>cost unknown — the records could not be read ({failed.records})</span> : <>no run in the last {RECENT_DAYS} days carries a bill</>}</span>}
+          : failed?.records ? <span style={{ color: 'var(--st-warn-fg)' }}>cost unknown — the records could not be read ({failed?.records})</span> : <>no run in the last {RECENT_DAYS} days carries a bill</>}</span>}
         empty={{ icon: <SparkIcon />, title: 'Nothing to suggest yet', hint: 'A playbook gives your agent something to offer.', action: <a className="ui-btn ui-btn--secondary ui-btn--sm" href={playbookHref}>Choose a playbook</a> }}>
         {today?.next && <List><ItemRow item={today.next} cta="Start" /></List>}
-      </Panel>
+      </ActivityPanel>
       {children}
     </div>
   );

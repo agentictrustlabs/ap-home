@@ -30,6 +30,8 @@ import { createPublicationClock, type ClockStatus } from './issuer-publication-c
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import { finalitySource, jsonRpc, pinnedChainPort, type Finality } from './verified-chain.js';
 import { createListPublisher, publicationSnapshot, servePublishedStatus, statusSetUrls, type ListPublicationStatus, type PublishedStatusSet, type ServedStatus } from './issuer-list-publisher.js';
+import { personHomeOf } from '@ap-home/shared/person-access';
+import { reservedVerifier } from '../../agent-runtime/src/reserved-evidence.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../../agent-runtime/src/estate-mailbox-receipt.js';
 import { estatePublicationClient } from '../../agent-runtime/src/evidence/estate-publication-broker.js';
 import { createRemotePublication } from '../../agent-runtime/src/issuer-publication-remote.js';
@@ -47,6 +49,9 @@ export interface EstateIssuerEnv extends MailboxReceiptPinEnv {
   // unset: this host does not issue Email Verified. Some set, or naming another estate or Home: the host stops.
   /** Account-only Email Verified (apps/agent-runtime/src/account-email/settings.ts, JSON). Unset, its steps are refused. */
   ACCOUNT_EMAIL?: string;
+  RESERVED_ESTATE_MEMBER?: string;
+  ESTATE_ID?: string;
+  CHAIN_ID?: string;
   /** The installation's public pins (`EstateIssuerPins`, JSON). */
   ESTATE_ISSUER_HOST?: string;
   /** `open` while the operator enrols this issuer: the clock then runs the enrolment act until head 1 is final. A
@@ -221,6 +226,16 @@ export function hostMailbox(env: MailboxReceiptPinEnv, pins: Pick<EstateIssuerPi
   return { audience: bound.audience, verifyMailboxReceipt: bound.verifyMailboxReceipt };
 }
 
+/** A separate switch and verifier pinned to this estate. Missing prerequisites disable
+ * only this policy, leaving the deployed member and email paths unchanged. */
+export function hostReserved(env: EstateIssuerEnv, pins: EstateIssuerPins): EstateIssuerPorts['reserved'] {
+  const home = personHomeOf(env);
+  if (env.RESERVED_ESTATE_MEMBER !== 'v2' || !home || pins.estate !== home.estate || pins.chainId !== home.chainId ||
+      pins.homeOrigin !== home.iss || pins.issuer !== home.issuer ||
+      !env.RPC_URL?.trim() || !env.TOWN_FINALITY || !pins.townEpoch) return undefined;
+  return reservedVerifier({ RPC_URL: env.RPC_URL, TOWN_FINALITY: env.TOWN_FINALITY, TOWN_EPOCH: pins.townEpoch });
+}
+
 /** The ports an installation's settings give. Throws `issuer_host_not_configured` when a required one is missing. */
 export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenIssuerVault<E>, verdicts: VerdictCache, now: () => number = Date.now): EstateIssuerPorts {
   const pins = estateIssuerPins(env.ESTATE_ISSUER_HOST);
@@ -251,8 +266,9 @@ export function estateIssuerPorts<E extends EstateIssuerEnv>(env: E, open: OpenI
   };
   const sender = env.ISSUER_SENDER;
   const mailbox = hostMailbox(env, pins);
+  const reserved = hostReserved(env, pins);
   return {
-    pins, now, vault, verdicts, ...(mailbox ? { mailbox } : {}),
+    pins, now, vault, verdicts, ...(reserved ? { reserved } : {}), ...(mailbox ? { mailbox } : {}),
     town: pinnedChainPort({ chainId: pins.chainId, epoch: pins.townEpoch, rpc: jsonRpc(env.RPC_URL.trim()),
       finality: finalitySource({ binding: env.TOWN_FINALITY, url: env.TOWN_FINALITY_URL }) }),
     commons: pinnedChainPort({ chainId: observerChain, epoch: pins.commonsEpoch, rpc: jsonRpc(env.COMMONS_RPC_URL.trim()),

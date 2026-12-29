@@ -11,18 +11,26 @@
 // the user-menu links.
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../../context/session';
-import { whitelabel } from '../../whitelabel/config';
-import { buildUserMenu } from './nav';
+import { AccountMenuLinks } from './AccountMenuLinks';
 import { AddressChip } from '../shared/AddressChip';
 import { useOwnPhoto } from './chat/use-avatar';
 
 export function SidebarFootMenu() {
-  const { agentName, agentAddress, personName, signOut } = useSession();
+  const { reserved, agentAddress } = useSession();
+  // The photo cache belongs to the deployed profile. Don't read it for a private session.
+  return reserved ? <FootMenu key={agentAddress} photo={null} /> : <DeployedFootMenu key={agentAddress} address={agentAddress} />;
+}
+
+function DeployedFootMenu({ address }: { address: string | null }) {
+  const photo = useOwnPhoto(address);
+  return <FootMenu photo={photo} />;
+}
+
+function FootMenu({ photo }: { photo: string | null }) {
+  const { agentName, agentAddress, personName, reserved, signOut } = useSession();
   // The profile name leads (initial + label) when given; the handle is the fallback and, when both
   // exist, the handle stays as the second line of the menu heading.
-  const shown = personName ?? agentName;
-  // Your profile photo, when you have set one (Profile); the initial otherwise.
-  const photo = useOwnPhoto(agentAddress);
+  const shown = personName ?? (reserved ? null : agentName);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -80,17 +88,15 @@ export function SidebarFootMenu() {
             boxShadow: '0 10px 30px rgb(15 26 42 / 14%)', padding: 8, zIndex: 60,
           }}
         >
-          <p style={{ padding: '6px 10px 2px', margin: 0, fontWeight: 700, fontSize: '.85rem' }}>{shown ?? '—'}</p>
-          {personName && agentName && <p style={{ padding: '0 10px 2px', margin: 0, fontSize: '.75rem', opacity: 0.65 }}>{agentName}</p>}
-          {agentAddress && <div style={{ padding: '0 10px 6px' }}><AddressChip address={agentAddress} size="sm" /></div>}
+          <p style={{ padding: '6px 10px 2px', margin: 0, fontWeight: 700, fontSize: '.85rem', overflowWrap: 'anywhere' }}>{shown ?? '—'}</p>
+          {!reserved && personName && agentName && <p style={{ padding: '0 10px 2px', margin: 0, fontSize: '.75rem', opacity: 0.65 }}>{agentName}</p>}
+          {agentAddress && <div style={{ padding: '0 10px 6px' }}><AddressChip address={agentAddress} size="sm" withName={!reserved} /></div>}
           <div style={{ height: 1, background: 'var(--color-border)', margin: '4px 0' }} />
           <button type="button" role="menuitem" data-testid="sidebar-signout" style={{ ...item, color: 'var(--color-danger, #b3261e)' }} onClick={signOut}>
             Sign out
           </button>
           <div style={{ height: 1, background: 'var(--color-border)', margin: '4px 0' }} />
-          {buildUserMenu(whitelabel).map((it) => (
-            <a key={it.id} role="menuitem" href={it.href} style={item}>{it.label}</a>
-          ))}
+          <AccountMenuLinks reserved={!!reserved} style={item} />
         </div>
       )}
     </div>

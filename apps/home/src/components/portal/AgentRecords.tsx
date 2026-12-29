@@ -14,6 +14,8 @@ import {
 } from './AgentRecordsModel';
 import { downloadCopy, previewCopy, readCollection, restoreCopy } from './AgentRecordsTransfer';
 import './AgentRecords.css';
+import { LegacyPersonalProfile } from './AgentRecordsLegacy';
+export { LegacyPersonalProfile };
 
 type Preview = Awaited<ReturnType<typeof previewCopy>>;
 type Selection = { record: StoredRecord; fields: Values };
@@ -69,11 +71,15 @@ function RecordEditor({kind,initial,busy,cancel,save}:{
   </Card>;
 }
 
-export function AgentRecords({agent,kind,initialId}:{
-  agent:Hex; kind:RecordKind; initialId?:string;
-}) {
+type ViewProps = {agent:Hex; kind:RecordKind; initialId?:string};
+
+export function AgentRecords(props:ViewProps) {
+  if (props.kind==='profile') return <LegacyPersonalProfile agent={props.agent} initialId={props.initialId}/>;
+  return <EditableRecords {...props}/>;
+}
+
+function EditableRecords({agent,kind,initialId}:ViewProps) {
   const schema=definitions[kind];
-  const singleton=kind==='profile';
   const limit=privateRecordCapacity(kind);
   const [records,setRecords]=useState<RecordHead[]|null>(null);
   const [tasks,setTasks]=useState<Tasks>({});
@@ -214,17 +220,17 @@ export function AgentRecords({agent,kind,initialId}:{
     records===null ? locked ? <SkeletonRows/> : <Unknown read={schema.heading+' could not be loaded'}/> :
     <>
       {!list.length ? <Empty title={'No '+schema.subject+' saved yet'} action={create}/> : <>
-        {!singleton && <Toolbar>
+        <Toolbar>
           <SearchInput aria-label="Search titles" placeholder="Search titles" value={query} onChange={e=>setQuery(e.target.value)}/>
           {query && <Button size="sm" variant="ghost" onClick={()=>setQuery('')}>Clear</Button>}
           <Chip>{query ? matches.length+' of '+list.length : list.length+' / '+limit}</Chip>
-        </Toolbar>}
+        </Toolbar>
         {!matches.length ? <Empty title="No titles match your search"/> :
         <List>{matches.map(head=>{
           const task=tasks[head.id];
           return <Row key={head.id} title={<button type="button" className="agent-record-open"
             disabled={locked || !!preview} onClick={()=>open(head)}>
-            {(singleton || kind==='contact') && <Avatar name={head.title}/>}
+            {kind==='contact' && <Avatar name={head.title}/>}
             <span>{head.title}</span>
           </button>} meta={task?.due ? 'Due '+task.due : null}
             side={task ? <Chip tone={task.done?'ok':undefined}>{task.done?'Done':'Open'}</Chip> :

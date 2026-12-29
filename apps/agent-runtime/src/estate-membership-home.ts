@@ -14,7 +14,7 @@ import {
 } from './estate-membership.js';
 import {
   ESTATE_CREDENTIAL_TYPES, estateEvidenceFor, isEstateCredentialTypeKey, isReceiptJws,
-  type EstateCredentialTypeKey, type EstateCredentialTypeRow, type MembershipCustody,
+  type EstateIssuanceKey, type EstateCredentialTypeKey, type EstateCredentialTypeRow, type MembershipCustody,
 } from './estate-credential-types.js';
 
 export type { MembershipCustody } from './estate-credential-types.js';
@@ -22,7 +22,7 @@ export interface MembershipIssuer {
   /** The credential for this connection, or `pending` while the issuer's status is not publicly confirmed. Null = refused.
    *  `type` names a row of the estate's table and is absent for the member row, whose order is unchanged. Any other
    *  row's order carries that row's evidence too: for `email`, the mailbox challenge `receipt` (a compact JWS). */
-  issue(order: { type?: EstateCredentialTypeKey; member: string; custody: MembershipCustody; receipt?: string; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true; signed?: true } | null>;
+  issue(order: { type?: EstateIssuanceKey; member: string; custody?: MembershipCustody; receipt?: string; chainId: number; operation: `0x${string}` }): Promise<{ credential: string } | { pending: true; signed?: true } | null>;
 }
 
 export interface MembershipHomePorts {

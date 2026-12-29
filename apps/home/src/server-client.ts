@@ -13,8 +13,9 @@ import { importJwks, verifyAgentSession, type VerifyResult } from '@agenticprimi
 /** Redirect the browser to the Connect origin to begin Google OIDC. When
  *  `linkToken` (a custody-grade AgentSession) is given, the callback LINKS the
  *  Google subject to that agent instead of logging in/bootstrapping (P0-C). */
-export function startGoogleSignIn(aud: string, redirectUri: string, linkToken?: string): void {
+export function startGoogleSignIn(aud: string, redirectUri: string, linkToken?: string, personal = false): void {
   const u = new URL('/oidc/google/start', window.location.origin);
+  if (personal) u.searchParams.set('home', 'personal-v1');
   u.searchParams.set('aud', aud);
   u.searchParams.set('redirect_uri', redirectUri);
   if (linkToken) u.searchParams.set('link_token', linkToken);

@@ -11,10 +11,11 @@ export function GoogleSignInPanel() {
   const { session } = useSession();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const accountFirst = process.env.NEXT_PUBLIC_ACCOUNT_FIRST_HOME === '1';
   if (session?.via !== 'Google') return null;
 
   async function newHome() {
-    if (!session) return;
+    if (!session || accountFirst) return;
     setBusy(true);
     setErr('');
     try {
@@ -32,9 +33,9 @@ export function GoogleSignInPanel() {
         <div>
           <strong>Google sign-in</strong>
           <p style={{ margin: '0.3rem 0 0.5rem', fontSize: '0.8rem' }}>
-            This home opens with Google. Add a passkey to reduce reliance on Google alone.
+            This home opens with Google. {accountFirst ? 'Moving Google sign-in to a new Home is unavailable on this estate.' : 'Add a passkey to reduce reliance on Google alone.'}
           </p>
-          <button type="button" className="btn-ghost" disabled={busy} onClick={() => void newHome()}>
+          <button type="button" className="btn-ghost" disabled={busy || accountFirst} onClick={() => void newHome()}>
             {busy ? 'Starting…' : 'Use Google for a new home'}
           </button>
           {err && <p style={{ color: 'var(--color-danger)', fontSize: '0.78rem', margin: '0.35rem 0 0' }}>{err}</p>}

@@ -38,6 +38,7 @@
   },
   "_extras": "This estate's own product choices. ORCHESTRATION_LLM is impact-agent's: the model the harness plans with, paid through the GEMINI_API_KEY the build installs.",
   "extras": {
+    "RESERVED_ESTATE_MEMBER": "v2",
     "ORCHESTRATION_LLM": "gemini",
     "EMAIL_FROM": "invites@faithnet.ai",
     "EMAIL_FROM_NAME": "ap1-estate",

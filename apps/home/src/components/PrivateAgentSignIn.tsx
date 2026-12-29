@@ -52,11 +52,11 @@ export function PrivateAgentSignIn() {
         {session.elapsedMs !== undefined && <p role="status">
           Verified and opened in {(session.elapsedMs / 1000).toFixed(2)} seconds.
         </p>}
-        <KeyValue rows={[['Agent', session.agent], ['Sign-in', session.method === 'siwe-eoa' ? 'SIWE' : session.method]]} />
+        <KeyValue rows={[['Agent', session.agent], ['Sign-in', session.method === 'siwe-eoa' ? 'SIWE' : session.method === 'google' ? 'Google' : session.method]]} />
         <p>Open Home to manage your profile, notes, tasks, contacts and credentials. Your account can stay undeployed.</p>
         {!setup && <Toolbar>
           <a className="ui-btn ui-btn--primary" href="/">Open Home</a>
-          <Button disabled={busy} onClick={() => setSetup(true)}>Set up full Home</Button>
+          <Button disabled={busy || session.method === 'google'} onClick={() => setSetup(true)}>Review deployment</Button>
           <Button disabled={busy} onClick={() => run(async () => {
             await closePrivateSession(session.agent);
             setSession(undefined);

@@ -1,23 +1,18 @@
 import {
-  addr, checkedPrivateRecordReply, privateRecordCommand,
+  privateRecordCommand,
   type PrivateRecord, type PrivateRecordCommand, type PrivateRecordKind, type PrivateRecordMeta,
 } from '@ap-home/shared/private-agent';
 import type { Hex } from 'viem';
-import { PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER } from '../lib/private-sign-in';
+import { requestPerson } from './person-request';
 
 export const RECORD_CHANGE = 'ap:personal-records';
 export const recordId = () => crypto.randomUUID();
 
 async function send(agent: Hex, input: PrivateRecordCommand) {
   const cmd = privateRecordCommand.parse(input);
-  const response = await fetch('/connect/private-agent', {
-    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'same-origin',
-    headers: { 'content-type': 'application/json', [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN, 'x-home-agent': addr.parse(agent) },
-    body: JSON.stringify(cmd),
-  });
-  if (!response.ok) throw Error('personal_record_unavailable');
-  const answer = checkedPrivateRecordReply(cmd, await response.json());
-  if (!answer) throw Error('personal_record_mismatch');
+  const reply = await requestPerson(agent, { op: 'personal.record', command: cmd });
+  if (!('op' in reply) || reply.op !== 'personal.record') throw Error('personal_record_mismatch');
+  const answer = reply.result;
   if (answer.action === 'save' || answer.action === 'remove')
     window.dispatchEvent(new CustomEvent(RECORD_CHANGE, { detail: cmd.kind }));
   return answer;

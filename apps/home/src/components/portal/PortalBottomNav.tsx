@@ -13,6 +13,13 @@ import type { NavGroup, NavItem, PaneId, SettingsGroup } from './nav';
 import { MenuIcon, XIcon } from '../shared/Icons';
 
 function DrawerItem({ item, active, onGo }: { item: NavItem; active: boolean; onGo: () => void }) {
+  if (item.disabledReason) return (
+    <span role="link" className="nav-item nav-item-blocked home-unavailable" aria-disabled="true"
+      title={item.disabledReason} aria-description={item.disabledReason}>
+      <item.Icon size={18} />
+      <span className="nav-item-label">{item.label}</span>
+    </span>
+  );
   return (
     <Link
       href={item.href}
@@ -47,6 +54,13 @@ export function PortalBottomNav({
       <nav className="portal-bottomnav" aria-label="Portal navigation">
         {tabs.map((item) => {
           const active = pathname === item.href;
+          if (item.disabledReason) return (
+            <span key={item.id} role="link" className="bottomnav-tab home-unavailable" aria-disabled="true"
+              title={item.disabledReason} aria-description={item.disabledReason}>
+              <item.Icon size={22} />
+              <span>{item.label}</span>
+            </span>
+          );
           return (
             <Link key={item.id} href={item.href} prefetch={false} className={`bottomnav-tab${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined}>
               <item.Icon size={22} />

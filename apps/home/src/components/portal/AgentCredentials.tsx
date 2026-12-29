@@ -163,7 +163,7 @@ function Library({ agent, chainId }: Props) {
   }, 'Could not confirm removal. Refresh to see which copies remain.');
 
   return <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-    <Section title="Private credentials" count={list?.length}
+    <Section title="Other credentials" count={list?.length}
       aside={<Button size="sm" disabled={busy} onClick={refresh}>Refresh</Button>}>
       <p>Keep a credential already issued to your agent in your private vault.
         Saving a copy grants no access and sends nothing to the issuer.</p>

@@ -23,8 +23,7 @@ import { organizationMemberAction, type MembershipSessionEnv } from './organizat
 import { deliverHomeMembership, readMembershipChurchRecord, type OrganizationMemberHomeEnv } from './organization-member-home.js';
 import type { MembershipDeliveryJob } from './organization-member-outbox.js';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { credentialIssuerDeps, type CredentialIssuerEnv } from './credential-issuer-deps.js';
-import { estateBadgeDeps } from './credential-issuer-deps.js';
+import { credentialIssuerDeps } from './credential-issuer-deps.js';
 import { readerPurchaseGate, prepareReaderPurchase } from './reader-purchase.js';
 import { buildReaderStanding, createHolderDeviceKey, dayNumber, findReaderCredential, holderCredentialRecordType, purseSubject, readerChildMandate, readerClaimDigest, readerProofDeclaration, readerProofRequest, signedStandingWire, vendReaderCredential, type VendConfig } from './reader-pass.js';
 import { estateHeartbeat, heartbeatAuthorized } from './ops-heartbeat.js';
@@ -381,7 +380,8 @@ export function subjectAuditSink(env: Env): AuditSink {
 }
 
 export { SessionStoreDO };
-export { HomePrivateAgentAccount } from "./private-agent-account.js";
+import { forwardPerson, selectsPersonSession } from './person-interactions.js';
+export { HomePrivateAgentAccount, HomePrivateAgentProof } from "./private-agent-account.js";
 export { A2aTaskDO } from './a2a-task-do.js';
 export { InteractionsDO } from './interactions-do.js';
 export { HuddleRoomDO } from './huddle-room-do.js';
@@ -394,7 +394,7 @@ import { asResponse, issuerDepsOr, resignDueStatusLists, serveIssuerDid, serveIs
 import { credentialRequestAction, heldCredentials, presentationSettings, presenterClient, publicVerifierPorts, receiveCredentialRequest, withCredentialRequests,
   type PresentationEnv, type WaitingAnswer, type WaitingCall } from './credential-requests.js';
 import { publishedAgentAt, webChainView, webIdentityAction, webZone, type PublishedAgent, type WebIdentityPorts, type WebIdentityRecord, type WebIdentityWritten } from './agent-web-identity.js';
-import { estateCredentialActions, estateRecordReads, membershipExpectation, membershipServices, type MembershipEnv } from './estate-membership-home.js';
+import { estateCredentialActions, estateRecordReads, membershipExpectation, type MembershipEnv } from './estate-membership-home.js';
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
 import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
@@ -405,9 +405,7 @@ import { accountEmailStatusRequest, accountEmailStore, askAccountEmailAuthority 
 import { parseAccountEmailSettings, residentDigest } from './account-email/settings.js';
 import { issuerSenderPins } from './issuer-sender.js';
 import { finalitySource, jsonRpc, pinnedChainPort } from '@ap-home/shared/verified-chain';
-import { createMembershipIssuer, membershipHarness, type MembershipHarness } from './estate-membership-issuer.js';
 import { issuerKeyReadingPorts, requestIssuerKeyReadings, type IssuerKeyReadingEnv } from './issuer-key-reading.js';
-import { signApprovedEstateBadge } from './estate-badge-issue.js';
 export { ExperimentDO } from './experiment-do.js';
 import { chainSendsObject, withChainSends } from './chain-sends.js';
 import { logCallTimes, timeCall } from '@ap-home/shared/call-times';
@@ -468,6 +466,7 @@ export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberHom
   INFERENCE_APP_KEY?: string;
   /** Spec 434 §10.2 — the estate's heartbeat to its town: the one token the town holds; the estate's id as the town lists it. */
   TOWN_HEARTBEAT_TOKEN?: string;
+  PERSON_ACCESS?: import('@ap-home/shared/person-access').PersonAccessGate;
   ESTATE_ID?: string;
   /** From the declaration: whether demo people may act here. */
   DEMO_PERSONAS_ENABLED?: string;
@@ -1783,9 +1782,7 @@ app.post('/session/federated-credentials', async (c) => {
 //                                                           type is issued from. Without one, email is not asked for.
 //   { ..., begin: true }                                    A new agent's first request: held open while the estate's part runs.
 /** The issuer harness, each step's name and milliseconds on the request's timing line. */
-const timedHarness = (h: MembershipHarness): MembershipHarness => ({
-  open: (p) => timeCall('issuer/open', () => h.open(p)), record: (i) => timeCall('issuer/record', () => h.record(i)),
-  advance: (operation) => timeCall('issuer/advance', () => h.advance(operation)) });
+import { estateServicesFor } from './person-estate-services.js';
 app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/session/estate-membership', async () => {
   c.header('cache-control', 'private, no-store');
   const env = c.env;
@@ -1817,38 +1814,7 @@ app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/s
     const actor = await actorOfSession(env, who, session);
     if (!actor.credential || !await credentialCustodies(mayActForDeps(env), who.sa, actor.credential))
       return c.json({ error: 'custody_required' }, 403);
-    // Issuance needs all of: the private harness and its own caller token, the issuing key with independent evidence,
-    // and the estate's vc+jwt facet. Missing any one, nothing is asked and the page shows what is held.
-    const menv = env as unknown as MembershipEnv & CredentialIssuerEnv;
-    const jose = publish.issuer.facets.find((f) => f.suite === 'es256-vc-jose');
-    const signing = estateBadgeDeps(menv);
-    const callerToken = menv.ESTATE_MEMBERSHIP_ISSUER_TOKEN?.trim();
-    const issuer = menv.ESTATE_MEMBERSHIP_ISSUER && callerToken && signing && jose && publish.issuer.statusMode === 'vault' &&
-        ![menv.AKCS_TOKEN, menv.AKCS_ISSUER_TOKEN, menv.AKCS_HOLDER_TOKEN, menv.AKCS_CREDENTIAL_ISSUE_TOKEN].some((t) => t?.trim() === callerToken)
-      ? createMembershipIssuer({
-          settings: { estate: settings.estate, estateName: menv.ESTATE_NAME?.trim() || settings.estate, homeOrigin: settings.expected.homeOrigin,
-            chainId: settings.expected.chainId, issuer: publish.issuer.agent, keyId: jose.document.facet.keyId, akcsKeyId: jose.akcsKeyId },
-          now: Date.now, harness: timedHarness(membershipHarness(menv.ESTATE_MEMBERSHIP_ISSUER, callerToken)),
-          wait: (ms) => timeCall('pause', () => new Promise<void>((r) => setTimeout(r, ms))),
-          facet: async () => { const f = await timeCall('facet', () => liveFacet(jose.document.facet.keyId)); return f?.live ? f.facet as never : null; },
-          sign: (order, credential, facet) => timeCall('sign', () => signApprovedEstateBadge(signing, order, credential, facet)),
-        })
-      : undefined;
-    // An estate that is set up to issue and cannot: say which part is missing, by name only.
-    if (!issuer) console.warn(JSON.stringify({ kind: 'estate_issuer_not_bound', harness: !!menv.ESTATE_MEMBERSHIP_ISSUER, callerToken: !!callerToken,
-      signing: !!signing, joseFacet: !!jose, statusMode: publish.issuer.statusMode }));
-    const services = membershipServices(env as unknown as MembershipEnv, {
-      now: Date.now, issuer,
-      resolveFacet: async (keyId) => {
-        const live = await liveFacet(keyId);
-        return live?.live ? { ok: true, facet: live.facet } : { ok: false, reason: live ? 'issuer_key_not_valid' : 'issuer_key_unresolved' };
-      },
-      statusList: async (path) => {
-        const served = await serveIssuerStatus(publish, '/status/' + path);
-        if (served.status !== 200) throw Error('status_list_unavailable');
-        return served.body;
-      },
-    });
+    const services = estateServicesFor(env,settings,publish,liveFacet);
     // One ceremony per row of the estate's table, each over its own holder record, its own flag and its own verifier.
     const custody = actor.credential;
     const command = JSON.parse(body) as { receipt?: unknown } | null;
@@ -1894,7 +1860,7 @@ app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/s
     const out = await ceremony;
     // An empty vault does not imply that another sign-in could issue a credential.
     // Tell only the authenticated holder, and preserve single-credential and export replies.
-    if (!issuer && 'results' in out && (command as { action?: unknown })?.action !== 'export')
+    if (!services.issuer && 'results' in out && (command as { action?: unknown })?.action !== 'export')
       return c.json({ ...out, issuanceUnavailable: true });
     return c.json(out);
   } catch (e) {
@@ -11377,6 +11343,9 @@ app.all('/interactions/:principal/:op', async (c) => {
   // `internal.*` ops are the in-Worker delivery channel (spec 322 W3f) — never routable from outside.
   if (op.startsWith('internal.')) return c.json({ ok: false, error: 'internal op' }, 403);
   const stub = c.env.INTERACTIONS.get(c.env.INTERACTIONS.idFromName(principal));
+  if (selectsPersonSession(c.req.raw)) {
+    return forwardPerson(c.req.raw, c.env, principal, op, req => stub.fetch(req));
+  }
   // RAW body passthrough — the bridge-HMAC ops hash the exact received bytes (SEC-010); any
   // re-serialization here would invalidate every Home-server signature.
   return stub.fetch(new Request(`https://do/interactions/${principal}/${op}`, {

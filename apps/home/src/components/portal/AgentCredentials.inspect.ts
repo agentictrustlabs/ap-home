@@ -154,7 +154,12 @@ export function inspectCredential(body: string, agent: Hex, chainId: number, now
       check(digest.test(text(file.anchorSalt)) && accountDigest(object(file.agreement)) === vc.agreementDigest);
     }
   }
+  const achievement = subject.achievement as { id?: unknown } | null;
+  const profile = vc.credentialProfile as { definitionDigest?: unknown; policyDigest?: unknown } | null;
   return { body, format, issuer, type, claims, subject: text(subject.id ?? vc.holder), hasOpening,
+    ...(typeof achievement?.id === 'string' ? { achievementId: achievement.id } : {}),
+    ...(typeof profile?.definitionDigest === 'string' ? { definitionDigest: profile.definitionDigest } : {}),
+    ...(typeof profile?.policyDigest === 'string' ? { policyDigest: profile.policyDigest } : {}),
     validFrom: text(vc.validFrom), validUntil: text(vc.validUntil), verification: 'unverified' as const,
     time: now < from ? 'Not yet valid' : now >= until ? 'Expired' : 'Within stated dates' };
 }

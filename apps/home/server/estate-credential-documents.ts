@@ -14,8 +14,9 @@
 //
 // `/types/<digest>.json` stays what it is (credential-types.ts): the operator's signed release, checked against its
 // pin. `estateCredentialProfiles(origin)` below is the input for that release, so the two never disagree.
+import { PERSON_HOMES } from '@ap-home/shared/person-access';
 import { jcsCanonicalize } from '@agenticprimitives/types';
-import { ESTATE_CREDENTIAL_ROWS } from '../../agent-runtime/src/estate-credential-types';
+import { ESTATE_CREDENTIAL_ROWS, estateCredentialType } from '../../agent-runtime/src/estate-credential-types';
 
 type Bindings = Readonly<Record<string, string | undefined>>;
 const HEADERS = { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff' };
@@ -35,6 +36,14 @@ export function estateCredentialDocuments(homeOrigin: string): ReadonlyMap<strin
     out.set(base + '/definition.json', { body: jcsCanonicalize(definition), type: 'application/json' });
     out.set(base + '/policy.json', { body: jcsCanonicalize(policy), type: 'application/json' });
     Object.assign(terms, context ?? {});
+  }
+  // A second evidence policy for the same accredited definition. This
+  // reference document is independent of the v1 operator-signed catalog.
+  if (PERSON_HOMES.some(h => h.iss === homeOrigin)) {
+    const row = estateCredentialType('reserved');
+    out.set('/credentials/' + row.resource + '/policy.json', {
+      body: jcsCanonicalize(row.profile(homeOrigin).policy), type: 'application/json',
+    });
   }
   if (Object.keys(terms).length) out.set('/credentials/terms/v1', { body: jcsCanonicalize({ '@context': terms }), type: 'application/ld+json' });
   return out;

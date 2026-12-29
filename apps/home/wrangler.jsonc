@@ -1,6 +1,6 @@
 {
   "name": "home-local",
-  "main": ".open-next/worker.js",
+  "main": "worker.mjs",
   "compatibility_date": "2026-06-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public", "fetch_redirect_error"],
   "assets": { "binding": "ASSETS", "directory": ".open-next/assets" },

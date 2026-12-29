@@ -10,8 +10,9 @@ import { tsImport } from 'tsx/esm/api';
 const home = new URL('../', import.meta.url);
 const require = createRequire(new URL('../../package.json', home));
 const { build } = createRequire(require.resolve('tsx'))('esbuild');
-process.env.NEXT_PUBLIC_CHAIN_ID = '84532';
+process.env.NEXT_PUBLIC_CHAIN_ID = '3432073';
 const { privateAgentAction } = await tsImport('../server/_lib/private-agent.ts', import.meta.url);
+const { handlePersonInteraction } = await tsImport('../../agent-runtime/src/person-interactions.ts', import.meta.url);
 
 test('one private read requires review, the right private session and a fresh grant', async t => {
   const { outputFiles } = await build({
@@ -52,20 +53,37 @@ test('one private read requires review, the right private session and a fresh gr
     }
     throw Error('private backend details');
   } };
+  // Browser traffic stays on the fixture host. Reconstruct the gateway's
+  // stripped path in memory to test the actual worker handler.
+  const estateOrigin = 'https://ap1.agenticprimitives.net';
+  const person = { interact: async input => {
+    if (input.command.op !== 'personal.grant' || input.iss !== estateOrigin ||
+        input.chainId !== 3432073 || input.session !== session) throw Error('unexpected binding');
+    return { op: 'personal.grant', result: await gate.act({ ...input, command: input.command.command }) };
+  } };
   await page.route('**/*', async route => {
     const r = route.request();
     if (r.url() === origin + '/private-agent') return route.fulfill({ contentType: 'text/html', body:
       '<!doctype html><meta name="viewport" content="width=device-width"><div id="root"></div>' });
     const headers = await r.allHeaders();
-    if (r.url() !== origin + '/connect/private-agent' || r.method() !== 'POST' || headers.origin !== origin || headers.referer !== origin + '/private-agent' ||
-        headers['x-home-private'] !== 'reserved-v1' || !headers['x-home-agent']) {
+    const principal = headers['x-home-agent'];
+    const summary = r.url() === origin + '/connect/private-agent';
+    const path = '/interactions/' + principal + '/personal.grant';
+    if ((summary ? r.postDataJSON().action !== 'summary' : r.url() !== origin + '/a2a' + path) ||
+        r.method() !== 'POST' || headers.origin !== origin || headers.referer !== origin + '/private-agent' ||
+        headers['x-home-private'] !== 'reserved-v1' || ![owner, recipient].includes(principal)) {
       unexpected.push(r.url());
       return route.abort();
     }
-    const response = await privateAgentAction({
+    const response = summary ? await privateAgentAction({
       env: { PRIVATE_AGENT_GATE: gate, ALLOWED_ISSUER_HOSTS: 'home.example.test' },
       request: new Request(r.url(), { method: 'POST', headers: { ...headers, host: 'home.example.test' }, body: r.postData() }),
-    });
+    }) : await handlePersonInteraction(new Request(estateOrigin + path, {
+      method: 'POST', headers: { ...headers, origin: estateOrigin, referer: estateOrigin + '/private-agent',
+        host: new URL(estateOrigin).host }, body: r.postData(),
+    }), {
+      ESTATE_ID: 'ap1-estate', CHAIN_ID: '3432073', FEDERATED_HOME_ORIGIN: estateOrigin, PERSON_ACCESS: person,
+    }, principal, 'personal.grant');
     return route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() });
   });
   const cookie = agent => page.context().addCookies([{ name: '__Host-ap-private', value: agent + '.' + session,

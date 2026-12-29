@@ -2,7 +2,10 @@
 // credential ceremony. None of these inputs are accepted as a general session.
 import { z } from 'zod';
 import type { Hex } from 'viem';
+// EIP-4361 statement characters must be ASCII.
+export const HOME_SIWE_STATEMENT = 'Sign in to Agentic Connect to prove you control this wallet.';
 export type PrivateAgentProof =
+  | { kind: 'google'; iss: 'https://accounts.google.com'; sub: string; rotation: 0; nonce: string }
   | { kind: 'email'; hash: string; rotation: number; nonce: string }
   | { kind: 'passkey'; credentialIdDigest: Hex; x: Hex; y: Hex; challenge: Hex; signature: Hex }
   | { kind: 'siwe-eoa'; eoa: Hex; message: string; signature: Hex; nonce: string };
@@ -49,6 +52,15 @@ export type PrivateRecordMeta = z.infer<typeof privateRecordMeta>;
 export type PrivateRecordCommand = z.infer<typeof privateRecordCommand>;
 export type PrivateRecordRead = z.infer<typeof privateRecordRead>;
 export type PrivateRecordReply = z.infer<typeof privateRecordReply>;
+// An authenticated post-deployment archive may additionally include the
+// estate-issued record. The owner collection keeps its original quota.
+const archiveCredentials = z.strictObject({ action: z.literal('list'), kind: z.literal('credential'),
+  records: z.array(privateRecordMeta).max(privateRecordLimit + 1)
+    .refine(records => new Set(records.map(r=>r.id)).size === records.length) });
+export function checkedPrivateArchiveReply(cmd: PrivateRecordRead, answer: unknown): PrivateRecordReply | null {
+  if (cmd.action === 'list' && cmd.kind === 'credential') return archiveCredentials.safeParse(answer).data ?? null;
+  return checkedPrivateRecordReply(cmd,answer);
+}
 export function checkedPrivateRecordReply(cmd: PrivateRecordCommand, answer: unknown): PrivateRecordReply | null {
   const r = privateRecordReply.parse(answer);
   if (r.action !== cmd.action || r.kind !== cmd.kind ||
@@ -85,16 +97,20 @@ export const privateDisplayName = z.string().min(1).max(160)
   .refine(v => v.trim() === v && !/[\p{Cc}\p{Cf}]/u.test(v));
 const bytes = z.string().max(16386).regex(/^0x(?:[a-f0-9]{2})+$/).transform(v => v as Hex);
 const email = z.strictObject({ hash: z.string().regex(/^[a-f0-9]{64}$/), rotation: z.literal(0) });
+export const googleSubject = z.string().regex(/^[\x21-\x7e]{1,255}$/).refine(value => !value.includes('#'));
+export const googleCustody = z.strictObject({
+  iss: z.literal('https://accounts.google.com'), sub: googleSubject, rotation: z.literal(0),
+});
 export const descriptor = z.strictObject({ chainId: z.int().positive(), address: addr, factory: addr,
   factoryCalldata: bytes, initializationDigest: hash });
 export const enrolled = z.strictObject({
-  plan: descriptor, subject: hash, method: z.enum(['email','passkey','siwe-eoa']),
-  custody: email.extend({ signer: addr }).optional(),
+  plan: descriptor, subject: hash, method: z.enum(['email','passkey','siwe-eoa','google']),
+  custody: z.union([email.extend({ signer: addr }), googleCustody.extend({ signer: addr })]).optional(),
 });
 export const signedGrant = z.strictObject({ delegate: addr, grant: hash, created: z.int().positive(), expires: z.int().positive(),
   salt: hash, displayName: privateDisplayName, signature: bytes, entitlement: bytes });
 export const summary = z.strictObject({ session: hash, agent: addr, expires: z.int().positive(),
-  method: z.enum(['email','passkey','siwe-eoa']) });
+  method: z.enum(['email','passkey','siwe-eoa','google']) });
 const grant = z.strictObject({ grant: hash, delegate: addr, expires: z.int().positive() });
 export const command = z.discriminatedUnion('action', [
   ...recordActions,

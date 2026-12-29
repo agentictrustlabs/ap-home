@@ -8,6 +8,8 @@
 //
 // NOTE: the OIDC subject is keyed on (iss, sub) — never email (CN-3). The agent
 // is RESOLVED via the directory; it is not derived from the email.
+import { googlePrincipal, personalGoogleReturn, routeGoogleAgent } from './personal';
+import { privateFailure } from '../../_lib/private-sign-in';
 import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
 import { completeLogin, oidcFacetId } from '@agenticprimitives/connect-auth/google';
 import { newAuthCode, validateRedirectUri, importJwks, mintAgentSession } from '@agenticprimitives/connect';
@@ -77,7 +79,8 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const stashKey = `oidc:${state}`;
   const stashRaw = await env.AUTH_CODES.get(stashKey);
   if (!stashRaw) return json({ error: 'unknown or expired state' }, 400);
-  const stash = JSON.parse(stashRaw) as {
+  let stash: {
+    home?: string;
     codeVerifier: string;
     nonce: string;
     aud: string;
@@ -93,6 +96,11 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     returnTo?: string;
   };
 
+  try { stash = JSON.parse(stashRaw); } catch { return privateFailure(); }
+  if (!stash || typeof stash !== 'object') return privateFailure();
+  const personal = 'home' in stash;
+  if (personal && !personalGoogleReturn({ request, env }, state, stash)) return privateFailure();
+
   // A MyOrgWallet Google badge is not a sign-in: it is bound to the Home session and browser that started it.
   if (stash.purpose === 'account-badge') return finishGoogleBadge({ request, env }, stashKey, stashRaw, stash as unknown as GoogleBadgeStash);
 
@@ -100,7 +108,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // return link someone prepared for their own account would otherwise sign any browser that opens it in as them. Before the
   // exchange: nothing is asked of the provider for a link that will be refused. (A connector authorization is not a sign-in: it
   // is bound to the person whose Home session started it.)
-  if (!stash.purpose && !(await startedInThisBrowser(request, state))) return json({ error: 'sign_in_started_elsewhere', message: 'This sign-in was started in another browser. Please start again here.' }, 403);
+  if (!personal && !stash.purpose && !(await startedInThisBrowser(request, state))) return json({ error: 'sign_in_started_elsewhere', message: 'This sign-in was started in another browser. Please start again here.' }, 403);
 
   // Spend the attempt only after the browser binding checked out. Production KV takes it atomically.
   if (env.AUTH_CODES.take) {
@@ -126,6 +134,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     clientSecret: env.GOOGLE_CLIENT_SECRET,
   });
   if (!result.ok && returnToReview) return needsAccount(returnToReview);
+  if (!result.ok && personal) return privateFailure();
   if (!result.ok) return json({ error: `OIDC verification failed: ${result.reason}` }, 401);
 
   // Spec 400 W4 — a connector: the person is the one whose Home session started it (never derived from (iss,sub));
@@ -150,7 +159,6 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     role: 'login-grade',
   };
 
-  const { signer, jwks } = await getServer(env);
   // SEC-024: gate iss through the Host allowlist (the broker NEVER signs sessions with
   // a foreign Host — even on the Google callback path).
   const iss = resolveOrigin(request, env);
@@ -166,6 +174,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
       for (const [k, val] of Object.entries(extra)) dest.searchParams.set(k, val);
       return new Response(null, { status: 302, headers: { location: dest.toString() } });
     };
+    const { jwks } = await getServer(env);
     const keys = await importJwks(jwks);
     const v = await verifySession(stash.linkToken, { keys, expectedIss: iss, expectedAud: stash.aud }, env.AUTH_CODES);
     if (!v.ok) return back('link_failed', { reason: 'invalid session' });
@@ -184,6 +193,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   // OIDC LOGIN: resolve the (iss,sub)->agent facet from the indexer (recorded at
   // link-time P0-C, or at KMS-custody bootstrap below). OIDC has no on-chain presence,
   // so it does NOT go through the directory's on-chain confirmCandidates.
+  if (env.PRIVATE_AGENT_GATE && !googlePrincipal(result.principal)) return privateFailure();
   const oidcIss = result.principal.iss;
   const oidcSub = result.principal.sub;
   if (returnToReview) {
@@ -220,9 +230,9 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     if (!rootChanged) derived = await resolveKmsAgent(env, oidcIss, oidcSub, rotation); // one retry
     if (!derived.ok) {
       if (returnToReview) return needsAccount(returnToReview);
+      if (env.PRIVATE_AGENT_GATE) return privateFailure();
       const known = await readOidcFacet(env.AUTH_CODES, oidcIss, oidcSub);
       if (known) {
-        console.error('[google/callback] refusing to demote a custody-grade subject', { reason: derived.reason, known });
         return json({
           error: rootChanged ? 'custody_root_changed' : 'custody_unavailable',
           detail: rootChanged
@@ -242,6 +252,11 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   let custodyGrade = false;
 
   if (custodyEligible && derived.ok) {
+    if (env.PRIVATE_AGENT_GATE) {
+      const answer = await routeGoogleAgent({ request, env }, derived.agentId,
+        personal ? { state, sub: oidcSub, rotation } : undefined);
+      if (answer) return returnToReview ? needsAccount(returnToReview) : answer;
+    }
     // Personal-Home Google = the KMS-custodied home at the CURRENT rotation. Record/refresh the
     // facet to it (idempotent; after a rotation bump the old facet is stale → this points at the
     // new home). Custody-grade: C_sub is a real on-chain custodian (demo-a2a's gate re-verifies).
@@ -249,10 +264,15 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     agent = derived.agentId;
     custodyGrade = true;
   } else {
+    if (personal) return privateFailure();
     // Relying-app (login-grade) path, OR custody unconfigured/unreachable: resolve the existing
     // (iss,sub)->agent facet (passkey/wallet-linked or a prior KMS home). Login-grade; bootstrap
     // notice if there's no linked agent yet.
     agent = await readOidcFacet(env.AUTH_CODES, oidcIss, oidcSub);
+    if (agent && env.PRIVATE_AGENT_GATE) {
+      const answer = await routeGoogleAgent({ request, env }, agent);
+      if (answer) return answer;
+    }
     if (!agent) {
       // Only 302 the email-carrying bootstrap notice to a VALIDATED redirect (fail-closed); otherwise
       // return the bootstrap status inline without leaking the email to an unvalidated URL.
@@ -276,6 +296,7 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const sessionPrincipal: CredentialPrincipal = custodyGrade
     ? { kind: 'oidc', id: oidcFacetId(oidcIss, oidcSub), assurance: 'onchain-confirmed', role: 'custody-grade' }
     : principal;
+  const { signer } = await getServer(env);
   const token = await mintAgentSession(
     {
       sub: agent,

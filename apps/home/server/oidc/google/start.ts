@@ -4,6 +4,7 @@
 // nonce (connect-auth), stashes them under `state` (single-use, short TTL), and
 // 302-redirects the browser to Google. The client SECRET is never used here —
 // only on the callback (token exchange).
+import { startPersonalGoogle } from './personal';
 import { markLoginStart } from '../../_lib/recognition';
 import { beginLogin } from '@agenticprimitives/connect-auth/google';
 import { partnerReviewRequest } from '../../../src/lib/partner-review';
@@ -26,6 +27,10 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
     redirectUri: env.GOOGLE_REDIRECT_URI,
     prompt: 'select_account',
   });
+
+  if (url.searchParams.has('home')) {
+    return startPersonalGoogle({ request, env }, { authUrl, codeVerifier, state, nonce });
+  }
 
   // Stash the PKCE verifier + nonce + relying-site context, keyed on `state`.
   await env.AUTH_CODES.put(

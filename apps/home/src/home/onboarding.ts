@@ -8,7 +8,7 @@
 // branches on the chosen credential.
 import { OWNER_CHOOSES_HOME_ROUTE } from '../lib/home-routing';
 import { PREVIOUS_GENERATION } from '../lib/chain';
-import { rememberAppRequest } from '../lib/app-request';
+import { rememberAppRequest, takeAppRequestReturn } from '../lib/app-request';
 import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
 import { playbookBeingBorn } from './ensure-playbook';
@@ -146,7 +146,12 @@ export async function createHomeKey(name: string): Promise<DemoPasskey> {
  * can offer it — the SA itself is derived from the Google identity, not the name. Used by both the
  * entry screen and the onboarding journey, so it lives here (no component cycle).
  */
-export function continueWithGoogle(preferredName?: string, enrollStashJson?: string): void {
+export function continueWithGoogle(preferredName?: string, enrollStashJson?: string, personal = false): void {
+  if (personal) {
+    if (preferredName || enrollStashJson || window.location.href !== window.location.origin + '/') return;
+    takeAppRequestReturn();
+    sessionStorage.removeItem('pendingHomeName');
+  }
   try {
     if (preferredName) sessionStorage.setItem('pendingHomeName', preferredName);
     // Relying-app enrollment stashes its request here so the post-redirect resume can finish +
@@ -156,7 +161,7 @@ export function continueWithGoogle(preferredName?: string, enrollStashJson?: str
     /* storage blocked — the secure-home step will just ask for a name */
   }
   rememberAppRequest();
-  startGoogleSignIn(AUD, window.location.origin + '/');
+  startGoogleSignIn(AUD, window.location.origin + '/', undefined, personal);
 }
 
 /** Begin YouVersion sign-in for the Personal Home — identical to {@link continueWithGoogle} (full-page

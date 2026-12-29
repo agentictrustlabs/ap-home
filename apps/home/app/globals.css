@@ -1902,28 +1902,23 @@ input:not([type=checkbox]):not([type=radio]), select, textarea { border-color: v
 .published-body pre { overflow: auto; padding: .7rem; background: var(--color-surface-sunken); border-radius: 8px; font-size: .85rem; }
 .published-body img { max-width: 100%; }
 
-/* Personal Home uses the portal's header, navigation and cards. */
-.personal-home .portal-topbar-l { min-width: 0; }
-.personal-name { max-width: min(30vw, 18rem); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; font-weight: 600; text-decoration: none; }
-.personal-greeting, .personal-shortcuts .ui-card { display: flex; align-items: center; gap: var(--sp-3); }
-.personal-greeting { margin-bottom: var(--sp-4); }
-.personal-greeting h2 { font-size: 1.32rem; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
-.personal-overview p { margin: var(--sp-2) 0 0; }
-.personal-mark { color: var(--c-primary); flex: none; background: var(--c-primary-subtle); display: grid; width: 44px; height: 44px; place-items: center; border-radius: 50%; }
-.personal-shortcuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--sp-3); }
-.personal-shortcuts .ui-card { margin: 0; font-weight: 600; }
-.personal-shortcuts .ui-card span { flex: 1; }
-.personal-shortcuts svg { color: var(--color-text-muted); }
-.personal-home .ui-kv dd, .personal-home .ui-card { overflow-wrap: anywhere; }
-.personal-home .ui-card label { display: block; margin-bottom: var(--sp-3); }
-.personal-home .ui-card label > .ui-input { display: block; margin-top: var(--sp-1); }
-@media (max-width: 480px) {
-  .personal-shortcuts { grid-template-columns: repeat(2, minmax(0,1fr)); gap: var(--sp-2); }
-  .personal-shortcuts .ui-card { padding: var(--sp-3); gap: var(--sp-2); font-size: var(--fs-sm); }
-  .personal-shortcuts svg:last-child { display: none; }
-  .personal-home .portal-topbar-l { gap: .35rem; }
+/* Unavailable actions keep their original place, dimensions and accessible
+   name. No target or click handler is attached to an unavailable action. */
+.home-unavailable,
+.home-unavailable:is(:disabled, [aria-disabled=true]):hover {
+  color: var(--color-text-muted, #68717b) !important;
+  filter: grayscale(1);
+  opacity: .72;
+  cursor: not-allowed !important;
+  box-shadow: none;
 }
-.personal-home .personal-overview { margin-bottom: var(--sp-6); }
-.personal-home .personal-overview .ui-toolbar { margin: 0; }
-.personal-home .ui-card + .ui-section { margin-top: var(--sp-6); }
-.personal-home .portal-main a:not([class]) { color: var(--color-amber-700); }
+.home-unavailable:is(.nav-item, .bottomnav-tab, .identity-popover-item):hover {
+  background: transparent;
+}
+button.home-unavailable:is(.btn-primary, .portal-ask-btn, .ui-btn--primary) {
+  background: var(--color-surface-sunken, #edf0f2) !important;
+  border-color: var(--color-border, #d7dce0);
+}
+.person-records .ui-kv dd, .person-records .ui-card { overflow-wrap: anywhere; }
+.person-records .ui-card label { display: block; margin-bottom: var(--sp-3); }
+.person-records .ui-card label > .ui-input { display: block; margin-top: var(--sp-1); }

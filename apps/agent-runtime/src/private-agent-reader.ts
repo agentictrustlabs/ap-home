@@ -17,6 +17,8 @@ import { probe } from './private-agent-reader-probe.js';
 type Settings = Pick<PrivateAgentPorts, 'chainId' | 'factory' | 'agreementDigest' | 'manager' | 'enforcers'>;
 type Profile = typeof ap1 | typeof ap3 | typeof faithnet;
 const profiles: readonly Profile[] = [ap1, ap3, faithnet];
+/** The deployment epoch this program pins for a chain; undefined for a chain it does not know. */
+export const pinnedEpoch = (chainId: number): string | undefined => profiles.find(p => p.chainId === chainId)?.epoch;
 type Env = { RPC_URL?: string; TOWN_FINALITY?: Finality };
 const probeHash = '0xcd7f6882c12f23ea1bb4bf9dc9e24a990c78449a07ec1f243c6a8b379a7474d8';
 const slot = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';

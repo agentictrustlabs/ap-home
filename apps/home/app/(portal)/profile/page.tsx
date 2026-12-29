@@ -11,17 +11,17 @@ import { PersonalInfoPanel } from '../../../src/components/portal/settings/Perso
 import { GoogleSignInPanel } from '../../../src/components/portal/settings/GoogleSignInPanel';
 
 export default function ProfilePage() {
-  const { agentAddress } = useSession();
+  const { agentAddress, reserved } = useSession();
   return (
     <SectionShell
       title="Profile"
       description="Who you are, held in your own vault. Private by default — shared only through a delegation you issue."
     >
-      <PersonalInfoPanel agentAddress={agentAddress ?? null} />
+      <PersonalInfoPanel key={reserved ? 'reserved-' + reserved.agent : agentAddress} agentAddress={agentAddress ?? null} />
       {/* spec 422 §0: this panel's one action makes a NEW home for the Google account (a new C_sub, a new address —
           spec 235 §5b). It is not a credential change and never belonged under Security; it renders only for a
           Google session. */}
-      <GoogleSignInPanel />
+      {!reserved && <GoogleSignInPanel />}
     </SectionShell>
   );
 }

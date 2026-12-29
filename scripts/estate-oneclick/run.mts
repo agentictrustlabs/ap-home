@@ -787,6 +787,18 @@ async function issuanceFacts(operator: OperatorIssuerPins | null, issuerCallerSh
     issuer, actor: operator?.issuance?.actor ?? String(d.agents?.harness ?? ''), types: await credentialTypeRows(homeOrigin), record,
     evidence: { issuer: evidence.issuer, audience: evidence.audience }, issuerCallerSha256,
   };
+  // The separate, public credential.issue grant survives ordinary standing
+  // renewal. Never mint a replacement, infer it from a generated TOML or
+  // silently drop a file that could not be read or validated.
+  {
+    let text: string | undefined;
+    try { text = readFileSync(`estates/${request.id}.reserved-standing.json`, 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (text !== undefined) {
+      const { withReservedStanding } = await import('./estate-reserved-standing.mts');
+      return { facts: withReservedStanding(facts, text), standIns };
+    }
+  }
   return { facts, standIns };
 }
 /** The callers' validity window: kept while more than 7 days of it are left, otherwise 90 days from now. */
@@ -1220,9 +1232,11 @@ const steps: Record<string, Step> = {
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',
         // Ring 0 spec 469 §4 — the runtime and the Home answer for people's own web addresses together, or neither does.
         ...(d.extras?.AGENT_WEB_ZONE ? { NEXT_PUBLIC_AGENT_WEB_ZONE: d.extras.AGENT_WEB_ZONE } : {}),
-        // Google refuses a Home it has not been told about, so a new Home offers email only until Google is set up
-        // (then delete this setting on the Vercel project). NEXT_PUBLIC_ENABLE_DEMO_PEOPLE is set by demo-people.mts.
-        NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',
+        // Spec 470. Preserve AP1's reviewed build choices on a hosted rebuild.
+        // Google is offered only on direct Home and checked at request time.
+        ...(cloudHome && request.id === 'ap1-estate' && d.homeHost === 'ap1.agenticprimitives.net'
+          ? { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1' }
+          : { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email' }),
         // A hosted rebuild must not restore an earlier demo roster.
         ...deriveHomeVars(d), DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false', NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: 'false',
         ...gateVars.plain,
@@ -1887,6 +1901,35 @@ const steps: Record<string, Step> = {
         await standingOnChain({ ...base, ...accounts, run: true });
       }
       return { state: 'done', detail: `the standing wire ${standingHash} is approved by ${issuer}; ${expiry}${work.act === 'issue' ? '. Run issuance-workers and issuer-pins: both pin the new wire' : ''}` };
+    },
+  },
+  'reserved-standing': {
+    title: 'Approve the separate grant for Estate Member before deployment',
+    run: async () => {
+      const file = `estates/${request.id}.reserved-standing.json`;
+      if (!existsSync(file)) return { state: 'done', detail: `${file} is absent: this estate issues Estate Member to deployed accounts only` };
+      const operator = operatorPins(['issuance.evidence']);
+      if (!operator?.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins' };
+      // Validates the file against this estate's own settings. The caller's digest is not part of the grant.
+      const { facts } = await issuanceFacts(operator, operator.issuance.issuerCallerSha256 ?? sha256Hex(custody()[ISSUANCE_CUSTODY.evidenceIssuer] ?? 'not-minted'));
+      if (!facts.reserved) throw new Error('the reserved grant was not accepted');
+      const rv = wranglerVars(TOML_PATHS.runtime, request.id);
+      const standingHash = facts.reserved.standing.standingHash as `0x${string}`, issuer = String(facts.issuer.agent).toLowerCase() as `0x${string}`;
+      const { encodeFunctionData, parseAbi } = await import('viem');
+      const approve = { to: issuer, value: 0n, data: encodeFunctionData({ abi: parseAbi(['function approveDigest(bytes32 digest)']), functionName: 'approveDigest', args: [standingHash] }) };
+      if (DRY) { would(`ONE operation on the town chain unless it is approved: ${issuer} calls itself, approveDigest(${standingHash})`); return { state: 'done', detail: 'dry run: nothing was sent' }; }
+      const rpcUrl = custody().RPC_URL, registry = rv.APPROVED_HASH_REGISTRY;
+      if (!rpcUrl || !/^0x[0-9a-fA-F]{40}$/.test(registry ?? '')) throw new Error('RPC_URL or APPROVED_HASH_REGISTRY is missing');
+      if (!TOWN.deployment && !process.env.DEPLOYMENT) throw new Error('this town publishes no descriptor: name its deployment in DEPLOYMENT');
+      const deployment = TOWN.deployment ?? ((await import('@ap-home/deployments')).getDeployments(process.env.DEPLOYMENT as never) as unknown as Record<string, unknown>);
+      const { standingOnChain } = await import('../lib/standing-chain.mts');
+      const base = { rpcUrl, chainId: TOWN.chain.id, deployment, registry: registry as `0x${string}`, agent: issuer, standingHash, approve, log: (l: string) => console.log(`  ${l}`) };
+      if (!(await standingOnChain({ ...base, run: false })).approved) {
+        const { estateVaultAccounts } = await import('../lib/vault-accounts.mts');
+        const accounts = await estateVaultAccounts(rv, mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-runtime`));
+        await standingOnChain({ ...base, ...accounts, run: true });
+      }
+      return { state: 'done', detail: `the reserved grant ${standingHash} is approved by ${issuer}. Run issuance-workers and issuance-signer: they pin it` };
     },
   },
   'mailbox-challenge': {

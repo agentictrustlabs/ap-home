@@ -140,6 +140,7 @@ zone_name = "faithnet.ai"
 binding = "AI"
 
 [env.faithnet.vars]
+RESERVED_ESTATE_MEMBER = "v2"
 CREDENTIAL_PRESENTATION = '{"actor":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"6t5Tg5AcsKLd9yxpU0B9ksWKeY2Hk9bgNvEbK0hYL-c","y":"qA93xSfL5rU6FVrYXlukLlNG_OwwByZ7quJhXHfl8Yg"}}'
 FEDERATED_HOME_ORIGIN = "https://www.faithnet.me"
 MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:faithnet"
@@ -494,6 +495,11 @@ id = "7aeeedfa2a7043208193bd57bfb6f63d"
 [[env.faithnet.kv_namespaces]]
 binding = "RELEASED_CARDS"
 id = "7212055cf68d460aac90ac54b0bee5c8"
+
+[[env.faithnet.services]]
+binding = "PERSON_ACCESS"
+service = "faithnet-private-agent"
+entrypoint = "PersonAccessGate"
 
 [[env.faithnet.services]]
 binding = "MCP"
@@ -2027,6 +2033,7 @@ FEDERATED_CREDENTIALS_PROFILE = '{"audience":"0x9b3dee9f4efef3f0e3710afb9c199499
 FEDERATED_HOME_ORIGIN = "https://ap1.agenticprimitives.net"
 FEDERATED_PROTECTED_NAMING = "false"
 ISSUER_SENDER = '{"issuer":"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","chainId":3432073,"resolver":"0x8ce73b1c69b2da213c8dc1e433f50b0de65fd726","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x7a7880c7024589fc2dd3e1cc008afb3aa62fa1af","townEpoch":"ep_c7b8e40c8ce63342","callerSha256":"cdf3d2896aa8b7c29ab53fab70e17a1fd948163db49d14881e4091d7d69b06a6"}'
+RESERVED_ESTATE_MEMBER = "v2"
 
 
 [env.ap1-estate.durable_objects]
@@ -2083,6 +2090,11 @@ binding = "RELEASED_CARDS"
 id = "de3f860fc9f04dcdb1d711290dfa6e40"
 
 # A payment that leaves for another chain is carried at once, not at the relay's next minute (spec 466 L17).
+[[env.ap1-estate.services]]
+binding = "PERSON_ACCESS"
+service = "ap1-estate-private-agent"
+entrypoint = "PersonAccessGate"
+
 [[env.ap1-estate.services]]
 binding = "FEDERATION_RELAY"
 service = "ap-federation-relay"

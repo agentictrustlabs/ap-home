@@ -1,13 +1,22 @@
 // Spec 470 T24/T25. Only a trusted broker on the configured Home can
-// attest a completed email ceremony. No public handler or arbitrary signer.
-import { hashMessage, keccak256, serializeErc6492Signature, sha256, stringToHex, toHex, type Hex } from 'viem';
+// attest a completed email or Google ceremony. No public handler or arbitrary signer.
+import { decodeFunctionData, parseErc6492Signature, recoverMessageAddress, hashMessage, keccak256, serializeErc6492Signature, sha256, stringToHex, toHex, type Hex } from 'viem';
 import { z } from 'zod';
 import { buildMessage, verify as verifySiwe } from '@agenticprimitives/connect-auth/siwe';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY, type Delegation } from '@agenticprimitives/delegation';
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
-import { addr, command, descriptor, enrolled, signedGrant, checkedPrivateRecordReply, privateRecordRead,
+import { HOME_SIWE_STATEMENT, addr, command, descriptor, enrolled, googleCustody, signedGrant, checkedPrivateArchiveReply, checkedPrivateRecordReply, privateRecordRead,
   type PrivateAgentGate, type PrivateMethod, type PrivateGrant, type PrivateRecordCommand, type PrivateRecordReply,
 } from '@ap-home/shared/private-agent';
+import { agentAccountFactoryAbi } from '@agenticprimitives/agent-account';
+import {
+  personHomeAt, checkedPersonReply, personInteraction, personProfileAccess, personProfileDigest, personProfileGrant, personProfileTerms,
+  type PersonAccessGate, type PersonProfileRequest, type PersonAskAssignmentRequest, type PersonAskAssignmentReply,
+} from '@ap-home/shared/person-access';
+import type { PersonProfileReply } from '@ap-home/shared/person-profile';
+import { custodyDigest, emailCustody, type CustodySubject } from './private-agent-principal.js';
+import { privateMember, heldMember } from './private-agent-member.js';
+import { askRequestRef, privateAgentAsk } from './private-agent-ask.js';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
 import type { PrivatePurpose } from './private-agent-ap1.js';
@@ -15,9 +24,9 @@ import type { MembershipSql } from './organization-member-sql.js';
 
 const hash = z.string().regex(/^0x(?!0{64}$)[a-f0-9]{64}$/).transform(v => v as Hex);
 const bytes = z.string().max(16386).regex(/^0x(?:[a-f0-9]{2})+$/).transform(v => v as Hex);
-const email = z.strictObject({ hash: z.string().regex(/^[a-f0-9]{64}$/), rotation: z.literal(0) });
 const proof = z.discriminatedUnion('kind', [
-  email.extend({ kind: z.literal('email'), nonce: hash }),
+  emailCustody.extend({ kind: z.literal('email'), nonce: hash }),
+  googleCustody.extend({ kind: z.literal('google'), nonce: hash }),
   z.strictObject({ kind: z.literal('passkey'), credentialIdDigest: hash, x: hash, y: hash, challenge: hash, signature: bytes }),
   z.strictObject({ kind: z.literal('siwe-eoa'), nonce: z.string().regex(/^[a-zA-Z0-9]{8,128}$/),
     eoa: addr, message: z.string().max(4096), signature: bytes }),
@@ -31,6 +40,7 @@ const archiveRequest = z.strictObject({ iss: z.string(), chainId: z.int().positi
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
 const method = 'agent.profile.displayName.read';
 const ttl = 900;
+const canOpenProfile = (method: PrivateMethod) => method === 'email' || method === 'google';
 
 export interface PrivateAgentReader {
   state(address: Hex): Promise<'deployed' | 'undeployed' | 'unavailable'>;
@@ -42,19 +52,30 @@ export interface PrivateAgentPorts {
   enforcers: Parameters<typeof buildMethodAuthorityCaveats>[0]['enforcers'];
   sql: MembershipSql; now(): number;
   reader: PrivateAgentReader;
-  custodian(subject: { hash: string; rotation: number }): Promise<{ cSub: Hex; sign(digest: Hex, intent: PrivatePurpose): Promise<Hex> }>;
+  custodian(subject: CustodySubject): Promise<{ cSub: Hex; sign(digest: Hex, intent: PrivatePurpose): Promise<Hex> }>;
   // Private owner-scoped records. A creation is immutable and idempotent for
   // identical content. A missing or replaced record never enables a session.
   vault: {
     put(owner: Hex, id: Hex, data: object): Promise<boolean>;
     read(owner: Hex, id: Hex): Promise<unknown>;
     // Separate from the immutable plans and grants. No caller-selected paths.
+    assignment?(input: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null>;
+    profile?(input: PersonProfileRequest): Promise<PersonProfileReply | null>;
     personal?(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null>;
   };
   /** The resource independently enforces its own active consent and entitlement. */
   resource: { displayName(input: { owner: Hex; actor: Hex; grant: Hex; expires: number }): Promise<string | null> };
 }
-export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
+// A personal signature must come from the initial controller of the exact
+// enrolled account. No address, public key or factory call is accepted from
+// a client at review time. The independent chain reader checks this plan too.
+function originalController(plan: Plan) {
+  const call = decodeFunctionData({ abi: agentAccountFactoryAbi, data: plan.factoryCalldata });
+  if (call.functionName !== 'createAgentAccount') throw Error('private_profile_plan');
+  return call.args[0];
+}
+
+export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate & PersonAccessGate {
   const { issuer: iss, audience: aud, chainId, factory, agreementDigest, manager, reader, vault } = p;
   const enforcers = Object.freeze({ ...p.enforcers });
   const now = () => z.int().positive().parse(p.now());
@@ -81,6 +102,10 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
         data.plan.chainId !== chainId || data.plan.factory !== factory ||
         data.plan.initializationDigest !== keccak256(data.plan.factoryCalldata) ||
         await reader.state(agent) !== required || !ledger.same(id, ref)) return null;
+    if (data.method === 'email' || data.method === 'google') {
+      if (!data.custody || ('iss' in data.custody) !== (data.method === 'google') ||
+          custodyDigest(scope, data.custody) !== data.subject) return null;
+    } else if (data.custody) return null;
     return { ...data, id, ref };
   }
   const wire = (owner: Hex, g: Pick<Grant,'delegate'|'salt'|'created'|'expires'>): Delegation => ({
@@ -98,7 +123,117 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
       check(plan, permission(plan.address, g), g.entitlement)])).every(Boolean) && now() < g.expires;
   const inScope = (q: { iss: string; chainId: number; agent: Hex }) =>
     q.iss === iss && q.chainId === chainId && addr.safeParse(q.agent).success;
-  return {
+  const gate: PrivateAgentGate & PersonAccessGate = {
+    // This operation is reachable only through the person's scoped
+    // InteractionsDO service. It is absent from the sign-in entrypoint.
+    async interact(raw) {
+      try {
+        const q = personInteraction.parse(raw);
+        if (!inScope(q)) return null;
+        const { agent, session, command: cmd } = q;
+        if (cmd.op === 'personal.record' || cmd.op === 'personal.grant') {
+          const result = await gate.act({ iss, chainId, agent, session, command: cmd.command });
+          return result && checkedPersonReply(cmd, { op: cmd.op, result });
+        }
+        const id = sessionId(agent, session), me = account(agent), pin = ledger.pin(me);
+        if (!pin || !ledger.session(id, me, hash.parse(pin.plan))) return null;
+        if (cmd.op === 'profile.disable') {
+          // An outage must not prevent protective withdrawal.
+          ledger.disableProfile(id);
+          return { op: cmd.op, enabled: false, expires: null };
+        }
+        // Reject replay and excess traffic before any Vault or chain RPC.
+        if ((cmd.op === 'ask.begin' || cmd.op === 'ask.consume') &&
+            !ledger.askRequest(id, me, hash.parse(pin.plan), askRequestRef(id, cmd.requestId))) return null;
+        const active = await load(agent);
+        if (!active) return null;
+        const current = () => ledger.session(id, me, active.ref);
+        if (!current()) return null;
+        const expires = ledger.expiry(id);
+        if (cmd.op === 'ask.begin' || cmd.op === 'ask.stage' || cmd.op === 'ask.consume' || cmd.op === 'ask.current') {
+          return await privateAgentAsk({ owner: agent, iss, chainId, sessionId: id, account: me, enrollment: active.ref,
+            ledger, vault, reader, expires, now, current }, cmd);
+        }
+        if (cmd.op === 'member.check' || cmd.op === 'member.prepare' || cmd.op === 'member.issue') return null;
+        if (cmd.op === 'enroll.begin' || cmd.op === 'enroll.store' || cmd.op === 'enroll.current') {
+          const home = personHomeAt(iss, chainId);
+          if (!home) return null;
+          return await privateMember({ home, active, id, expires, ledger, now, vault, reader, custodian:p.custodian },cmd);
+        }
+        if (!vault.profile) return null;
+        const { plan, method } = active, home = personHomeAt(iss, chainId);
+        if (!home) return null;
+        if (cmd.op === 'profile.open' && !canOpenProfile(method)) return null;
+        const controller = method === 'siwe-eoa' ?
+          addr.parse(originalController(plan).custodians[0]?.toLowerCase()) : null;
+        if (controller && digest({ ...scope, method, eoa: controller }) !== active.subject) return null;
+        const terms = (nonce: Hex, created: number) => personProfileGrant.parse({
+          ...personProfileTerms, delegate: home.issuer, operations: ['record.get','record.put'], kmsKeyRef: 'akcs:vault-kek:' + agent,
+          iss, chainId, owner: agent, enrollment: active.ref, sessionId: id, method, controller, nonce, created, expires,
+        });
+        if (cmd.op === 'profile.prepare') {
+          const grant = terms(random(), now());
+          if (!ledger.prepareProfile(id, me, active.ref, grant.nonce, grant.created)) return null;
+          return { op: cmd.op, grant, digest: personProfileDigest(grant) };
+        }
+        // A repeat open must revalidate the same proof below. Neither status
+        // nor record access can prepare, sign or replace a profile grant.
+        const saved = ledger.profile(id);
+        if (cmd.op === 'profile.enable' || (cmd.op === 'profile.open' && saved === undefined)) {
+          const nonce = cmd.op === 'profile.open' ? random() : cmd.nonce;
+          if (cmd.op === 'profile.open' && !ledger.prepareProfile(id, me, active.ref, nonce, now(), true)) return null;
+          const created = ledger.claimProfile(id, me, active.ref, nonce);
+          if (created === null) return null;
+          const pending = () => current() && ledger.pendingProfile(id, nonce);
+          const grant = terms(nonce, created);
+          const signed = personProfileDigest(grant);
+          let signature: Hex;
+          if (canOpenProfile(method)) {
+            if ((cmd.op === 'profile.enable' && cmd.signature !== undefined) || !active.custody) return null;
+            const { signer, ...identity } = active.custody;
+            const key = await p.custodian(identity);
+            if (key.cSub.toLowerCase() !== signer || !pending()) return null;
+            signature = await key.sign(signed, { kind: 'profile', agent, grant });
+          } else {
+            if (cmd.op !== 'profile.enable' || !cmd.signature) return null;
+            signature = cmd.signature;
+            if (method === 'passkey') {
+              const init = originalController(plan);
+              const credentialIdDigest = init.initialPasskeyCredentialIdDigest;
+              if (digest({ ...scope, method, credentialIdDigest }) !== active.subject ||
+                  !await verifyPrivatePasskey({ kind: 'passkey', signature, challenge: signed, credentialIdDigest,
+                    x: toHex(init.initialPasskeyX, { size: 32 }), y: toHex(init.initialPasskeyY, { size: 32 }) }, iss)) return null;
+            } else if (signature.length !== 132 ||
+                (await recoverMessageAddress({ message: { raw: signed }, signature })).toLowerCase() !== controller) return null;
+          }
+          const access = personProfileAccess.parse({ grant, wrapper: wrap(plan, signature) });
+          const proof = digest(access);
+          if (!pending() || !await check(plan, signed, access.wrapper, 'delegation-grant') || !pending() ||
+              !await vault.put(agent, proof, access) || await reader.state(agent) !== 'undeployed' ||
+              !ledger.enableProfile(id, me, active.ref, nonce, proof)) return null;
+          return { op: cmd.op, enabled: true, expires };
+        }
+        if (saved === undefined) return cmd.op === 'profile.status' ? {
+          op: cmd.op, enabled: false, expires: null,
+          ...(canOpenProfile(method) && !ledger.canOpenProfile(id) && { manual: true as const }),
+        } : null;
+        const ref = hash.parse(saved);
+        const authorized = () => current() && ledger.profile(id) === ref;
+        const authorization = personProfileAccess.parse(await vault.read(agent, ref));
+        const { grant, wrapper } = authorization;
+        const signed = personProfileDigest(terms(grant.nonce, grant.created));
+        // Reconstruct every approved field and bind the original plan even
+        // when the vault returns syntactically valid data for another agent.
+        const signature = parseErc6492Signature(wrapper).signature;
+        if (grant.created > now() || digest(authorization) !== ref || signed !== personProfileDigest(grant) ||
+            wrap(plan, signature) !== wrapper || !authorized() ||
+            !await check(plan, signed, wrapper, 'delegation-grant') || !authorized()) return null;
+        if (cmd.op === 'profile.status' || cmd.op === 'profile.open') return { op: cmd.op, enabled: true, expires };
+        const answer = await vault.profile({ owner: agent, enrollment: active.ref, expires, command: cmd, authorization });
+        if (!answer || await reader.state(agent) !== 'undeployed' || !authorized()) return null;
+        return checkedPersonReply(cmd, answer);
+      } catch { return null; }
+    },
     // Only the trusted Home broker may call this after verifying a current
     // same-agent deployed custody session. The private cookie is never accepted.
     async archive(raw) {
@@ -108,10 +243,15 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
         const active = await load(q.agent, 'deployed');
         if (!active) return null;
         const deadline = now() + 60;
-        const result = await vault.personal(q.agent, active.ref, deadline, q.command);
+        const held = q.command.kind === 'credential' ? await heldMember({active,ledger,vault}) : null;
+        const file = held && {id:held.id, title:'Estate Member · AP1', revision:1};
+        const result = held && file && q.command.action === 'get' && file.id === q.command.id
+          ? { action:'get' as const, kind:'credential' as const, record:{ ...file, body:held.credential } }
+          : await vault.personal(q.agent, active.ref, deadline, q.command);
+        if (result?.action === 'list' && file) result.records.unshift(file);
         if (!result || await reader.state(q.agent) !== 'deployed' || now() >= deadline ||
             !ledger.same(active.id, active.ref)) return null;
-        return checkedPrivateRecordReply(q.command, result);
+        return checkedPrivateArchiveReply(q.command, result);
       } catch { return null; }
     },
     async state(q) {
@@ -134,15 +274,16 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
         if (!ledger.take(digest({ ...scope, method, nonce }))) return null;
         let controller: Controller, custody: Enrollment['custody'];
         let signature: Hex, signed: Hex, subject: Hex;
-        if (identity.kind === 'email') {
-          const { hash, rotation } = identity;
-          const key = await p.custodian({ hash, rotation });
+        if (identity.kind === 'email' || identity.kind === 'google') {
+          const { kind, nonce: challenge, ...principal } = identity;
+          const key = await p.custodian(principal);
           const signer = addr.parse(key.cSub.toLowerCase());
           controller = { kind: 'key', signer };
-          custody = { hash, rotation, signer };
-          subject = digest({ ...scope, method, hash });
-          signed = digest({ ...scope, profile: 'ap-home-email-sign-in-v1', agent, agreementDigest, nonce, start, subject });
-          signature = await key.sign(signed, { kind: 'email', agent, nonce: nonce as Hex, start });
+          custody = { ...principal, signer };
+          subject = custodyDigest(scope, principal);
+          const profile = kind === 'email' ? 'ap-home-email-sign-in-v1' : 'ap-home-google-sign-in-v1';
+          signed = digest({ ...scope, profile, agent, agreementDigest, nonce, start, subject });
+          signature = await key.sign(signed, { kind, agent, nonce: challenge, start });
         } else if (identity.kind === 'passkey') {
           if (!await verifyPrivatePasskey(identity, iss)) return null;
           const { x, y, credentialIdDigest } = identity;
@@ -156,7 +297,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
           const v = verifySiwe(message, identity.signature, { allowedDomains: [domain], allowedUris: [iss, iss + '/private-agent'],
             expectedChainId: chainId, expectedNonce: nonce, maxAgeMs: 300000 });
           if (!v.ok || v.address.toLowerCase() !== eoa) return null;
-          const allowed = [{ uri: iss, statement: 'Sign in to Agentic Connect — proving you control this wallet.' },
+          const allowed = [{ uri: iss, statement: HOME_SIWE_STATEMENT },
             { uri: iss + '/private-agent', statement: 'Sign in to set up full Home. Deployment requires a separate signature.' },
             { uri: iss + '/private-agent', statement: 'Sign in to your private agent without deployment.' }];
           if (!allowed.some(a => message === buildMessage({ ...a, domain, chainId, address: v.parsed.address,
@@ -177,7 +318,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
           return null;
         const session = random(), expires = start + ttl;
         if (await reader.state(agent) !== 'undeployed' || now() < start || now() >= start + 60 ||
-            !ledger.enroll(subject, id, ref, sessionId(agent, session), expires)) return null;
+            !ledger.enroll(subject, id, ref, sessionId(agent, session), expires, canOpenProfile(method))) return null;
         return { session, agent, method, expires };
       } catch { return null; }
     },
@@ -214,7 +355,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
           return current() ? { action: 'summary', agent, chainId, method: active.method, expires: ledger.expiry(id), grants } : null;
         }
         if (cmd.action === 'delegate') {
-          if (active.method !== 'email' || !active.custody || cmd.delegate === agent) return null;
+          if (active.method !== 'email' || !active.custody || !('hash' in active.custody) || cmd.delegate === agent) return null;
           const recipient = await load(cmd.delegate);
           if (!recipient || !current()) return null;
           const { hash, rotation, signer } = active.custody;
@@ -250,4 +391,5 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate {
       } catch { return null; }
     },
   };
+  return gate;
 }

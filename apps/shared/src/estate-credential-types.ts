@@ -9,6 +9,8 @@
 export const ESTATE_CREDENTIAL_TYPE_KEYS = ['member', 'email'] as const;
 export type EstateCredentialTypeKey = (typeof ESTATE_CREDENTIAL_TYPE_KEYS)[number];
 
+// A private issuer profile, never another public sign-in or sponsorship type.
+export type EstateIssuanceKey = EstateCredentialTypeKey | 'reserved';
 export interface EstateCredentialTypeNames {
   /** The short key: the route's `types` entry, the issuer harness's `type`, the delivery pointer's prefix. */
   readonly key: EstateCredentialTypeKey;

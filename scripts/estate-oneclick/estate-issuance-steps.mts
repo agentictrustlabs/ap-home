@@ -18,7 +18,7 @@ import { bareBlock } from './estate-membership.mts';
 import { ESTATE_ISSUER_CREDENTIAL_TYPES, estateIssuerKeyId } from '../../apps/shared/src/estate-issuer-names.ts';
 import type { OperatorIssuerPins, StatusKeyPin } from './estate-issuer-steps.mts';
 
-export const ESTATE_ISSUANCE_STEPS = ['issuance-approver', 'issuance-standing', 'mailbox-challenge', 'issuance-workers', 'types-export', 'issuer-pins'] as const;
+export const ESTATE_ISSUANCE_STEPS = ['issuance-approver', 'issuance-standing', 'reserved-standing', 'mailbox-challenge', 'issuance-workers', 'types-export', 'issuer-pins'] as const;
 export type EstateIssuanceStep = (typeof ESTATE_ISSUANCE_STEPS)[number];
 
 /** What each step reads and changes outside this checkout. Printed before the step runs, in a dry run too. */
@@ -27,9 +27,11 @@ export const ESTATE_ISSUANCE_STEP_EFFECTS: Record<EstateIssuanceStep, { reads: s
     changes: 'when missing: ONE secp256k1 key `<id>-issuance-approver` (purpose `issuance-approver:<id>`) and ONE caller `<id>-issuance-approver` allowed that purpose and `EIP712` only, in the estate\'s tenant of the shared key service (creating the key opens the key service\'s temporary egress, then closes it). It mints the caller\'s token into the estate\'s custody file and writes the key id and address to estates/<id>.issuance.json. Nothing on the chain, no Worker.' },
   'issuance-standing': { reads: 'the issuer agent\'s custody epoch and the approved-digest registry on the town chain',
     changes: 'when there is no standing wire, or the one kept has 7 days or less left: estates/<id>.issuance.json gets the new wire, and ONE operation from the issuer agent on the town chain (`approveDigest`, sponsored by the town\'s paymaster, signed through the key service). Otherwise nothing.' },
+  'reserved-standing': { reads: 'the approver Worker\'s settings and the approved-digest registry on the town chain',
+    changes: 'only for a Home listed in apps/shared/src/person-access.ts: ONE operation from the issuer agent (`approveDigest`) for the public grant in estates/<id>.reserved-standing.json, unless it is approved already. The file comes from scripts/plan-reserved-member.mts and is never made here.' },
   'mailbox-challenge': { reads: 'the estate\'s generated Worker settings',
     changes: 'when the receipt key is not recorded: a P-256 key made here and kept only as the Worker\'s secret, with a commitment key; its public half goes to estates/<id>.issuance.json. Then the Worker `<id>-mailbox-challenge` (settings file, secrets, deploy); `MAILBOX_RECEIPT_*` on this estate\'s vault and runtime and one deploy of each; the declaration\'s Home release variable `ESTATE_EMAIL_CREDENTIAL = true` unless it is already declared; the Home\'s `MAILBOX_CHALLENGE` binding, `MAILBOX_RECEIPT_*` and `ESTATE_EMAIL_CREDENTIAL` settings and one Home deploy. Nothing on the chain, nothing in a key service.' },
-  'issuance-workers': { reads: 'estates/<id>.issuance.json, the estate\'s generated Worker settings, the operator\'s public pins',
+  'issuance-workers': { reads: 'estates/<id>.issuance.json, optional reserved standing, the estate\'s generated Worker settings, the operator\'s public pins',
     changes: 'two settings files and two Workers, `<id>-issuance-approver` then `<id>-issuance-authority` (secrets from the custody file, one deploy each); two read tokens in the town\'s chain gateway, one per Worker; the runtime\'s `ESTATE_CREDENTIAL_EVIDENCE` binding, its `CREDENTIAL_EVIDENCE` secret when it holds none, and one runtime deploy. Tokens are minted here into the custody file. Nothing on the chain, nothing in a key service.' },
   'types-export': { reads: 'the estate\'s declared Home origin', changes: 'nothing. It prints types.json.' },
   'issuer-pins': { reads: 'the estate\'s settings, estates/<id>.issuance.json, the operator\'s public pins and the custody file\'s token digests', changes: 'nothing. It prints the operator host\'s configuration blocks.' },
@@ -173,6 +175,8 @@ export interface IssuanceFacts {
   /** One per row of the estate's credential type table, with the digests the code checks at issuance. */
   types: readonly IssuanceTypeRow[];
   record: EstateIssuanceRecord;
+  /** Set only by withReservedStanding. Separate from the accredited type list and ordinary grant. */
+  reserved?: { typeId: string; policyDigest: string; standing: { standingHash: string; approver: string }; wire: string };
   evidence: { issuer: string; audience: string };
   /** SHA-256 (hex) of the runtime's issuer token for the authority. */
   issuerCallerSha256: string;
@@ -208,14 +212,26 @@ function checked(f: IssuanceFacts) {
   return { enforcers, jose, actor, pins, badge, callers: f.record.callers };
 }
 
+/** Append only the separately approved sibling of the existing member row.
+ * The authority has a standing on each row. The signer has a default standing
+ * above the table, with an explicit override only for this additional row. */
+function withReservedRow<T extends { credentialType: string; badge: { policyDigest: string } }>(
+  rows: T[], grant: IssuanceFacts['reserved'],
+) {
+  if (!grant) return rows;
+  const member = rows.find(row => row.credentialType === grant.typeId);
+  need(member, 'the reserved grant must match a member row');
+  return [...rows, { ...member, profile: 'reserved' as const, badge: { ...member.badge, policyDigest: grant.policyDigest }, standing: grant.standing }];
+}
+
 /** `AUTHORITY_CONFIG` (apps/agent-runtime/src/evidence/authority.ts `authorityConfig`): one value, given to the
  *  authority Worker and the approver Worker alike. */
 export function authorityConfigOf(f: IssuanceFacts) {
   const c = checked(f);
   return {
     tenantId: f.tenantId, chainId: f.chainId, issuer: f.evidence.issuer, audience: f.evidence.audience, enforcers: c.enforcers,
-    facets: f.types.map((t) => ({ kind: 'estate-membership' as const, actor: c.actor, subject: c.jose.agent, keyId: c.jose.keyId, akcsKeyId: c.jose.akcsKeyId,
-      credentialType: t.typeId, badge: c.badge(t), standing: c.pins })),
+    facets: withReservedRow(f.types.map((t) => ({ kind: 'estate-membership' as const, actor: c.actor, subject: c.jose.agent, keyId: c.jose.keyId, akcsKeyId: c.jose.akcsKeyId,
+      credentialType: t.typeId, badge: c.badge(t), standing: c.pins })), f.reserved),
     callers: [{ role: 'issuer' as const, actor: c.actor, tokenHash: '0x' + f.issuerCallerSha256, validFrom: c.callers.validFrom, expiresAt: c.callers.expiresAt }],
   };
 }
@@ -243,7 +259,7 @@ export function stationAuthorityOf(f: IssuanceFacts, operator: { issuance: Issua
   const pins = {
     baseUrl: operator.issuance.baseUrl ?? hole('pins.baseUrl', 'the isolated listener, as the station names it'),
     estate: f.estate, chainId: f.chainId, subject: c.jose.agent, actor: c.actor, keyId: c.jose.keyId, enforcers: c.enforcers,
-    types: f.types.map((t) => ({ credentialType: t.typeId, akcsKeyId: c.jose.akcsKeyId, badge: c.badge(t) })),
+    types: withReservedRow(f.types.map((t) => ({ credentialType: t.typeId, akcsKeyId: c.jose.akcsKeyId, badge: c.badge(t) })), f.reserved),
     standing: c.pins,
     ...(f.record.mailbox ? { mailbox: { publicKeyJwk: f.record.mailbox.publicKeyJwk, audience: f.record.mailbox.audience } } : {}),
     evidence: { issuer: f.evidence.issuer, audience: f.evidence.audience,
@@ -358,6 +374,7 @@ export function issuanceWorkerConfigs(f: IssuanceWorkerFacts) {
     { 'replace-estate-approver': names.approver, 'replace-estate-vault': f.vault, 'replace-town-accreditation': f.accreditationService, 'replace-town-finality': f.townFinalityService },
     { AUTHORITY_CONFIG: authorityConfig,
       APPROVER_CALLER: JSON.stringify({ tokenHash: '0x' + f.approverCallerSha256, validFrom: f.record.callers!.validFrom, expiresAt: f.record.callers!.expiresAt }),
+      ...(f.reserved ? { ISSUANCE_RESERVED_STANDING: f.reserved.wire } : {}),
       ISSUANCE_STANDING: JSON.stringify(f.record.standing!.wire), ISSUER: JSON.stringify(f.issuer),
       ACCREDITATION: JSON.stringify({ uid: f.accreditation.uid, chainId: f.accreditation.chainId, rootDigest: f.accreditation.rootDigest }),
       UNIVERSAL_SIGNATURE_VALIDATOR: f.universalSignatureValidator, TOWN_EPOCH: f.townEpoch,

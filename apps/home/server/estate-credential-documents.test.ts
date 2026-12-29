@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { credentialDigestOf, credentialProfileDigests } from '@agenticprimitives/verifiable-credentials';
+import { reservedTerms } from '@ap-home/shared/person-access';
 import { ESTATE_CREDENTIAL_ROWS } from '../../agent-runtime/src/estate-credential-types';
 import { estateCredentialDocuments, estateCredentialProfiles, onEstateCredentialDocumentGet } from './estate-credential-documents';
 import { prepareHomeCredentialRelease } from './credential-types';
@@ -25,6 +26,22 @@ describe('the estate’s credential type documents at the Home’s origin', () =
       expect(credentialDigestOf(served.policy)).toBe(pins.policyDigest);
       expect(credentialProfileDigests(served.definition, served.policy)).toEqual(pins);
     }
+  });
+  it('serves the reserved policy only at AP1 without exposing members or changing the signed v1 catalog', async () => {
+    const base = '/credentials/EstateMembership/';
+    const ap1 = (path: string) => onEstateCredentialDocumentGet(new Request(reservedTerms.iss + base + path),
+      { AP_HOME_DOMAIN: new URL(reservedTerms.iss).host });
+    const reply = ap1('2/policy.json');
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get('set-cookie')).toBeNull();
+    const definition = await ap1('1/definition.json').json(), policy = await reply.json();
+    expect(credentialProfileDigests(definition,policy)).toEqual({
+      definitionDigest: reservedTerms.definitionDigest, policyDigest: reservedTerms.policyDigest,
+    });
+    expect(policy.assurance).toBe('estate-reserved-control');
+    expect(estateCredentialProfiles(reservedTerms.iss).some(p => credentialDigestOf(p.policy) === reservedTerms.policyDigest)).toBe(false);
+    for (const path of ['2/policy.json?member=1','2/members','2/subject.json']) expect(ap1(path).status).toBe(404);
+    expect(get(base + '2/policy.json').status).toBe(404);
   });
   it('is deterministic: the same bytes on every request, in canonical form', async () => {
     for (const path of estateCredentialDocuments(origin).keys()) {

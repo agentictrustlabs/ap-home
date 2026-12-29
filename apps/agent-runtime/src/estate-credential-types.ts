@@ -14,18 +14,19 @@
 // The names (ids, labels, record keys, lifetimes) are in @ap-home/shared/estate-credential-types, because the Home and
 // the vault read them without the credential packages. This file adds the builders and the checks to the same rows.
 // It holds no key and signs nothing.
+import { PERSON_HOMES } from '@ap-home/shared/person-access';
 import {
   buildOpenBadge, credentialDigestOf, credentialProfileDigests, matchesOpenBadge, parseIssuerDidWeb, VC_JWT_TYP,
   type CredentialTypeDefinitionV1, type CredentialTypePolicyV1,
 } from '@agenticprimitives/verifiable-credentials';
 import {
   ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeKeyOf,
-  type EstateCredentialTypeKey, type EstateCredentialTypeNames,
+  type EstateIssuanceKey, type EstateCredentialTypeKey, type EstateCredentialTypeNames,
 } from '@ap-home/shared/estate-credential-types';
 
 export {
   ESTATE_CREDENTIAL_TYPE_IDS, ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_VC_FACET_CREDENTIAL_TYPES, isEstateCredentialTypeKey,
-  type EstateCredentialTypeId, type EstateCredentialTypeKey, type EstateCredentialTypeNames,
+  type EstateCredentialTypeId, type EstateIssuanceKey, type EstateCredentialTypeKey, type EstateCredentialTypeNames,
 } from '@ap-home/shared/estate-credential-types';
 
 type Hex32 = `0x${string}`;
@@ -71,7 +72,8 @@ export type MembershipCustody = { kind: 'eoa'; address: `0x${string}` } | { kind
 /** What the issuer was shown, per evidence kind. It is kept with the first observation and rechecked by every layer. */
 export type EstateEvidence =
   | { kind: 'custody-session'; custody: MembershipCustody }
-  | { kind: 'mailbox-challenge'; receipt: string };
+  | { kind: 'mailbox-challenge'; receipt: string }
+  | { kind: 'reserved-session'; receipt: string };
 
 /** One issuance, as every checking layer knows it. `evidence` is untrusted until the row's check accepts it. */
 export interface EstateEvidenceOrder {
@@ -107,6 +109,7 @@ export interface MailboxReceiptLedger {
 
 /** What a layer gives a row's check. A layer supplies only what it can read itself; a missing port is a refusal. */
 export interface EstateEvidencePorts {
+  reserved?(order: EstateEvidenceOrder): Promise<boolean>;
   /** Unix seconds, the layer's own clock. */
   now(): number;
   /** Does this credential custody the member's agent on the estate's chain now? The layer's own chain read. */
@@ -118,7 +121,8 @@ export interface EstateEvidenceRefusal { refused: string }
 /** The one piece of per-type code. True, or why not. It never throws: a port that throws is a refusal. */
 export type EstateEvidenceCheck = (order: EstateEvidenceOrder, ports: EstateEvidencePorts) => Promise<true | EstateEvidenceRefusal>;
 
-export interface EstateCredentialTypeRow extends EstateCredentialTypeNames {
+export interface EstateCredentialTypeRow extends Omit<EstateCredentialTypeNames,'key'> {
+  readonly key: EstateIssuanceKey;
   /** The definition and policy builders, with their digests (`pins`). */
   profile(homeOrigin: string): EstateCredentialProfile;
   /** The credential's subject. */
@@ -218,7 +222,9 @@ function memberProfile(homeOrigin: string): EstateCredentialProfile {
 
 /** The unsecured member credential, typed as the Open Badge it is. The member row's `build`. */
 export function buildEstateMembership(input: EstateCredentialInput) {
-  const { definition, pins } = memberProfile(input.homeOrigin);
+  return memberBadge(input, memberProfile(input.homeOrigin));
+}
+function memberBadge(input: EstateCredentialInput, {definition, pins}: EstateCredentialProfile) {
   ownIssuer(input);
   if (!UUID.test(input.id)) throw new TypeError('A credential id is a UUID');
   return buildOpenBadge({
@@ -378,19 +384,51 @@ export const ESTATE_CREDENTIAL_TYPES: Readonly<Record<EstateCredentialTypeKey, E
   }),
 });
 
-export const estateCredentialType = (key: EstateCredentialTypeKey): EstateCredentialTypeRow => {
+export const isReservedReceipt = (v: unknown): v is string =>
+  typeof v === 'string' && v.length <= 12000 && /^[a-zA-Z0-9_-]+$/.test(v);
+const reservedProfile = (homeOrigin: string): EstateCredentialProfile => {
+  if (!PERSON_HOMES.some(h => h.iss === homeOrigin)) throw Error('reserved_member_scope');
+  const original = memberProfile(homeOrigin);
+  const policy = { ...original.policy, assurance: 'estate-reserved-control', requiredEvidence: ['reserved-session'],
+    requests: original.policy.requests.filter(r => r.purpose === 'peer-verification') };
+  return { ...original, policy, pins: credentialProfileDigests(original.definition, policy) };
+};
+const reservedRow: EstateCredentialTypeRow = Object.freeze({
+  ...ESTATE_CREDENTIAL_TYPES.member, key: 'reserved', profile: reservedProfile,
+  holderRecord: 'credential.membership:reserved', holderFlag: 'reservedMembership',
+  holderRecordType: 'ap.home-reserved-membership.v2', ruleId: 'reserved-control-v2',
+  assurance: 'estate-reserved-control', evidenceKind: 'reserved-session', resource: 'EstateMembership/2',
+  build: (i: EstateCredentialInput) => memberBadge(i, reservedProfile(i.homeOrigin)) as unknown as Record<string, unknown>,
+  matches(vc: Record<string,unknown>, expected: EstateCredentialExpectation, pinned?: EstateCredentialPinned) {
+    const { definition, pins } = reservedProfile(expected.homeOrigin);
+    if (pinned && (credentialDigestOf(pinned.definition) !== pins.definitionDigest || pinned.policyDigest !== pins.policyDigest)) return false;
+    return ESTATE_CREDENTIAL_TYPES.member.matches(vc, expected, { definition, policyDigest: pins.policyDigest });
+  },
+  async evidence(order: EstateEvidenceOrder, ports: EstateEvidencePorts) {
+    try {
+      const evidence = order.evidence as Partial<{ kind: string; receipt: unknown }>;
+      if (orderOk(order) && evidence?.kind === 'reserved-session' && isReservedReceipt(evidence.receipt) &&
+          await ports.reserved?.(order) === true) return true as const;
+    } catch { /* The reserved policy has no fallback. */ }
+    return refuse('reserved_control_unverified');
+  },
+});
+export const estateCredentialType = (key: EstateIssuanceKey): EstateCredentialTypeRow => {
+  if (key === 'reserved') return reservedRow;
   if (!Object.hasOwn(ESTATE_CREDENTIAL_TYPES, key)) throw new TypeError('The estate does not issue that credential type');
   return ESTATE_CREDENTIAL_TYPES[key];
 };
 /** The row an issuance order or an authority facet names by its type id; null for anything the estate does not issue. */
-export const estateCredentialTypeById = (typeId: unknown): EstateCredentialTypeRow | null => {
+export const estateCredentialTypeById = (typeId: unknown, profile?: 'reserved'): EstateCredentialTypeRow | null => {
+  if (profile !== undefined) return profile === 'reserved' && typeId === memberNames.typeId ? reservedRow : null;
   const key = estateCredentialTypeKeyOf(typeId);
   return key ? ESTATE_CREDENTIAL_TYPES[key] : null;
 };
 export const ESTATE_CREDENTIAL_ROWS: readonly EstateCredentialTypeRow[] = Object.freeze(ESTATE_CREDENTIAL_TYPE_KEYS.map((k) => ESTATE_CREDENTIAL_TYPES[k]));
 
 /** The evidence an issuance of this row carries, from what the caller holds. Null when the caller holds none. */
-export function estateEvidenceFor(row: EstateCredentialTypeNames, held: { custody?: MembershipCustody; receipt?: string }): EstateEvidence | null {
+export function estateEvidenceFor(row: Pick<EstateCredentialTypeNames, 'evidenceKind'>, held: { custody?: MembershipCustody; receipt?: string }): EstateEvidence | null {
+  if (row.evidenceKind === 'reserved-session') return isReservedReceipt(held.receipt) ? { kind:'reserved-session', receipt:held.receipt } : null;
   if (row.evidenceKind === 'custody-session') return held.custody ? { kind: 'custody-session', custody: held.custody } : null;
   if (row.evidenceKind === 'mailbox-challenge') return isReceiptJws(held.receipt) ? { kind: 'mailbox-challenge', receipt: held.receipt } : null;
   return null;

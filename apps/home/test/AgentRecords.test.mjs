@@ -42,16 +42,16 @@ async function fixture(t) {
   await page.route('**/*',async route=>{
     const req=route.request();
     if (req.url()===origin+'/') return route.fulfill({contentType:'text/html',body:'<div id="root"></div>'});
-    if (req.url()!==origin+'/connect/private-agent' || req.method()!=='POST' ||
+    if (req.url()!==origin+'/a2a/interactions/'+agent+'/personal.record' || req.method()!=='POST' ||
       req.headers()['x-home-agent']!==agent || req.headers()['x-home-private']!=='reserved-v1') {
       errors.push('unexpected request '+req.url()); return route.abort();
     }
-    const cmd=req.postDataJSON(), {action,kind}=cmd;
+    const {command:cmd}=req.postDataJSON(), {action,kind}=cmd;
     calls.push(cmd);
     if (failure===action && remaining--===0) { failure=null; return route.fulfill({status:403}); }
     if (!records.has(kind)) records.set(kind,new Map());
     const items=records.get(kind);
-    const ok=data=>route.fulfill({json:{action,kind,...data}});
+    const ok=data=>route.fulfill({json:{op:'personal.record',result:{action,kind,...data}}});
     if (action==='list') return ok({records:[...items.values()].map(({id,title,revision})=>({id,title,revision}))});
     if (action==='get') return ok({record:items.get(cmd.id)});
     if (action==='save') {
@@ -77,9 +77,9 @@ async function fixture(t) {
     button:name=>page.getByRole('button',{name,exact:true})};
 }
 
-test('all six private editors create, read, edit and confirm deletion on mobile and desktop',async t=>{
+test('private collection editors create, read, edit and confirm deletion on mobile and desktop',async t=>{
   const {page,records,button,show}=await fixture(t);
-  for (const kind of ['profile','contact','note','task','memory','playbook']) {
+  for (const kind of ['contact','note','task','memory','playbook']) {
     if (kind==='task') await page.setViewportSize({width:1240,height:840});
     await show(kind);
     await button('New '+kind).click();
@@ -95,16 +95,13 @@ test('all six private editors create, read, edit and confirm deletion on mobile 
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     if (kind==='task') { await button('Mark complete').click(); await expect(button('Reopen task')).toBeVisible(); }
     await button('Back to list').click();
-    if (kind==='profile') await expect(button('New profile')).toHaveCount(0);
-    else {
-      if (kind==='task') {
-        await expect(page.getByText('Due 2028-02-29')).toBeVisible();
-        await expect(page.getByText('Done',{exact:true})).toBeVisible();
-      }
-      await page.getByLabel('Search titles').fill('missing');
-      await expect(button(title)).toHaveCount(0);
-      await button('Clear').click();
+    if (kind==='task') {
+      await expect(page.getByText('Due 2028-02-29')).toBeVisible();
+      await expect(page.getByText('Done',{exact:true})).toBeVisible();
     }
+    await page.getByLabel('Search titles').fill('missing');
+    await expect(button(title)).toHaveCount(0);
+    await button('Clear').click();
     await button(title).click();
     await button('Edit').click();
     await page.locator('form input').first().fill('Updated');
@@ -199,4 +196,25 @@ test('a partial restore stops, search opens only a listed ID, and stale results 
   await show('note',items[1].id);
   await expect(page.getByText(/no longer in your records/)).toBeVisible();
   assert.deepEqual(calls.filter(c=>c.action==='get').map(c=>c.id),[first.id]);
+});
+
+test('earlier profiles stay read-only and export their original data without rendering retired fields',async t=>{
+  const {page,records,button,show,calls}=await fixture(t);
+  for (const version of [1,2]) {
+    const fields={location:'Boulder',about:'Reader'};
+    if (version===1) Object.assign(fields,{pronouns:'old private text',timeZone:'old setting'});
+    const original={id:crypto.randomUUID(),revision:1,title:'Example',body:JSON.stringify({version,kind:'profile',fields})};
+    records.set('profile',new Map([[original.id,original]]));
+    await show('profile',original.id);
+    await expect(page.getByText('Reader',{exact:true})).toBeVisible();
+    await expect(page.getByText(/old private text|old setting|pronouns|time zone/i)).toHaveCount(0);
+    await expect(page.locator('input,textarea')).toHaveCount(0);
+    await expect(button('Edit')).toHaveCount(0);
+    await expect(button('Delete')).toHaveCount(0);
+    const event=page.waitForEvent('download');
+    await button('Download earlier profile').click();
+    const copy=JSON.parse(await readFile(await (await event).path(),'utf8'));
+    assert.deepEqual(copy.records,[original]);
+  }
+  assert.ok(calls.every(c=>['list','get'].includes(c.action)));
 });

@@ -1,9 +1,11 @@
 // A named, private RPC service of the estate runtime. The binding
 // cannot return a secret or sign caller-provided bytes. No public handler.
+import { personHomeAt } from '@ap-home/shared/person-access';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { chainedAuditSinkFor } from './audit-chain.js';
 import { custodyDerivationOpts, type AkcsEnv } from './akcs.js';
 import { deriveSubjectCustodian } from './custody-oidc.js';
+import { custodyIdentity } from './private-agent-principal.js';
 import { privateAgentCustodian } from './private-agent-custodian.js';
 import { principal, purpose, messageFor, privateSettings, type AccountService } from './private-agent-ap1.js';
 import { createPrivateAgentReader } from './private-agent-reader.js';
@@ -37,7 +39,7 @@ export async function ap1Signer(env: Env, raw: Subject) {
   if (!auditSink || !env.A2A_INTERNAL_MARKER?.trim() || !env.A2A_CUSTODY_ROOT_KEY ||
       env.A2A_KMS_BACKEND !== 'agentic-kms' || env.A2A_RELAYER_KMS_BACKEND !== 'agentic-kms')
     throw Error('private_custody_unavailable');
-  return deriveSubjectCustodian({ iss: 'email', sub: subject.hash }, env.A2A_CUSTODY_ROOT_KEY, {
+  return deriveSubjectCustodian(custodyIdentity(subject), env.A2A_CUSTODY_ROOT_KEY, {
     ...custodyDerivationOpts(env), auditSink, rotation: subject.rotation,
   });
 }
@@ -59,6 +61,8 @@ export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements Ac
       const subject = principal.parse(raw), intent = purpose.parse(input);
       const now = () => Math.floor(Date.now() / 1000);
       const settings = bound(this.env);
+      if (intent.kind === 'profile' && this.env.INTERACTIONS_SERVICE_SA?.toLowerCase() !== personHomeAt(settings.issuer, settings.chainId)?.issuer)
+        throw Error('private_profile_delegate');
       const digest = messageFor(subject, intent, now(), settings);
       const key = await ap1Signer(this.env, subject);
       const reader = this.#reader();
@@ -70,5 +74,16 @@ export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements Ac
           messageFor(subject, intent, now(), settings) !== digest) throw Error('private_signing_scope');
       return await key.sign(digest);
     } catch { throw Error('private_request_refused'); }
+  }
+}
+
+// Vault can check account state and the approved signature. This binding
+// cannot resolve identities, prepare deployment plans or sign anything.
+export class HomePrivateAgentProof extends WorkerEntrypoint<Env> {
+  state(input: Query<'state'>) {
+    return createPrivateAgentReader(this.env, bound(this.env)).state(input);
+  }
+  verify(input: Query<'verify'>) {
+    return createPrivateAgentReader(this.env, bound(this.env)).verify(input);
   }
 }

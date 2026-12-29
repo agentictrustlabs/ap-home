@@ -1,5 +1,6 @@
 // Browser orchestration for the real wallet (SIWE) connect → resolve → bootstrap
 // → PII, all against the live broker + the deployed demo-a2a worker (via /a2a).
+import { HOME_SIWE_STATEMENT } from '@ap-home/shared/private-agent';
 import { PRIVATE_AGENT_PATH, privateSignInEnabled, reservedSignIn, verificationStart } from './lib/private-sign-in';
 import { OWNER_CHOOSES_HOME_ROUTE, routeChange } from './lib/home-routing';
 import { accountMover, type GenerationReader } from './lib/account-generation';
@@ -52,7 +53,7 @@ import {
 import type { Address, Hex, AdvertisedCapabilityV1 } from '@agenticprimitives/types';
 import { getClient } from './lib/oidc-clients';
 import { fastPollMs } from './lib/fast-poll';
-import { encodeFunctionData, createPublicClient, http, keccak256, toBytes } from 'viem';
+import { encodeFunctionData, createPublicClient, http, keccak256, toBytes, stringToHex, getAddress } from 'viem';
 import { x402, computeMandateId, type PaymentMandate, type Hex32 } from '@agenticprimitives/payments';
 import { connectWallet, connectWalletAccounts, personalSign, rememberHomeEoa, recallHomeEoa, connectedAccountsSilent, rememberSessionCustodian, recallSessionCustodian } from './lib/wallet';
 import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
@@ -86,7 +87,7 @@ export type SiweOutcome =
   | { status: 'bootstrap'; address: Address }
   | { status: 'disambiguate' | 'rejected'; address?: Address; reason?: string };
 
-async function getNonce(): Promise<{ nonce: string; aud?: string }> {
+async function getNonce(): Promise<{ nonce: string; aud?: string; privateAvailable?: boolean }> {
   const r = await fetch('/connect/nonce');
   if (!r.ok) throw new Error('nonce fetch failed');
   return r.json();
@@ -96,17 +97,21 @@ async function getNonce(): Promise<{ nonce: string; aud?: string }> {
 export async function siweLogin(): Promise<SiweOutcome> {
   // Force the wallet account picker — siweLogin is the custodian-CHOOSING sign-in, so the admin picks which
   // account/custodian rather than silently defaulting to the wallet's active one (multi-custodian, spec 266).
-  const address = await connectWallet(true);
-  const { nonce, aud } = await getNonce();
+  const accountFirst = process.env.NEXT_PUBLIC_ACCOUNT_FIRST_HOME === '1';
+  const selected = await connectWallet(true, accountFirst);
+  const address = accountFirst ? getAddress(selected) : selected;
+  const { nonce, aud, privateAvailable } = await getNonce();
+  if (accountFirst && (!privateAvailable || aud !== AUD || !/^[0-9a-f]{32}$/.test(nonce)))
+    throw new Error('Could not confirm the estate sign-in request. Try again.');
   const message = buildMessage({
     domain: window.location.host,
     address,
     uri: window.location.origin,
     chainId: CHAIN_ID,
     nonce,
-    statement: 'Sign in to Agentic Connect — proving you control this wallet.',
+    statement: accountFirst ? HOME_SIWE_STATEMENT : 'Sign in to Agentic Connect — proving you control this wallet.',
   });
-  const signature = await personalSign(address, message);
+  const signature = await personalSign(address, accountFirst ? stringToHex(message) : message);
   const started = verificationStart();
   const r = await fetch('/connect/siwe', {
     method: 'POST',
@@ -118,6 +123,8 @@ export async function siweLogin(): Promise<SiweOutcome> {
   if (body.status === 'issued' && body.token) {
     return { status: 'issued', token: body.token, address, agent: (body.agent ?? address) as Address };
   }
+  if (body.status === 'bootstrap' && accountFirst)
+    throw new Error('Could not verify your agent. No account was deployed. Please retry.');
   if (body.status === 'bootstrap') return { status: 'bootstrap', address };
   return { status: (body.status as 'disambiguate' | 'rejected') ?? 'rejected', address, reason: body.reason };
 }

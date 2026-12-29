@@ -203,14 +203,14 @@ describe('Reserved agent barrier', () => {
 describe('Private action route', () => {
   it('reports only availability and keeps configuration failures distinct from legacy mode', async () => {
     const { ctx, gate, env } = fixture();
-    expect(await response(GET(), 200)).toEqual({ enabled: true });
+    expect(await response(GET(new Request(iss + path)), 200)).toEqual({ enabled: true, google: false });
     expect(gate.state).not.toHaveBeenCalled();
     delete env.PRIVATE_AGENT_GATE;
-    expect(await response(GET(), 200)).toEqual({ enabled: false });
+    expect(await response(GET(new Request(iss + path)), 200)).toEqual({ enabled: false });
     makeEnv.mockReturnValue({ PRIVATE_AGENT_GATE: {} });
-    await response(GET(), 503);
+    await response(GET(new Request(iss + path)), 503);
     makeEnv.mockImplementation(() => { throw Error('sensitive ' + session); });
-    await response(GET(), 503);
+    await response(GET(new Request(iss + path)), 503);
     await response(await POST(ctx().request), 503);
   });
 
@@ -220,13 +220,8 @@ describe('Private action route', () => {
     home.request.headers.set('cookie', '__Secure-ap_sid=ordinary; ' + cookie);
     expect(await response(await POST(home.request), 200)).toEqual(summary);
     expect(gate.act).toHaveBeenCalledExactlyOnceWith({ agent, session, iss, chainId, command: { action: 'summary' } });
-    for (const [input, output] of [
-      [approve, { action: 'delegate', record }], [read, { action: 'read', displayName: 'Ada' }], [withdraw, { action: 'withdraw' }],
-    ] as const) {
-      gate.act.mockResolvedValueOnce(output);
-      expect(await response(await privateAgentAction(selected(input)), 200)).toEqual(output);
-      expect(gate.act).toHaveBeenLastCalledWith({ agent, session, iss, chainId, command: input });
-    }
+    for (const input of [approve, read, withdraw]) await refused(await privateAgentAction(selected(input)));
+    expect(gate.act).toHaveBeenCalledTimes(1);
   });
 
   it('rejects invalid cookies, mixed agents, missing consent, unknown commands and overlong bodies before dispatch', async () => {
@@ -258,17 +253,8 @@ describe('Private action route', () => {
       gate.act.mockResolvedValueOnce({ ...summary, ...over });
       await refused(await privateAgentAction(selected({ action: 'summary' })));
     }
-    for (const raw of [null, { action: 'withdraw' }, { action: 'read', displayName: '  ' },
-      { action: 'read', displayName: 'Ada', session }, { action: 'read', displayName: 'Ada ' + session }]) {
-      gate.act.mockResolvedValueOnce(raw);
-      await refused(await privateAgentAction(selected(read)));
-    }
-    for (const over of [{ delegate: hex('de', 20) }, { expires: now }, { expires: now + 901 }, { grant: session }]) {
-      gate.act.mockResolvedValueOnce({ action: 'delegate', record: { ...record, ...over } });
-      await refused(await privateAgentAction(selected(approve)));
-    }
     gate.act.mockRejectedValueOnce(Error('sensitive ' + session));
-    await refused(await privateAgentAction(selected(withdraw)));
+    await refused(await privateAgentAction(selected({ action: 'summary' })));
   });
 
   it('clears the cookie on a valid logout request and confirms only an exact acknowledgement', async () => {
@@ -293,19 +279,11 @@ describe('Private personal record commands', () => {
   const get = { action: 'get', kind, id };
   const list = { action: 'list', kind };
   const remove = { action: 'remove', kind, id, revision: 1 };
-  const stored = { ...note, revision: 1 };
-  const meta = { id, title: note.title, revision: 1 };
-
-  it('permits bounded saves and only owner-selected commands and exact replies', async () => {
+  it('refuses even well-formed record requests outside the person agent', async () => {
     const { gate, selected } = fixture();
-    for (const [query, answer] of [
-      [save, { action: 'save', kind, record: stored }], [get, { action: 'get', kind, record: stored }],
-      [list, { action: 'list', kind, records: [meta] }], [remove, { action: 'remove', kind, id }],
-    ] as const) {
-      gate.act.mockResolvedValueOnce(answer);
-      expect(await response(await privateAgentAction(selected(query)), 200)).toEqual(answer);
-      expect(gate.act).toHaveBeenLastCalledWith({ iss, chainId, agent, session, command: query });
-    }
+    for (const query of [save, get, list, remove, { ...save, record: { ...note, body: 'short' } }])
+      await refused(await privateAgentAction(selected(query)));
+    expect(gate.act).not.toHaveBeenCalled();
   });
 
   it('rejects cross-agent access, paths, padded payloads and oversize Unicode before dispatch', async () => {
@@ -319,18 +297,5 @@ describe('Private personal record commands', () => {
       ' '.repeat(1024) + JSON.stringify(list), ' '.repeat(200 * 1024) + JSON.stringify(save),
     ]) await refused(await privateAgentAction(selected(query)));
     expect(gate.act).not.toHaveBeenCalled();
-  });
-
-  it('withholds incorrect identifiers, extra fields, mismatched contents and false revision acknowledgments', async () => {
-    const { gate, selected } = fixture();
-    for (const [query, answer] of [
-      [save, { ...save, record: { ...stored, revision: 3 } }], [save, { ...save, record: { ...stored, body: 'changed' } }],
-      [get, { action: 'get', kind: 'contact', record: stored }], [get, { action: 'get', kind, record: { ...stored, id: crypto.randomUUID() } }],
-      [list, { ...list, records: [stored] }], [list, { ...list, records: [meta, meta] }],
-      [remove, { action: 'remove', kind, id: crypto.randomUUID() }],
-    ] as const) {
-      gate.act.mockResolvedValueOnce(answer);
-      await refused(await privateAgentAction(selected(query)));
-    }
   });
 });

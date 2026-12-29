@@ -7,7 +7,7 @@ import { workerNames } from './declaration.mts';
 /** The steps an existing estate may take. None makes a tenant, a store, a Home, an agent account or a town row. */
 export const EXISTING_ESTATE_STEPS = new Set([
   'release-bindings', 'issuer', 'issuer-vault-key', 'issuer-types', 'issuer-host', 'issuer-pins', 'issuer-enrol', 'issuer-founded', 'issuer-operator',
-  'issuance-approver', 'issuance-standing', 'issuance-workers', 'mailbox-challenge', 'publication-keys', 'release-signer', 'issuance-signer', 'signing-route',
+  'issuance-approver', 'issuance-standing', 'reserved-standing', 'issuance-workers', 'mailbox-challenge', 'publication-keys', 'release-signer', 'issuance-signer', 'signing-route',
 ]);
 
 export interface ExistingEstate { names: ReturnType<typeof workerNames>; tenant: string; deployment: string; hosts: { runtime: string; vault: string; edge: string; homeMcp: string } }
