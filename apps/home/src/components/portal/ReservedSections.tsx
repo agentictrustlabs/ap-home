@@ -1,9 +1,11 @@
 'use client';
 // Keep the same page hierarchy without mounting deployed-only readers.
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useSession } from '../../context/session';
+import { requestPerson } from '../../home/person-request';
 import type { ReservedSession } from '../../home/private-sign-in';
 import { CHAIN_ID } from '../../lib/chain';
-import { Button, Card, KeyValue, List, Meta, Row, Section, Toolbar } from '../../ui';
+import { Button, Card, ErrorNote, KeyValue, LinkButton, List, Meta, Row, Section, Toolbar } from '../../ui';
 import { Panel } from '../../ui/panel';
 import { PrivateAgentActions } from '../PrivateAgentActions';
 import { FingerprintIcon, ShieldIcon, HistoryIcon, LinkIcon, LockIcon } from '../shared/Icons';
@@ -55,25 +57,93 @@ export function ReservedCredentials({ session, membershipEnabled }: Props & { me
   </SectionShell>;
 }
 
+// Checking access must never open the profile. Keep withdrawal available even
+// when the chain reader cannot verify status. Profile owns the approval flow.
+function ProfileAccess({ session: { agent, method, expires } }: Props) {
+  const { refreshPersonName } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function run(op: 'profile.status' | 'profile.disable') {
+    if (pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    setBusy(true);
+    setConfirm(false);
+    setNotice('');
+    setError('');
+    try {
+      const result = await requestPerson(agent, { op }, request.signal);
+      if (request.signal.aborted) return;
+      if (!('op' in result) || result.op !== op || !expires || expires * 1000 <= Date.now() ||
+          (result.enabled && result.expires !== expires)) throw Error('profile_status');
+      if (op === 'profile.disable') {
+        void refreshPersonName(null);
+        setNotice('Profile access turned off for this session. Your saved details stay in your vault.');
+      } else {
+        setNotice(result.enabled
+          ? 'At the last check, Home had profile access until ' + new Date(expires * 1000).toLocaleTimeString() + '.'
+          : 'At the last check, profile access was off.');
+      }
+    } catch {
+      setError(op === 'profile.disable' ? 'Home could not confirm that access ended. Try again or sign out.'
+        : 'Could not check profile access. You can still turn it off.');
+    } finally {
+      pending.current = null;
+      setBusy(false);
+    }
+  }
+
+  return <Section title="Profile access">
+    <Card>
+      <p>Home can read and save your profile in your vault with permission for this session.
+        {' '}{method === 'email' || method === 'google'
+          ? 'Opening Profile can enable access automatically. After you turn it off, you choose whether to enable it again.'
+          : 'Open Profile to approve access with your wallet or passkey.'}</p>
+      {confirm ? <>
+        <p>Turn off profile access for this session? Workspace access and display name grants will stay unchanged.</p>
+        <Toolbar>
+          <Button variant="danger" onClick={() => void run('profile.disable')}>Confirm turn off</Button>
+          <Button onClick={() => setConfirm(false)}>Cancel</Button>
+        </Toolbar>
+      </> : <Toolbar>
+        <Button disabled={busy} onClick={() => void run('profile.status')}>Check profile access</Button>
+        <Button disabled={busy} onClick={() => setConfirm(true)}>Turn off profile access</Button>
+        <LinkButton href="/profile">Open Profile</LinkButton>
+      </Toolbar>}
+      {busy && <p role="status">Checking with Home…</p>}
+      {notice && <p role="status">{notice}</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </Card>
+  </Section>;
+}
+
 export function ReservedGrants({ session, personName }: Props & { personName?: string }) {
-  return <SectionShell title="Grants" description={grantsDescription}>
-    <Unavailable>
-      <Section title="Grants issued">
-        <p>Viewing and revoking on-chain grants requires account deployment.</p>
-        <Button size="sm" disabled>Revoke</Button>
-      </Section>
-    </Unavailable>
+  return <SectionShell title="Grants" description="Manage profile access, workspace sessions and one-time display name grants before deployment.">
+    <Section title="Workspace access">
+      <List><Row href="/workspace-access" title="Manage workspace access"
+        meta="Review active workspace sessions and withdraw access. Completed actions stay in place." /></List>
+    </Section>
+    <ProfileAccess key={session.agent + '/' + session.method + '/' + session.expires} session={session} />
     {session.method !== 'email' && <Unavailable>
       <Section title="Share your display name">
         <p>Issuing a display name grant requires an email sign-in. You can still use a grant below.</p>
         <Button disabled>Review grant</Button>
       </Section>
     </Unavailable>}
-    <PrivateAgentActions method={session.method} agent={session.agent} defaultName={personName} />
+    <PrivateAgentActions key={session.expires} method={session.method} agent={session.agent} defaultName={personName} />
     <Unavailable>
+      <Section title="On-chain grants">
+        <p>Home shows on-chain grants and their revocation controls after deployment.</p>
+        <Button size="sm" disabled>Revoke</Button>
+      </Section>
       <div className="dash-section" style={{ marginTop: '1.5rem' }}>
         <h2><LinkIcon size={16} /> Your delegations</h2>
-        <p>Viewing delegations to and from organizations requires account deployment.</p>
+        <p>Home shows delegations to and from organizations after deployment.</p>
         <List><Row title="Granted by you" /><Row title="Received by your organizations" /></List>
       </div>
     </Unavailable>
@@ -95,7 +165,7 @@ export function ReservedSecurity({ session }: Props) {
     <Panel title="This section" icon={<LockIcon size={18} />} state="ready" testId="sec-pages">
       <List>
         <Unavailable><Row title="Sign-in" meta="Changing sign-in methods and recovery settings requires deployment." side={<FingerprintIcon size={16} />} /></Unavailable>
-        <Row href="/grants" title="Grants" meta={session.method === 'email' ? 'Share your display name, withdraw a grant or use one you received.' : 'Use a grant you received.'} side={<ShieldIcon size={16} />} />
+        <Row href="/grants" title="Grants" meta="Manage profile and workspace access or use a display name grant." side={<ShieldIcon size={16} />} />
         <Unavailable><Row title="Connected" meta="Connecting other accounts and apps requires deployment." side={<LinkIcon size={16} />} /></Unavailable>
         <Unavailable><Row title="Vault key" meta="Managing the key that protects your records requires deployment." side={<LockIcon size={16} />} /></Unavailable>
       </List>

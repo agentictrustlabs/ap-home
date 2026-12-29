@@ -38,6 +38,15 @@ function GrantActions({ agent, method, defaultName, verifiedInitialGrants }: Pro
     verifiedInitialGrants?.filter(g => g.expires > seconds()));
   const [recipient, setRecipient] = useState(''), [review, setReview] = useState('');
   const [name, setName] = useState(defaultName ?? '');
+  const priorName = useRef(defaultName);
+  useEffect(() => {
+    // Drop a profile suggestion when access ends. Preserve a name the owner typed.
+    if (priorName.current && name === priorName.current && defaultName !== priorName.current) {
+      setReview('');
+      setName('');
+    }
+    priorName.current = defaultName;
+  }, [defaultName, name]);
   const [owner, setOwner] = useState(''), [grant, setGrant] = useState(''), [remove, setRemove] = useState('');
   const [display, setDisplay] = useState(''), [notice, setNotice] = useState(''), [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -124,7 +133,7 @@ function GrantActions({ agent, method, defaultName, verifiedInitialGrants }: Pro
         </form>}
       </Card>
     </Section>}
-    {canShare && <Section title="Your grants" aside={<Button size="sm" disabled={busy} onClick={() => void refresh()}>Refresh</Button>}>
+    {canShare && <Section title="Display name grants you issued" aside={<Button size="sm" disabled={busy} onClick={() => void refresh()}>Refresh</Button>}>
       {grants?.length === 0 && <p>No active grants.</p>}
       {!!grants?.length && <p>Share these details privately. The recipient can use <a href={PRIVATE_AGENT_PATH}>private sign-in</a>.</p>}
       {grants?.map(g => <Card key={g.grant}>
@@ -148,8 +157,8 @@ function GrantActions({ agent, method, defaultName, verifiedInitialGrants }: Pro
         </form>
       </details>
     </Section>}
-    <Section title="Use a grant">
-      <p>Paste the owner’s address and grant ID from your private conversation. Reading the display name uses the grant.</p>
+    <Section title="Use a display name grant">
+      <p>Paste the owner’s address and grant ID from your private conversation. Home checks the grant when you read the name. This uses its only read.</p>
       <Card>
         {display ? <>
           <KeyValue rows={[['Display name', <bdi>{display}</bdi>]]} />
