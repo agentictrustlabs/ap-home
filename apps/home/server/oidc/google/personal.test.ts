@@ -9,11 +9,13 @@ import { sha256, stringToHex, type Hex } from 'viem';
 
 vi.mock('../../../src/lib/chain', async (orig) => ({ ...await orig<typeof import('../../../src/lib/chain')>(), CHAIN_ID: 3432073 }));
 vi.mock('@agenticprimitives/connect-auth/google', async (orig) => ({ ...await orig<typeof import('@agenticprimitives/connect-auth/google')>(), completeLogin: vi.fn() }));
+vi.mock('../../_lib/retired-facet', () => ({ retiredFacet: vi.fn() }));
 vi.mock('../../_lib/kms-resolve', () => ({ resolveKmsAgent: vi.fn() }));
 vi.mock('@agenticprimitives/connect', { spy: true });
 import { completeLogin } from '@agenticprimitives/connect-auth/google';
 import { generateBrokerKeypair, mintAgentSession } from '@agenticprimitives/connect';
 import { resolveKmsAgent } from '../../_lib/kms-resolve';
+import { retiredFacet } from '../../_lib/retired-facet';
 import { openPrivateAgent } from '../../_lib/private-agent';
 import { onRequestGet as start } from './start';
 import { personalGoogleConfigured } from './personal';
@@ -159,7 +161,8 @@ it('rejects missing or unverified identity, conflicting custody, wrong chain and
   expect(resolveKmsAgent).not.toHaveBeenCalled();
   verified();
   for (const [name, value] of [['rotation:', '1'], ['rotation:', 'bad'], ['facet:oidc:', '{'], ['facet:oidc:', '[]'],
-    ['facet:oidc:', JSON.stringify([{ agent: agentId.replace('111', '222'), ref: 'kv-oidc', assurance: 'asserted' }])]] as const) {
+    ['facet:oidc:', JSON.stringify([{ agent: 'someone', ref: 'kv-oidc', assurance: 'asserted' }])],
+    ['facet:oidc:', JSON.stringify([{ agent: agentId, ref: 'other', assurance: 'asserted' }])]] as const) {
     rows.set(name + key, value);
     expect((await (await attempt()).finish()).status).toBe(403);
     rows.delete(name + key);
@@ -170,6 +173,36 @@ it('rejects missing or unverified identity, conflicting custody, wrong chain and
   expect((await (await attempt()).finish()).status).toBe(403);
   expect(open).not.toHaveBeenCalled();
   noWrites();
+});
+
+const older = agentId.replace('111', '222');
+const linkedTo = (...agents: string[]) => rows.set('facet:oidc:' + key, JSON.stringify(agents.map(a => ({ agent: a, ref: 'kv-oidc', assurance: 'asserted' }))));
+const accountStates = (old: 'absent' | 'reserved' | 'deployed') =>
+  state.mockImplementation(async q => agentId.endsWith(q.agent) ? 'absent' : old);
+
+it.each([
+  ['an address nobody ever used', 'absent', false, older],
+  ['a home on the replaced contracts', 'deployed', true, older],
+  ['an account on a chain this Home no longer serves', 'reserved', false, toCanonicalAgentId(84532, agent)],
+] as const)('opens the current account when an older sign-in recorded %s', async (_name, status, retired, link) => {
+  linkedTo(link);
+  accountStates(status);
+  vi.mocked(retiredFacet).mockResolvedValue(retired);
+  const response = await (await attempt()).finish();
+  expect(response.status).toBe(200);
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ agent }));
+  expect(mintAgentSession).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['a live home', 'deployed', false], ['a home the chain could not answer for', 'deployed', 'unreadable'],
+  ['another private account', 'reserved', false],
+] as const)('still refuses a Google account linked to %s, even after an unusable one', async (_name, status, retired) => {
+  linkedTo(toCanonicalAgentId(84532, agent), older);
+  accountStates(status);
+  vi.mocked(retiredFacet).mockResolvedValue(retired);
+  expect((await (await attempt()).finish()).status).toBe(403);
+  expect(open).not.toHaveBeenCalled();
 });
 
 it('cannot enroll a private user through the existing unmarked Google flow or the ordinary POST broker', async () => {

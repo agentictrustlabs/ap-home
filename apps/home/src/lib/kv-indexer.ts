@@ -112,6 +112,11 @@ export async function recordOidcFacet(
   await appendLink(kv, oidcKey(iss, sub), { agent, assurance: 'asserted', ref: 'kv-oidc' });
 }
 
+/** Retire an (iss,sub)->agent link by tombstone (the history stays). */
+export async function unlinkOidcFacet(kv: KvLike, iss: string, sub: string, agent: CanonicalAgentId): Promise<boolean> {
+  return tombstoneLink(kv, oidcKey(iss, sub), agent, 'kv-oidc');
+}
+
 // ── Email login facet (login-grade, asserted — structurally identical to the OIDC facet) ──────────
 // Email proves inbox control, never on-chain custody. The KEY is SHA-256(normalized email) — the raw
 // address is NEVER stored (privacy; the facet is a login pointer, not PII). `enroll.ts` rejects a
