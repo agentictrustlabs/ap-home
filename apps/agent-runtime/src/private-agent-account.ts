@@ -55,6 +55,7 @@ export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements Ac
   describe(input: Query<'describe'>) { return this.#reader().describe(input); }
   verify(input: Query<'verify'>) { return this.#reader().verify(input); }
   verifyAt(input: Query<'verify'>) { return this.#reader().verifyAt!(input); }
+  verifyPairAt(first: Query<'verify'>, second: Query<'verify'>) { return this.#reader().verifyPairAt!(first, second); }
   async workspaceInvitation(input: WorkspaceInvitationQuery) {
     try {
       const q = workspaceInvitationQuery.parse(input);
