@@ -24,6 +24,23 @@ Open **Ask** from Today. Ask “What can you help me with?” to see the approve
 
 Try “Create a task to review the agenda” or “Save a note about Friday’s planning session.” Review the exact proposed item before confirming. The confirmation is single use and expires within five minutes. After an uncertain response, check Work or Library before trying again. An encrypted proposal can remain in Vault after the confirmation has expired. Private Ask cannot send a message, share a credential, grant access or deploy an account.
 
+## What carries over when the smart account is deployed
+
+Deploy the reserved plan for the **same agent address on the same chain**. The deployment creates the account code. It does not change the credential subject or rewrite a signed document. A different address, another chain or a different DID method is a different subject for this purpose. If the address on the approval screen changes, stop and check the enrollment before continuing.
+
+| Item | What happens after deployment |
+|---|---|
+| Profile saved through the person A2A profile editor | Home can read and edit the same encrypted profile after a fresh custody check and Vault key authorization. |
+| Personal notes, tasks, contacts, memories, playbook drafts, earlier profile copies and settings | Sign in again as the same agent and open **Records → Records from before deployment**. The archive supports viewing and downloading. There is no automatic transfer into the editable collections. |
+| Imported credential file | The archive preserves the original bytes. **Unverified** describes what that screen has checked. It does not report a failed issuer signature. |
+| Issued credential for the same agent | A verifier checks the original issuer proof, subject, allowed policy, validity period and current suspension or revocation information. Deployment alone does not require reissuance. A credential conditional on a current fact may need new evidence. |
+| Presenting that credential to another app | Use a fresh challenge. The verifier checks current control of the deployed account. Earlier proof of control does not establish current control after a change of custodian. |
+| Session, Ask confirmation and temporary grants | The undeployed path closes. Sign in again and authorize the operations required by the deployed app. A previous approval cannot execute a new request. |
+
+The [local Home integration test](../../apps/agent-runtime/test/private-agent-integration.test.ts) deploys a disposable account and reads back a signed event credential and a confirmed note. The [Vault tests](../../apps/vault/test/private-agent-storage.test.ts) reopen the encrypted profile through a fresh key binding. Separate Layer 0 tests in `packages/chain-state-viem/test/integration/private-batches.test.ts` present the same church membership credential after deployment and passkey rotation. These checks cover specific fixtures. They do not establish eligibility for AP1 Estate Member or universal verifier compatibility.
+
+See [ERC-6492](https://eips.ethereum.org/EIPS/eip-6492) for how a verifier handles deployment and [VC Data Model 2.0](https://www.w3.org/TR/vc-data-model-2.0/#status) for status information.
+
 ## Release boundaries
 
 The [personal Home](../../specs/470-agent-home-portal.md) session can manage encrypted [owner records](../../specs/470-private-home-records.md), read its own summary, sign out and exercise the scoped display-name grant. A profile and preferences each have one live record. Each other collection has up to 50 records with a 32 KiB body limit. Personal contacts are private entries and playbooks are drafts. After deployment, the same agent can access the read-only archive in **Records** with a current custody-grade session.
@@ -45,6 +62,32 @@ Personal collections and the single-read grant use `personal.record` and `person
 On the existing pilot deploy the compatible private service in `apps/agent-runtime/wrangler.private-agent.toml` first. Keep it unaddressable over HTTP. Deploy the runtime with `PERSON_ACCESS` targeting `PersonAccessGate`, then Vault with `PRIVATE_AGENT_ACCOUNT` targeting the runtime's `HomePrivateAgentProof`, then Home. Verify named entrypoints and the existing service bindings at each step. The private service depends on the original account and Vault entrypoints. It has two named service bindings and a SQLite Durable Object. Use the AP1 release declaration and mailbox receipt settings when building Home. Verify the existing services, estate build inputs, issuer and account configuration before promoting the build. Check the deployed Home’s `/connect/private-agent` for the enablement flag and exercise real sign-in separately.
 
 For a repair, preserve the private ledger, enrollment digests, grant withdrawals, vault objects and key references. Keep the Home binding and required flag together. Rolling Home back to a pre-pilot build after enrollment could send a reserved agent through automatic deployment. Use a gate-aware build and keep sign-in unavailable on an uncertain state until verified. Never copy session cookies, email codes, person identifiers or credential bodies into release records.
+
+## Person Ask release on 28 December 2026
+
+AP1 development release at `cba8bfab`. Home was built from `fdc5ad18`. The only subsequent change was the local account transition test.
+
+| Worker | Active version at verification |
+|---|---|
+| Home | `df02cded-6859-4da1-a4df-ffc4c39c756e` |
+| Runtime | `4d68c1cf-2b7d-471e-8216-d9b40b062379` |
+| Private gate | `8b0c627c-db43-4478-886b-fa9013b3b14f` |
+| Vault | `d6b0d32a-edeb-4f7a-b821-baf31f85df92` |
+
+A Chromium test used a disposable EOA with a MetaMask-compatible provider and two real sign-in signatures. Today opened in 10.2 seconds and 5.8 seconds. The address stayed the same with no code on chain. No transaction was submitted. A separate redirect test reached the Google login page with the registered callback and PKCE.
+
+| Live turn | Observed time |
+|---|---|
+| Identify Person Steward and available actions | 4.2 s |
+| Count saved credential copies | 7.8 s |
+| Prepare a Work task and confirm it | 6.3 s and 5.7 s |
+| Prepare a Library note and confirm it | 5.3 s and 5.7 s |
+| Identify the meeting day from the selected note | 7.4 s |
+| Answer a general planning question | 5.9 s |
+
+The agent declined a send request. Replaying a confirmation returned HTTP 403. Both records were absent before confirmation, survived sign-out and reauthentication and were removed at the end of the check. The times are single observations. No real account was deployed in this live test.
+
+The app suites passed 3,502 runtime, 582 Vault and 2,079 Home tests. All 27 focused browser and transport checks passed. The Layer 0 account control, private authentication and private batch fixtures passed 27 tests. Four pre-existing repository checks for public links, invitation audit, unknown balances and Home KV allowlist still reported the same findings as the baseline. The development deployment used the owner-requested AP1 override. This release supplies no production readiness claim.
 
 ## Automatic profile access on AP1
 
