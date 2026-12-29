@@ -69,6 +69,21 @@ it.each(['email', 'google'] as const)('a person with no deployed account (%s) ap
   cleanup.forEach(x => x());
 });
 
+it('lets a person back into an app they already allowed, for the time they gave it, and not once they stop it', async t => {
+  const f = station(t), me = await f.visit(), again = () => me.ask({ op: 'continue', client_id });
+  expect(await again()).toBeNull(); // never allowed: ask
+  const ok = await me.approve();
+  expect(await again()).toEqual({ ...ok, op: 'continue' }); // the same permission, with the same end
+  expect(await me.ask({ op: 'continue', client_id: 'other-app' })).toBeNull();
+  // On the last day the person is asked again.
+  const left = (seconds: number) => f.db.prepare('UPDATE private_agent_apps SET expires=?').run(Math.floor(Date.now() / 1000) + seconds);
+  left(86400 + 30); expect(await again()).toMatchObject({ ref: ok.ref });
+  left(86400 - 30); expect(await again()).toBeNull();
+  left(APP_ACCESS_SECONDS);
+  await me.ask({ op: 'withdraw', client_id });
+  expect(await again()).toBeNull();
+});
+
 it('stops at once when the person says stop, even with the chain and the vault down', async t => {
   const f = station(t), me = await f.visit(), ok = await me.approve();
   const chain = vi.spyOn(f.service, 'state').mockRejectedValue(Error('down'));

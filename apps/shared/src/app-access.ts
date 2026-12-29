@@ -19,6 +19,8 @@ const folder = appClientId;
 export const APP_ACCESS_SECONDS = 7 * 24 * 60 * 60;
 /** How far an app's signed request may be from the gate's clock. */
 export const APP_REQUEST_SECONDS = 60;
+/** A permission with less than this left is asked for again, so nobody is signed out minutes after signing in. */
+export const APP_CONTINUE_SECONDS = 24 * 60 * 60;
 export const APP_RECORDS_MAX = 600;
 export const APP_REQUESTS_PER_MINUTE = 240;
 
@@ -50,6 +52,8 @@ export const appAccessCommand = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('prepare'), ...session, client_id: appClientId }),
   z.strictObject({ op: z.literal('approve'), ...session, client_id: appClientId, nonce: hash,
     signature: z.string().max(4098).regex(/^0x(?:[a-f0-9]{2})+$/).transform(x => x as Hex).optional() }),
+  // Sign in again under a permission the person already gave. It gives nothing new and does not extend it.
+  z.strictObject({ op: z.literal('continue'), ...session, client_id: appClientId }),
   z.strictObject({ op: z.literal('list'), ...session }),
   z.strictObject({ op: z.literal('withdraw'), ...session, client_id: appClientId }),
 ]);
@@ -58,6 +62,7 @@ export type AppAccessQuery = z.infer<typeof appAccessQuery>;
 export const appAccessReply = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('prepare'), name: z.string(), grant: appAccessGrant, digest: hash }),
   z.strictObject({ op: z.literal('approve'), ref: hash, client_id: appClientId, app: addr, owner: addr, expires: time }),
+  z.strictObject({ op: z.literal('continue'), ref: hash, client_id: appClientId, app: addr, owner: addr, expires: time }),
   z.strictObject({ op: z.literal('list'), owner: addr,
     apps: z.array(z.strictObject({ client_id: appClientId, name: z.string().nullable(), expires: time })).max(32) }),
   z.strictObject({ op: z.literal('withdraw') }),

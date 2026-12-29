@@ -68,7 +68,7 @@ test('the apps a person allows before deployment reach the private credential', 
   const inspect = (path, method = 'POST', marker = 'reserved-v1') => scopePersonCookie(new Request('https://home.example' + path, {
     method, headers: { cookie: 'ordinary=one; ' + person, 'x-home-private': marker },
   })).headers.get('cookie');
-  for (const op of ['prepare', 'approve', 'list', 'withdraw']) {
+  for (const op of ['prepare', 'approve', 'continue', 'list', 'withdraw']) {
     assert.equal(inspect('/connect/app-access/' + op), person);
     assert.doesNotMatch(inspect('/connect/app-access/' + op, 'GET'), /secret/);
     assert.doesNotMatch(inspect('/connect/app-access/' + op, 'POST', 'other'), /secret/);

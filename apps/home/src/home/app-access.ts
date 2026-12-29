@@ -7,7 +7,7 @@ import { forgetAppRequest } from '../lib/app-return';
 import type { ReservedSession } from './private-sign-in';
 
 const fail = (): never => { throw Error('app_access_unavailable'); };
-async function ask(op: 'prepare' | 'approve' | 'list' | 'withdraw', agent: Hex, body: object = {}): Promise<Record<string, unknown>> {
+async function ask(op: 'prepare' | 'approve' | 'continue' | 'list' | 'withdraw', agent: Hex, body: object = {}): Promise<Record<string, unknown>> {
   const r = await fetch('/connect/app-access/' + op, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     headers: { 'content-type': 'application/json', [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN, 'x-home-agent': agent },
@@ -42,10 +42,16 @@ async function sign(grant: AppAccessGrant, digest: Hex): Promise<Hex | undefined
 
 /** Approve and return the address that opens the app signed in. */
 export async function allowApp(session: ReservedSession, path: string, review: AppReview): Promise<string> {
-  const { grant, digest } = review, asked = new URLSearchParams(path.slice(2));
+  const { grant, digest } = review;
   const signature = await sign(grant, digest);
-  const { redirect } = await ask('approve', session.agent, { request: path, nonce: grant.nonce, ...(signature && { signature }) });
-  const back = new URL(String(redirect)), to = new URL(asked.get('redirect_uri')!);
+  return returnTo(path, await ask('approve', session.agent, { request: path, nonce: grant.nonce, ...(signature && { signature }) }));
+}
+/** The same, under a permission given before and still running. Throws when there is none: then the person is asked. */
+export const continueApp = async (session: ReservedSession, path: string): Promise<string> =>
+  returnTo(path, await ask('continue', session.agent, { request: path }));
+
+function returnTo(path: string, { redirect }: Record<string, unknown>): string {
+  const asked = new URLSearchParams(path.slice(2)), back = new URL(String(redirect)), to = new URL(asked.get('redirect_uri')!);
   if (back.origin !== to.origin || back.pathname !== to.pathname || back.searchParams.get('state') !== asked.get('state') ||
       !back.searchParams.get('code')) return fail();
   forgetAppRequest();

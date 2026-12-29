@@ -29,6 +29,7 @@ async function fixture() {
   const replies: Record<string, unknown> = {
     prepare: { op: 'prepare', name: 'Seed Bible Reader', grant, digest: appAccessDigest(grant as never) },
     approve: { op: 'approve', ref, client_id: client.client_id, app: key, owner: agent, expires },
+    continue: { op: 'continue', ref, client_id: client.client_id, app: key, owner: agent, expires },
     list: { op: 'list', owner: agent, apps: [] }, withdraw: { op: 'withdraw' },
   };
   const apps = vi.fn(async ({ command }: { command: { op: string } }) => replies[command.op]);
@@ -69,6 +70,15 @@ it('signs the app in with an account marked as not deployed, once, and gives it 
   await getServer(f.env);
   for (const route of ['friend-invite', 'findable'] as const)
     expect(await personFromBearer(new Request(iss + '/', { headers: { host, authorization: 'Bearer ' + out.id_token } }), f.env, { apps: 'listed', route })).toBeNull();
+});
+
+it('signs a person back in to an app they already allowed, and refuses when the gate finds no permission', async () => {
+  const f = await fixture(), res = await f.send('continue', { request: f.path() });
+  expect(res.status).toBe(200);
+  expect(new URL((await res.json() as { redirect: string }).redirect).searchParams.get('code')).toBeTruthy();
+  expect((await f.send('continue', { request: f.path({ redirect_uri: 'https://other.example/' }) })).status).toBe(403);
+  f.replies.continue = null;
+  expect((await f.send('continue', { request: f.path() })).status).toBe(403);
 });
 
 it('refuses a request its registration does not allow, before the gate is asked', async () => {

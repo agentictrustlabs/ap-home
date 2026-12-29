@@ -1,5 +1,5 @@
 // Spec 471 step 2 — an app for a person whose account is not deployed.
-//   POST /connect/app-access/{prepare|approve|list|withdraw}
+//   POST /connect/app-access/{prepare|approve|continue|list|withdraw}
 // Only the person's own private Home session, from this origin. The gate checks the permission; this module checks that
 // the app's request is one its registration allows, and hands the app a sign-in through the ordinary one-use code.
 import { newAuthCode } from '@agenticprimitives/connect';
@@ -38,7 +38,7 @@ async function registered(env: FnContext['env'], path: unknown) {
 export async function appAccess(ctx: Pick<FnContext, 'request' | 'env'>): Promise<Response> {
   try {
     const { request, env } = ctx, url = new URL(request.url), gate = env.PRIVATE_AGENT_GATE;
-    const op = /^\/connect\/app-access\/(prepare|approve|list|withdraw)$/.exec(url.pathname)?.[1];
+    const op = /^\/connect\/app-access\/(prepare|approve|continue|list|withdraw)$/.exec(url.pathname)?.[1];
     if (!op || !gate?.apps || request.method !== 'POST' || url.search || !isAllowedIssuerHost(url.host, env) ||
         resolveOrigin(request, env) !== url.origin || !privateScope(ctx)) return refused();
     const values = (request.headers.get('cookie') ?? '').split(';').map(v => v.trim()).filter(v => v.startsWith(cookie));
@@ -49,8 +49,9 @@ export async function appAccess(ctx: Pick<FnContext, 'request' | 'env'>): Promis
     if (raw.length > 16_384) return refused();
     const { request: path, ...body } = JSON.parse(raw) as Record<string, unknown>;
     if ('agent' in body || 'session' in body || 'op' in body) return refused();
-    const asked = op === 'prepare' || op === 'approve' ? await registered(env, path) : null;
-    if ((op === 'prepare' || op === 'approve') && !asked) return refused();
+    const forApp = op === 'prepare' || op === 'approve' || op === 'continue';
+    const asked = forApp ? await registered(env, path) : null;
+    if (forApp && !asked) return refused();
     const query = appAccessQuery.parse({ iss: url.origin, chainId: CHAIN_ID,
       command: { op, agent, session, ...body, ...(asked && { client_id: asked.client.client_id }) } });
     const result = appAccessReply.parse(await gate.apps(query));

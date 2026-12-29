@@ -1,5 +1,5 @@
 'use client';
-import { PRIVATE_AGENT_PATH, homeSignInOptions } from '../../lib/private-sign-in';
+import { PRIVATE_AGENT_PATH, homeSignInOptions, offersGoogle } from '../../lib/private-sign-in';
 import { HomeFooter } from '../shared/HomeFooter';
 import { WorkingBar } from './WorkingBar';
 // Full-bleed entry experience shown by the portal gate when NOT authed (or mid relying-app
@@ -709,13 +709,13 @@ function NameStart({ onStart, enrollApi, reason }: { onStart: (name: string, exi
 // configured) — one button per provider, never a "Continue with Social" picker that hides the choice
 // behind a click. Used on the credential-first + name-entry surfaces where the USER picks a provider —
 // NOT SignInView, where the home's own connectionKind already dictates which social button to show.
-function SocialConnect({ onGoogle, onYouVersion, primary }: { onGoogle: () => void; onYouVersion: () => void; primary?: boolean }) {
-  if (!googleEnabled && !youversionEnabled) return null;
+function SocialConnect({ onGoogle, onYouVersion, primary, google = googleEnabled }: { onGoogle: () => void; onYouVersion: () => void; primary?: boolean; google?: boolean }) {
+  if (!google && !youversionEnabled) return null;
   const cls = primary ? 'btn-primary' : 'btn-ghost onboarding-secondary';
   return (
     <>
-      {googleEnabled && <button className={cls} onClick={onGoogle}>Continue with Google</button>}
-      {youversionEnabled && <button className={googleEnabled ? 'btn-ghost onboarding-secondary' : cls} onClick={onYouVersion}>Continue with YouVersion</button>}
+      {google && <button className={cls} onClick={onGoogle}>Continue with Google</button>}
+      {youversionEnabled && <button className={google ? 'btn-ghost onboarding-secondary' : cls} onClick={onYouVersion}>Continue with YouVersion</button>}
     </>
   );
 }
@@ -947,7 +947,8 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
             catch { setErr('Enable browser storage to sign in with Google.'); }
           }}>Continue with Google</button>
       )}
-      {offers('social') && <SocialConnect onGoogle={onGoogle} onYouVersion={onYouVersion} primary />}
+      {offers('social') && <SocialConnect onGoogle={onGoogle} onYouVersion={onYouVersion} primary
+        google={offersGoogle({ listed: googleEnabled, accountFirst, direct: !enroll && !appRequest && !reviewName, review: !!reviewName, ready: options.google })} />}
       {enrollApi ? (
         <>
           {/* When a client offers email ALONE there is nothing to choose between, so the card is
