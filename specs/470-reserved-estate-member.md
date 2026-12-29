@@ -1,6 +1,6 @@
 # Estate Member before account deployment
 
-**Spec 470 · AP1 development estate · implemented locally, pending issuer approval and live verification.** Home can open independently of credential issuance. No step in this flow may deploy a person's account, change its custodian or publish that person's membership.
+**Spec 470 · AP1 development estate · active on AP1 under a time-limited [issuer grant](../estates/ap1-estate.reserved-standing.json).** Home can open independently of credential issuance. No step in this flow may deploy a person's account, change its custodian or publish that person's membership.
 
 ## Why the existing issuer stops
 
@@ -31,4 +31,4 @@ The [runtime policy](../apps/agent-runtime/src/estate-credential-types.ts) uses 
 
 ## Release checks
 
-Use the [AP1 runbook](../docs/runbooks/ap1-private-agent.md#estate-member-before-deployment) for staging, rollback and privacy boundaries. Keep issuance disabled until the estate approves this precise grant and all services agree on its scope. Test all four methods with disposable identities. Require identical subjects on reconnect, no account deployment, no public membership listing, replay refusal, interrupted-request recovery, unavailable status handling, suspension, revocation, archived access and v1 regression coverage. Verify the production chain reader and service configuration separately from fixture tests.
+Use the [AP1 runbook](../docs/runbooks/ap1-private-agent.md#estate-member-before-deployment) for staging, rollback and privacy boundaries. The [release record](../docs/runbooks/ap1-private-agent.md#estate-member-release-on-28-december-2026) lists the tested flows and the grant expiry. A replacement needs a new estate approval and matching service settings. Test all four methods with disposable identities. Require identical subjects on reconnect, no account deployment, no public membership listing, replay refusal, interrupted-request recovery, unavailable status handling, suspension, revocation, archived access and v1 regression coverage. Verify the production chain reader and service configuration separately from fixture tests.
