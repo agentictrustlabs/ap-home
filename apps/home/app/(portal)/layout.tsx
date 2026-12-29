@@ -1,4 +1,5 @@
-import { cookies } from 'next/headers';
+import { initialSignInOptions } from '../_lib/entry-options';
+import { cookies, headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import PortalLayout from './PortalLayout';
 
@@ -6,5 +7,6 @@ import PortalLayout from './PortalLayout';
 // Do not send the cookie value, or prop-drill a reserved identity into SessionProvider.
 export default async function Layout({ children }: { children: ReactNode }) {
   const privateView = (await cookies()).has('__Host-ap-private');
-  return <PortalLayout privateView={privateView}>{children}</PortalLayout>;
+  const initialOptions = privateView ? undefined : initialSignInOptions(await headers());
+  return <PortalLayout privateView={privateView} initialOptions={initialOptions}>{children}</PortalLayout>;
 }

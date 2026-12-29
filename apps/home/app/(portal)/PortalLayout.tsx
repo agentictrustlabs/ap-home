@@ -47,7 +47,8 @@ function hasEnrollParams(): boolean {
   return !!parseEnrollReq();
 }
 
-function Gate({ children }: { children: ReactNode }) {
+type EntryProps = { children: ReactNode; initialOptions?: { enabled: true; google: boolean } };
+function Gate({ children, initialOptions }: EntryProps) {
   const { phase, session, agentName, agentAddress, agentDeployed, settingUp, notice, clearNotice, refreshProfile } = useSession();
   const [mounted, setMounted] = useState(false);
   const pathname = usePathname();
@@ -140,9 +141,9 @@ function Gate({ children }: { children: ReactNode }) {
 
   let content: ReactNode;
   if (!mounted) content = <FullBleedSpinner />; // stable SSR/first-paint (no authed content server-side)
-  else if (enroll) content = <EntryExperience mode="enroll" />;
+  else if (enroll) content = <EntryExperience mode="enroll" initialOptions={initialOptions} />;
   else if (phase === 'restoring') content = <FullBleedSpinner />;
-  else if (phase === 'anon') content = <EntryExperience mode="entry" />;
+  else if (phase === 'anon') content = <EntryExperience mode="entry" initialOptions={initialOptions} />;
   // A Google member returned mid relying-app enrollment — finish securing + granting + deliver the
   // code back to the app (the enroll request was stashed before the Google redirect; spec 235).
   else if (isOidcHome && pendingEnroll && (connectPopup || session?.fresh)) content = <GoogleEnrollResume />;
@@ -154,7 +155,7 @@ function Gate({ children }: { children: ReactNode }) {
       resumedEnroll.current = true;
       window.location.replace(enrollResumeHref(pending));
       content = <FullBleedSpinner />;
-    } else content = <EntryExperience mode="enroll" />;
+    } else content = <EntryExperience mode="enroll" initialOptions={initialOptions} />;
   }
   // A Google member returns ALREADY in a custody session but with no home DEPLOYED yet (their
   // `sub` is a counterfactual SA) — secure it before entering the portal (spec 235 P2.4). spec 257
@@ -215,11 +216,11 @@ const ReservedGate = dynamic(() => import('../../src/components/portal/AgentHome
   ssr: false, loading: () => <FullBleedSpinner />,
 });
 
-export default function PortalLayout({ privateView, children }: { privateView: boolean; children: ReactNode }) {
+export default function PortalLayout({ privateView, initialOptions, children }: EntryProps & { privateView: boolean }) {
   if (privateView) return <ReservedGate>{children}</ReservedGate>;
   return (
     <SessionProvider>
-      <Gate>{children}</Gate>
+      <Gate initialOptions={initialOptions}>{children}</Gate>
     </SessionProvider>
   );
 }
