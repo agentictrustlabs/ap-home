@@ -52,10 +52,13 @@
         "(portal)/security/sign-in",
         "connect/email/unlink",
         "connect/phone/unlink",
-        "private-agent"
+        "private-agent",
+        "workspace-access"
       ],
       "tests": [
         "apps/home/src/context/session-restore.test.ts",
+        "apps/home/src/lib/workspace-consent.test.ts",
+        "apps/agent-runtime/test/reserved-workspace.test.ts",
         "apps/home/src/csrf.test.ts",
         "apps/home/src/whitelabel/sign-in-methods.test.ts",
         "apps/home/src/home/move.test.ts",
