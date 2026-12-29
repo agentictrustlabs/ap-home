@@ -3140,6 +3140,7 @@ export class InteractionsDO {
         const ports = {
           env: this.env, principal,
           invitation: (key: string) => this.readDoc(invites, key, null),
+          verifyOffer: (digest: Hex, signature: Hex) => this.erc1271(principal as Address, digest, signature),
           membership: (key: string) => this.readDoc(grant, key, null),
           verify: (w: IncomingDelegation, owner: Address) => this.verifyWire(w, principal, owner,
             this.deps?.authorityReads ?? actReadsOf(this.env as unknown as AuthorityEnv)),
