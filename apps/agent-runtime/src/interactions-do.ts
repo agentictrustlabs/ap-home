@@ -1,4 +1,5 @@
 import { networkSite } from '@ap-home/shared/network-mandate';
+import { HeldRecords } from './held-records.js';
 import { MailboxAccess, type MailboxRequest } from './federated-mailbox.js';
 import { HolderReadReuse } from './holder-read-reuse.js';
 import { NameAccess, type NameAccessRequest } from './federated-name-access.js';
@@ -731,6 +732,9 @@ export class InteractionsDO {
    * app reading under its own grant still meets the vault's gate — for a minute; a failed write drops the entry.
    */
   private libraryDocs = new Map<string, { data: unknown; until: number }>();
+  /** The playbook and the budget, kept across idling (held-records.ts). */
+  private held?: HeldRecords;
+  private heldRecords(): HeldRecords { return (this.held ??= new HeldRecords(this.state.storage as never)); }
   /** Leases a Worker holds across its own read→write of one record (`internal.coordination.lease`). */
   private leases = new Map<string, { holder: string; until: number }>();
 
@@ -1271,7 +1275,7 @@ export class InteractionsDO {
         raw.assertOwner(owner);
         if (resource === CATALOG_RECORD) return this.writeCatalog(raw, data);
         if (isPagedCatalogRecord(resource)) throw new Error(`${resource} is part of the paged Library index — it is written only through content.catalog`);
-        return raw.writeOne(resource, data);
+        return this.heldRecords().write(resource, String(grant.signature), data, () => raw.writeOne(resource, data));
       },
       read: async <T>({ owner, resource }: { owner: string; resource: string }): Promise<{ data: T } | null> => {
         raw.assertOwner(owner);
@@ -4383,7 +4387,7 @@ export class InteractionsDO {
             if (isPagedCatalogRecord(recordType)) return json({ ok: true, recordType, data: await this.readPagedRecord(this.vaultRaw(g), recordType) });
             const held = this.heldLibraryDoc(recordType);
             if (held) return json({ ok: true, recordType, data: held.data });
-            const data = await this.readDoc<unknown>(g, recordType, null);
+            const data = await this.heldRecords().read(recordType, String(g.signature), () => this.readDoc<unknown>(g, recordType, null), (work) => this.state.waitUntil?.(work));
             if (recordType === FEDERATED_HOME || estateCredentialRecord(recordType)) return json({ok:true, recordType, data});
             if (!membershipIssuerRecord(recordType)) console.log(`[334§6 vaultRead] ${recordType} ok hasData=${data !== null && data !== undefined}`);
             if (LIBRARY_DOC.test(recordType) && libraryDocSize(data) <= LIBRARY_DOC_KEEP_MAX) this.libraryDocs.set(recordType, { data, until: Date.now() + LIBRARY_DOC_MS });
