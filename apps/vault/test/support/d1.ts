@@ -20,6 +20,12 @@ export function migratedD1(): { db: D1Database; sqlite: InstanceType<NonNullable
       };
       return stmt;
     },
+    /** One transaction, as D1's is. */
+    async batch(stmts: Array<{ run(): Promise<unknown> }>) {
+      sqlite.exec('BEGIN');
+      try { const out = []; for (const s of stmts) out.push(await s.run()); sqlite.exec('COMMIT'); return out; }
+      catch (e) { sqlite.exec('ROLLBACK'); throw e; }
+    },
   } as unknown as D1Database;
   return { db, sqlite };
 }
