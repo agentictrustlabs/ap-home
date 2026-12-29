@@ -272,7 +272,7 @@ export function issuerHostPlan(f: IssuerHostFacts) {
       observerUrl: f.operator.observerUrl, accreditationService: f.operator.accreditationService, senderService: f.runtime, vaultService: f.vault, senderEntrypoint: 'IssuerSender',
       publisher: { record, revision, ...publisherRoute } },
     /** `stageIssuerRuntime` and `stageMembershipBindings` on the runtime's generated settings. */
-    runtime: { estate: f.estate, senderPins, townFinalityService: f.operator.townFinalityService, vault: f.vault, published: true },
+    runtime: { estate: f.estate, estateName: hostPins.estateName, senderPins, townFinalityService: f.operator.townFinalityService, vault: f.vault, published: true },
     /**
      * For the operator's host (`$ESTATE_PUBLICATION_POLICY_DIR`, default /etc/ap-estate-publication), the estate station's publication
      * process (apps/agent-runtime/src/evidence/estate-publication-server.ts, loopback 8799):

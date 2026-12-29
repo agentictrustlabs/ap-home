@@ -171,7 +171,8 @@ export function makeEstateCredentials(deps: EstateCredentialsDeps = estateCreden
           await e.AUTH_CODES.put(waitingKey(agent), JSON.stringify({ jws: fresh }), { expirationTtl: WAITING_RECEIPT_SECONDS });
       } catch { /* the view is still true; a later code can collect the credential */ }
     }
-    return json({ enabled: true, emailOffered, results: { member, ...(email ? { email } : {}) } });
+    return json({ enabled: true, emailOffered, ...(data?.issuanceUnavailable === true && { issuanceUnavailable: true }),
+      results: { member, ...(email ? { email } : {}) } });
   };
 }
 

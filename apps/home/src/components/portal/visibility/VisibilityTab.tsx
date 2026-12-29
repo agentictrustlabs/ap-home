@@ -15,6 +15,8 @@ import { VisibilityPolicyCard } from './VisibilityPolicyCard';
 import { InvitationsPanel } from './InvitationsPanel';
 import { DiscoveryAuthorityPanel } from './DiscoveryAuthorityPanel';
 import { InvitationInspector } from './InvitationInspector';
+import { HomeRouteCard } from './HomeRouteCard';
+import { OWNER_CHOOSES_HOME_ROUTE } from '../../../lib/home-routing';
 import { WebIdentityCard } from './WebIdentityCard';
 
 type Pane = 'agent' | 'inspect';
@@ -48,6 +50,7 @@ export function VisibilityTab() {
 
       {pane === 'agent' ? (
         <Stack gap={1}>
+          {OWNER_CHOOSES_HOME_ROUTE && <HomeRouteCard />}
           <WebIdentityCard />
           <VisibilityPolicyCard value={preset} onChange={setPreset} />
           {/* The Settings nav links straight here (`/visibility#invitations`). Without the anchor the

@@ -51,6 +51,26 @@
       }
     },
     {
+      "estate": "ap3-estate",
+      "tokenHash": "0fd54a97ecb04d43a8ceec09960751786a06215986959f0b56674043b8161590",
+      "validFrom": 1798503250,
+      "expiresAt": 1806279550,
+      "issuance": {
+        "subject": "0x8a3d9b8d980030b37cdaddae487d184918d92990",
+        "issuerKeyId": "issuer-key:vc-jose:ap3-estate-connect-1",
+        "credentialTypes": [
+          "OpenBadgeCredential",
+          "urn:ap:EstateEmailVerified"
+        ]
+      },
+      "revision": {
+        "tenantId": "ap3-estate",
+        "keyId": "01a2be4e-ab40-7141-8285-0254e54ca676",
+        "publicationKeyId": "issuer-publication:ap3-estate-connect-1",
+        "issuer": "eip155:3436996:0x8a3d9b8d980030b37cdaddae487d184918d92990"
+      }
+    },
+    {
       "estate": "faithnet",
       "tokenHash": "8f3faa8b0a4a7dc1416ea42cb4d8111c12241ec5c172a6d3771141444d6d46cc",
       "validFrom": 1798505321,

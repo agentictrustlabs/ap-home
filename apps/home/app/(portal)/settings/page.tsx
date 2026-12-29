@@ -1,4 +1,9 @@
-// Settings is a PANE, not a page (spec 348 §2.3) — landing on it means "open the pane", so it goes
-// straight to its first item rather than showing an index of what is already on screen beside it.
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-export default function SettingsIndex() { redirect('/profile'); }
+
+// The ordinary portal opens the first entry of its Settings pane. Personal
+// Home renders its own preferences at this URL, inside the guarded layout.
+export default async function SettingsIndex() {
+  if ((await cookies()).has('__Host-ap-private')) return null;
+  redirect('/profile');
+}

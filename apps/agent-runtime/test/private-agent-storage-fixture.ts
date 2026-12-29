@@ -1,0 +1,74 @@
+// The resource independently checks two real signatures and the current ledger.
+// Disposable local controllers replace the KMS. The Vault suite additionally
+// drives this scenario through encrypted storage and the actual AKCS adapter.
+import type { DatabaseSync } from 'node:sqlite';
+import { keccak256, parseErc6492Signature, recoverMessageAddress, toHex, type Hex } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import type { PrivateAgentAction } from '@ap-home/shared/private-agent';
+import { createPrivateAgentGate, type PrivateAgentPorts } from '../src/private-agent-gate.js';
+import { privateAgentStorage } from '../src/private-agent-storage.js';
+import { privateCustodyPort, messageFor, settings, type AccountService } from '../src/private-agent-ap1.js';
+import { testMembershipSql } from './organization-member-sql.js';
+
+const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
+const owner = '0x1111111111111111111111111111111111111111', actor = '0x2222222222222222222222222222222222222222';
+export const displayName = 'Maya • editorial team';
+
+export { settings };
+export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']) {
+  const sql = testMembershipSql(() => db);
+  const state = { deployed: false, tamper: '', interrupt: undefined as undefined | (() => void), offset: 0 };
+  const now = () => Math.floor(Date.now() / 1000) + state.offset;
+  const keys = new Map([owner, actor].map(id => [id as Hex, privateKeyToAccount(generatePrivateKey())]));
+  const subjects = new Map([owner, actor].map(id => [random().slice(2), id as Hex]));
+  const key = (id: string) => keys.get(subjects.get(id)!)!;
+  const service: AccountService = {
+    async initialSigner(s) { return key(s.hash).address.toLowerCase() as Hex; },
+    async approve(s, op) { return key(s.hash).signMessage({ message: { raw: messageFor(s, op, now()) } }); },
+    async state(id) { return state.deployed && id === actor ? 'deployed' : 'undeployed'; },
+    async describe({ address, controller }) {
+      const data = keys.get(address)!.address.toLowerCase() as Hex;
+      if (controller.kind !== 'key' || controller.signer !== data) return null;
+      return { address, chainId: settings.chainId, factory: settings.factory, factoryCalldata: data,
+        initializationDigest: keccak256(data) };
+    },
+    async verify({ plan, wrapper, digest }) {
+      const v = parseErc6492Signature(wrapper);
+      const signer = await recoverMessageAddress({ signature: v.signature, message: { raw: digest } });
+      state.interrupt?.();
+      return v.address?.toLowerCase() === settings.factory && v.data === plan.factoryCalldata &&
+        signer.toLowerCase() === plan.factoryCalldata;
+    },
+  };
+  const rows = new Map<string, object>();
+  const vault: PrivateAgentPorts['vault'] = {
+    async put(account, id, data) {
+      if (rows.has(account + id)) return false;
+      rows.set(account + id, structuredClone(data));
+      return true;
+    },
+    async read(account, id) {
+      const data = structuredClone(rows.get(account + id));
+      if (data && 'displayName' in data && state.tamper) return { ...data, [state.tamper]: '0x1234' };
+      return data;
+    },
+  };
+  const storage = privateAgentStorage({ PRIVATE_AGENT_VAULT: realVault ?? vault }, sql, settings, service, now);
+  const gate = createPrivateAgentGate({ ...settings, reader: service, custodian: privateCustodyPort(service),
+    ...storage, sql, now });
+  async function open(agent: Hex) {
+    const scope = { iss: settings.issuer, aud: settings.audience, chainId: settings.chainId, agent };
+    const hash = [...subjects].find(([, account]) => account === agent)![0];
+    const opened = await gate.open({ ...scope, proof: { kind: 'email', hash, rotation: 0, nonce: random() } });
+    if (!opened) throw Error('test private login failed');
+    return (command: PrivateAgentAction) => gate.act({ ...scope, session: opened.session, command });
+  }
+  async function issue() {
+    const member = await open(owner), recipient = await open(actor);
+    const released = await member({ action: 'delegate', delegate: actor, displayName, confirm: true });
+    if (released?.action !== 'delegate') throw Error('test private grant failed');
+    const { grant, expires } = released.record;
+    return { member, q: { grant, expires, owner, actor } as const, read: () => recipient({ action: 'read', owner, grant }) };
+  }
+  return { state, issue, resource: storage.resource, open, gate, owner, actor };
+}

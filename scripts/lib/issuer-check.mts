@@ -15,6 +15,22 @@ import type { IssuerCheck } from '../estate-oneclick/issuer.mts';
 
 export type FetchText = (url: string) => Promise<{ status: number; text: string; mediaType: string }>;
 
+// Health can move to a new version before Home sees its public document.
+// Only retry that document's 404 during rollout. Check signatures and lists normally.
+export async function readAfterIssuerDeploy(
+  url: string, read: FetchText = readIssuerResource,
+  wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
+) {
+  let result = await read(url);
+  if (!new URL(url).pathname.endsWith('/did.json')) return result;
+  for (const delay of [2000, 4000, 8000, 16000]) {
+    if (result.status !== 404) break;
+    await wait(delay);
+    result = await read(url);
+  }
+  return result;
+}
+
 /** Public issuer artifacts only. A login page or a redirected document is not an issuer. */
 export async function readIssuerResource(url: string, read: typeof fetch = fetch) {
   const res = await read(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });

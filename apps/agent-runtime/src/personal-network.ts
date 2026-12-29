@@ -8,7 +8,7 @@ import { ethereumNetwork, type EthereumPorts } from 'ap-network/ethereum';
 import { findPublicNames, publicProfile, searchTerms, type PublicDirectory } from './network-directory.js';
 import { NetworkConflict, NetworkApprovalRequired } from './network-state.js';
 
-import { context, origin, networkHost, mandateData, type NetworkMandate } from '@ap-home/shared/network-mandate';
+import { context, origin, networkSite, ap3Network, faithnetNetwork, type NetworkSite, mandateData, type NetworkMandate } from '@ap-home/shared/network-mandate';
 import { selfService, type Enrollment } from './network-enrollment.js';
 import { AuthorityUnavailable, GovernorWitnessUnavailable, type MembershipWitness } from './network-membership.js';
 export { mandateData, type NetworkMandate, existingFriendships };
@@ -41,7 +41,7 @@ export interface NetworkPorts extends Pick<EthereumPorts, 'naming' | 'registry'>
 }
 
 export function networkCorsMethod(estate: string | undefined, url: URL, from: string | undefined) {
-  if (estate !== 'faithnet' || from !== origin) return;
+  if ((estate !== faithnetNetwork.estate && estate !== ap3Network.estate) || from !== origin) return;
   if (url.pathname === '/network' && !url.search) return 'POST';
 }
 
@@ -129,7 +129,7 @@ function host(env: NetworkEnv, ports: NetworkPorts, fresh?: Enrollment) {
       chainId > 0,
     503,
   );
-  const endpoint = (personal ? networkHost : env.NETWORK_HOST) + peerPath;
+  const endpoint = (personal ? networkSite(env)?.runtime : env.NETWORK_HOST) + peerPath;
   const directory = new Map<string, NetworkMandate>();
   const delegates = new Set<string>();
   const entries: NetworkMandate[] = JSON.parse(env.NETWORK_DIRECTORY ?? '[]');
@@ -435,7 +435,7 @@ function host(env: NetworkEnv, ports: NetworkPorts, fresh?: Enrollment) {
 /** Enrollment is limited to local, named members with a live owner-signed mandate.
  * This check neither opens their record nor issues a grant. */
 export async function networkEligible(owner: string, env: NetworkEnv, ports: NetworkPorts): Promise<boolean> {
-  if (env.ESTATE_ID !== 'faithnet' || !account(owner)) return false;
+  if (!networkSite(env) || !account(owner)) return false;
   try {
     await host(env, ports)(owner);
     return true;
@@ -450,9 +450,10 @@ export async function handleNetwork(req: Request, env: NetworkEnv, ports: Networ
   const reply = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { 'cache-control': 'private, no-store' } });
   try {
-    check(env.ESTATE_ID === 'faithnet' && req.method === 'POST' && !url.search && !req.headers.has('cookie'));
+    const site = networkSite(env);
+    check(site && (site === faithnetNetwork || selfService(env)) && req.method === 'POST' && !url.search && !req.headers.has('cookie'));
     const personal = selfService(env) ? ports.personal : undefined;
-    check((personal ? networkHost : env.NETWORK_HOST) === url.origin, 503);
+    check((personal ? networkSite(env)?.runtime : env.NETWORK_HOST) === url.origin, 503);
     if (peer) {
       // Self-service agents communicate only in-process through signed packets.
       check(!personal);
@@ -595,11 +596,11 @@ export async function handleNetwork(req: Request, env: NetworkEnv, ports: Networ
 // Home's Next.js host matcher can append its capture to the forwarded query.
 // This is routing metadata only. The verified owner, endpoint and POST Origin
 // remain independently required, regardless of which allowed host was matched.
-function consentQuery(query: URLSearchParams) {
+function consentQuery(query: URLSearchParams, site: NetworkSite) {
   const apps = query.getAll('app');
   const hosts = query.getAll('host');
   return apps.length === 1 && apps[0] === context &&
-    (hosts.length === 0 || (hosts.length === 1 && (hosts[0] === 'www.faithnet.me' || hosts[0] === 'faithnet.me'))) &&
+    (hosts.length === 0 || (hosts.length === 1 && (hosts[0] === new URL(site.home).host || (site === faithnetNetwork && hosts[0] === 'faithnet.me')))) &&
     [...query.keys()].every(key => key === 'app' || key === 'host');
 }
 
@@ -615,10 +616,11 @@ export async function handleNetworkConsent(
     Response.json(body, { status, headers: { 'cache-control': 'private, no-store' } });
   try {
     const url = new URL(req.url);
+    const site = networkSite(env);
     check(
-      env.ESTATE_ID === 'faithnet' &&
+      site && (site === faithnetNetwork || selfService(env)) &&
         account(owner) &&
-        consentQuery(url.searchParams) &&
+        consentQuery(url.searchParams, site) &&
         url.pathname === '/presence/network-consent' &&
         (req.method === 'GET' || req.method === 'POST'),
     );
@@ -631,11 +633,11 @@ export async function handleNetworkConsent(
       const { enabled } = await op(owner, { kind: 'scope' });
       return reply({ ...base, mode: 'managed', eligible, enabled, mandateActive: eligible });
     }
-    check(url.origin === networkHost);
+    check(url.origin === site.runtime);
     const result = { ...base, mode: 'personal' };
     let body: Record<string, unknown> | undefined;
     if (req.method === 'POST') {
-      check(['https://www.faithnet.me', 'https://faithnet.me'].includes(req.headers.get('origin') ?? ''));
+      check(req.headers.get('origin') === site.home || (site === faithnetNetwork && req.headers.get('origin') === 'https://faithnet.me'));
       body = await jsonBody(req, 20 * 1024);
       check(body.owner === owner);
       // Owners can revoke even after losing membership or changing their name.
@@ -662,7 +664,7 @@ export async function handleNetworkConsent(
           /^0x(?:[0-9a-fA-F]{2}){1,8192}$/.test(signature),
       );
       const saved = await op(owner, { kind: 'approve', digest, signature }).catch(() => null);
-      check(saved?.active?.owner === owner && saved.active.endpoint === networkHost + peerPath);
+      check(saved?.active?.owner === owner && saved.active.endpoint === site.runtime + peerPath);
       return reply({ ...result, enabled: saved.enabled, eligible, mandateActive: true });
     }
     const mandateActive = !!active;

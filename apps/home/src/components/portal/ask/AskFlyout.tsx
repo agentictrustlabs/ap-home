@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { useRouter } from 'next/navigation';
+import { OrganizationMembership, membershipEnabled } from '../OrganizationMembership';
 import { UnsettledRuns } from '../runs/UnsettledRuns';
 import { useSession } from '../../../context/session';
 import { playbookBehind } from '../../../home/playbook-behind';
@@ -226,6 +227,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
   const [showDiag, setShowDiag] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [pending, setPending] = useState<{ reply: AskReply; state: AskTurnState } | null>(null);
+  const [membership, setMembership] = useState<{ org: string; member: string; steward: string; next: AskTurnState } | null>(null);
   // Can this session AUTHORIZE anything here, or only ask? An agent can sit in your home's tree while its
   // custodian is someone else's credential — say so on arrival rather than at the end of a ceremony.
   const [canAuthorize, setCanAuthorize] = useState<boolean | null>(null);
@@ -689,7 +691,19 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
         : { wire: await mintMandate(reply, await signAs(reply.delegator)), supplied: [] };
       setThread((t) => [...t, { role: 'agent', text: `Authority granted: ${capabilityWords(reply.capability)}, for this request.` }]);
       setPending(null);
-      await turn({ ...state, presented: minted.wire, supplied: [...state.supplied, ...minted.supplied] }, 'Working…');
+      const next = { ...state, presented: minted.wire, supplied: [...state.supplied, ...minted.supplied] };
+      // Spec 470. This review needs the hash of THIS freshly minted mandate. It never
+      // enters the thread, prompt answers or the plan. Resume the identical signed turn.
+      const step = state.plan?.steps.length === 1 ? state.plan.steps[0] : undefined;
+      if (membershipEnabled && reply.capability === 'credential.issue' && step?.toolId === reply.capability &&
+          step.args.credentialType === 'OrganizationMember' && !Object.hasOwn(step.args, 'accountProfile') &&
+          typeof step.args.org === 'string' && step.args.org.toLowerCase() === minted.wire.delegator.toLowerCase() &&
+          typeof step.args.member === 'string' && agentAddress) {
+        setBusy('Reviewing membership…');
+        setMembership({ org: step.args.org, member: step.args.member, steward: agentAddress.toLowerCase(), next });
+        return;
+      }
+      await turn(next, 'Working…');
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
       setBusy(null);
@@ -926,6 +940,13 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
             })}
           </div>
         )}
+        {membership?.next.presented && (
+          <OrganizationMembership organization={membership.org} approval={{
+            member: membership.member, steward: membership.steward, wire: membership.next.presented,
+            cancel: () => { setMembership(null); setBusy(null); },
+            resume: () => { setMembership(null); void turn(membership.next, 'Working…'); },
+          }} />
+        )}
         {pending?.reply.kind === 'authority_required' && (
           <AuthorityCard
             reply={pending.reply} busy={busy} onGrant={(shown) => grant(pending.reply as never, pending.state, shown)} onCancel={() => { setPending(null); if (focused) window.close(); }}
@@ -952,7 +973,7 @@ export function AskFlyout({ addressee, addresseeLabel, realm, selection, onClose
             })()}
           />
         )}
-        {busy && !pending && (
+        {busy && !pending && !membership && (
           <div className="muted" data-testid="ask-busy" style={{ fontSize: 12 }}>
             <span className="spinner" /> {focused ? 'Saving it — this can take up to a minute or two. You can leave this window open.' : steps.length && !steps[steps.length - 1]!.terminal ? steps[steps.length - 1]!.said : busy}
             {!focused && steps.length > 1 && (

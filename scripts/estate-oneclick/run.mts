@@ -47,7 +47,7 @@ import { acceptExistingTenantLabel } from './kms.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { accreditation } from './accredit.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
+import { azArgs, readStatus, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
@@ -288,7 +288,11 @@ function makeCtx(): Ctx {
 // ── state ───────────────────────────────────────────────────────────────────────────────────────────────────
 type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; issuerDeployed?: string; issuerTokenInstalled?: boolean; notes: string[]; operatorNotes: string[] };
 const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : { done: [], notes: [], operatorNotes: [] };
-const save = () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+const save = () => {
+  // A preview of a single step can be run in a live checkout. Keep the real build checkpoint intact.
+  if (DRY && ONLY) return;
+  writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+};
 
 const DECL = `estates/${request.id}.estate.json`;
 const decl = (): any => {
@@ -708,6 +712,11 @@ function keepInCustody(name: string, value: string, comment: string) {
 }
 const RECORD = issuanceRecordFile(request.id);
 const issuanceRecord = (): EstateIssuanceRecord => parseIssuanceRecord(existsSync(RECORD) ? readFileSync(RECORD, 'utf8') : undefined, request.id);
+function cloudHomeRelease() {
+  const { home: vars, homeServices } = releaseBindings();
+  const mailbox = issuanceRecord().mailbox ? { binding: 'MAILBOX_CHALLENGE', service: issuanceWorkerNames(request.id).mailbox } : undefined;
+  return { vars, services: mailbox ? [mailbox, ...homeServices] : homeServices, mailbox };
+}
 const writeIssuanceRecord = (r: EstateIssuanceRecord) => writeOrShow(RECORD, `${JSON.stringify(r, null, 2)}\n`);
 /**
  * The operator's public pins (`ESTATE_ISSUER_PINS_FILE`), or null. `paths` names the paths this step reads: a real run
@@ -867,7 +876,8 @@ const steps: Record<string, Step> = {
     title: 'Reserve its Home\'s address',
     run: async () => {
       if (cloudHome) {
-        state.homeHost = DRY ? request.id+'.example.org' : await prepareCloudflare(request.id,TOWN.town);
+        const existing = !DRY && existsSync(DECL) ? cloudHomeRelease() : undefined;
+        state.homeHost = DRY ? request.id+'.example.org' : await prepareCloudflare(request.id,TOWN.town,undefined,existing?.services,existing?.vars);
         return;
       }
       // The Home's host is the passkey rpId and cannot change later, so it is read from what Vercel ASSIGNED, never assumed.
@@ -1170,13 +1180,14 @@ const steps: Record<string, Step> = {
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
       // The mailbox challenge (`mailbox-challenge`): once its receipt key is recorded, the Home binds the private
       // Worker and pins that key. Only a Cloudflare Home can bind a Worker.
-      const mailbox = issuanceRecord().mailbox && cloudHome ? { binding: 'MAILBOX_CHALLENGE', service: issuanceWorkerNames(request.id).mailbox } : undefined;
-      if (cloudHome) {
+      const release = cloudHome ? cloudHomeRelease() : undefined;
+      const mailbox = release?.mailbox;
+      if (release) {
         if (DRY) {
-          if (mailbox) ctx.recorded.push(`Cloudflare Home service binding ${mailbox.binding} -> ${mailbox.service}`);
-          for (const [k, v] of Object.entries(releaseBindings().home)) ctx.recorded.push(`Cloudflare Home variable ${k} = ${v}`);
+          for (const { binding, service } of release.services) ctx.recorded.push(`Cloudflare Home service binding ${binding} -> ${service}`);
+          for (const [k, v] of Object.entries(release.vars)) ctx.recorded.push(`Cloudflare Home variable ${k} = ${v}`);
         }
-        else await prepareCloudflare(request.id,TOWN.town,d.homeHost,mailbox ? [mailbox] : [],releaseBindings().home);
+        else await prepareCloudflare(request.id,TOWN.town,d.homeHost,release.services,release.vars);
       } else await homeStore();
       if (!v.BROKER_PRIVATE_JWK || !v.BROKER_KID) throw new Error('the custody file has no Home signing key — re-run from agents');
       // Hosted estates are reachable from the internet. Build no synthetic owners or stewards.
@@ -1438,11 +1449,51 @@ const steps: Record<string, Step> = {
       //    from the first declaration, and the runtime gets no `AKCS_ISSUER_TOKEN`.
       const pinned = operatorPins(['publication.keys']);
       const listener = pinned ? listenerIssuerKeys(pinned) : null;
+      // A direct signer can be commissioned before the operator has an accreditation UID.
+      // Register its existing public facets only. No caller token is installed on the runtime.
+      const direct = argv.includes('--direct');
+      if (direct && (ONLY !== 'issuer' || OWN || listener || !TOWN.deployment)) {
+        throw Error('--direct requires --only issuer on a hosted descriptor town without listener pins');
+      }
+      const vaultMode = direct || !!listener;
+      if (!vaultMode && d.issuer?.statusMode === 'vault') {
+        throw Error('A vault issuer needs its publication keys or --only issuer --direct. Refusing to switch to bootstrap.');
+      }
       let vault: IssuerVault;
       let issuerToken: string | undefined;
       if (listener) {
         vault = { keys: listener.keys, caller: true };
         console.log(`  issuing keys: on the isolated listener (${ESTATE_ISSUER_SUITES.map((s) => `${s} ${listener.keys[s]}`).join(', ')}); the shared key service is not asked`);
+      } else if (direct) {
+        const id = request.id;
+        if (DRY) {
+          would(`verify ${id}'s tenant, two issuing keys and revision key, then read the two public keys`);
+          would(`issuerOnChain: declare Connect ${agent} a service and anchor both signed public facets`);
+          would(`deploy ${names.runtime} in vault status mode without a runtime signing token`);
+          return { state: 'done', detail: 'direct signer preview: no credentials, transactions or deployment changes' };
+        }
+        const settings = wranglerVars(TOML_PATHS.runtime, id);
+        const vaultSettings = wranglerVars(TOML_PATHS.vault, id);
+        // The token issuer in the signed descriptor and the key service's public origin
+        // are different identifiers. Both deployed clients must agree on the latter.
+        const base = new URL(settings.AKCS_BASE_URL!);
+        if (base.protocol !== 'https:' || base.origin !== settings.AKCS_BASE_URL ||
+            base.origin !== vaultSettings.AKCS_BASE_URL || settings.AKCS_TENANT_ID !== id || vaultSettings.AKCS_TENANT_ID !== id)
+          throw Error('direct issuer key service or tenant differs between the runtime and vault');
+        const st = readStatus(cvm, TOWN.kms, id);
+        if (!st.tenant || st.label !== tenantLabel || !settings.AKCS_INTERACTIONS_KEY_ID || !settings.AKCS_RELAY_KEY_ID ||
+            settings.AKCS_INTERACTIONS_KEY_ID !== st.keys[id + '-interactions-session'] || settings.AKCS_RELAY_KEY_ID !== st.keys[id + '-relay'])
+          throw Error('direct issuer custody does not match the approved request');
+        const { estateIssuerKeyId } = await import('../../apps/shared/src/estate-issuer-names.ts');
+        const facets = [estateIssuerKeyId(id, 'es256-vc-jose'), estateIssuerKeyId(id, 'es256-sd-jwt')] as const;
+        const shape = { estate: id, tenantId: id, facets, publicationKeyId: `issuer-publication:${facets[0].split(':').at(-1)}` };
+        const keys = publicationKeyWork(parsePublicationKeyState(cvm(publicationKeyCommands(TOWN.kms, shape).status)), {
+          ...shape, declared: { jose: st.keys[estateIssuerKeyName(id, 'es256-vc-jose')]!, sdJwt: st.keys[estateIssuerKeyName(id, 'es256-sd-jwt')]! },
+        });
+        if (!keys.revision || !keys.jose || !keys.sdJwt || new Set([keys.jose, keys.sdJwt, keys.revision]).size !== 3)
+          throw Error('direct issuer requires three distinct existing keys');
+        vault = { keys: { 'es256-vc-jose': keys.jose, 'es256-sd-jwt': keys.sdJwt }, caller: true };
+        issuerToken = mintEstateToken(cvm, TOWN.kms, id, tenantLabel, `${id}-issuer`);
       } else if (DRY) {
         vault = withEgress(az, cvm, TOWN.kms, request.id, () => ensureIssuerVault(cvm, TOWN.kms, request.id, tenantLabel), ISSUER_KEY_SUFFIXES);
         if (vault.caller) issuerToken = 'dry';
@@ -1470,6 +1521,11 @@ const steps: Record<string, Step> = {
       else if (DRY) jwks = Object.fromEntries(ESTATE_ISSUER_SUITES.map((s) => [s, { kty: 'EC', crv: 'P-256', x: createHash('sha256').update(`x${s}`).digest('base64url'), y: createHash('sha256').update(`y${s}`).digest('base64url') }])) as typeof jwks;
       else jwks = await (await import('../lib/vault-accounts.mts')).issuerPublicJwks(rv, issuerToken!, keys);
       const now = new Date();
+      if (direct && d.issuer && (!declared || ESTATE_ISSUER_SUITES.some(suite => {
+        const prior = declared.facets.find(f => f.suite === suite);
+        const jwk = prior?.document.facet.publicKeyJwk;
+        return prior?.akcsKeyId !== keys[suite] || jwk?.x !== jwks[suite].x || jwk?.y !== jwks[suite].y;
+      }))) throw Error('direct registration cannot replace declared issuer keys');
       const facets = ESTATE_ISSUER_SUITES.map((suite) => ({
         suite, akcsKeyId: keys[suite],
         facet: estateIssuerFacet({ agent, estate: request.id, suite, publicKeyJwk: jwks[suite], validFrom: facetValidFrom(declared?.facets as never, suite, jwks[suite], now) }),
@@ -1496,14 +1552,18 @@ const steps: Record<string, Step> = {
         return { state: 'done', detail: 'dry run: nothing was written, signed or sent' };
       } else if (DRY) {
         ctx.recorded.push(`issuerOnChain --estate ${request.id} --agent ${agent} --facets ${facets.map((f) => f.facet.keyId).join(',')} --run   (in process, through the key vault)`);
-        issuer = { type: 'ap.estate-issuer.v1', statusMode: 'bootstrap', agent, chainId: TOWN.chain.id, attestationRegistry: fakeAddr('registry') as `0x${string}`, facets: [] };
+        // These simulated keys cannot be published, even into the local release files.
+        would(`declare the bootstrap issuer in ${DECL} and set ISSUER on ${names.runtime} (no isolated listener pins provided)`);
+        if (!state.issuerTokenInstalled) would(`install the AKCS_ISSUER_TOKEN secret on ${names.runtime}`);
+        would(`deploy ${names.runtime}`);
+        return { state: 'done', detail: 'dry run: no issuer declaration, settings or deployment changed' };
       } else {
         const v = localVars();
         if (!v.RPC_URL) throw new Error('the custody file lacks RPC_URL — re-run from chain-access');
         const deployment = TOWN.deployment
           ?? ((await import('@ap-home/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
         const { issuerOnChain } = await import('../lib/issuer-chain.mts');
-        const base = { estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, agent, facets, declared, ...(listener ? { statusMode: 'vault' as const } : {}), log: (l: string) => console.log(`  ${l}`) };
+        const base = { estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, agent, facets, declared, ...(vaultMode ? { statusMode: 'vault' as const } : {}), log: (l: string) => console.log(`  ${l}`) };
         const seen = await issuerOnChain({ ...base, run: false });
         const pending = issuerWork({ keys, caller: true, agentTyped: seen.agentTyped, facets: seen.facets as Record<EstateIssuerSuite, FacetState>, declared: true, deployed: true, tokenInstalled: true });
         if (pending.some((w) => w === 'agent-type' || w.startsWith('sign:') || w.startsWith('anchor:'))) {
@@ -1533,7 +1593,7 @@ const steps: Record<string, Step> = {
       if (issuer.statusMode === 'bootstrap' && work.includes('token')) { if (!issuerToken) throw new Error('a bootstrap issuer needs its caller token'); putSecret('runtime', 'AKCS_ISSUER_TOKEN', issuerToken); state.issuerTokenInstalled = true; save(); }
       // Over the listener's keys the runtime holds no status caller: one a bootstrap declaration installed is removed
       // before the deploy, or the runtime would refuse its own settings once the issuer host is bound.
-      if (listener && state.issuerTokenInstalled) {
+      if (vaultMode && state.issuerTokenInstalled) {
         wrangler(['secret', 'delete', 'AKCS_ISSUER_TOKEN', '--env', request.id, '-c', TOML_PATHS.runtime], { input: 'y\n' });
         state.issuerTokenInstalled = false;
         save();
@@ -1544,21 +1604,20 @@ const steps: Record<string, Step> = {
         if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
         save();
       }
-      if (DRY) return 'done';
 
       // 5. The check (§8.3): what a stranger's software would do, from the Home's public URLs and this build's own
       //    chain reads.
       await waitForHealth(`${d.hosts.runtime}/health`);
-      const { checkIssuerPublication, readIssuerResource } = await import('../lib/issuer-check.mts');
+      const { checkIssuerPublication, readIssuerResource, readAfterIssuerDeploy } = await import('../lib/issuer-check.mts');
       const check = await checkIssuerPublication({
         issuer, homeOrigin: `https://${d.homeHost}`, rpcUrl: localVars().RPC_URL, usv: rv.UNIVERSAL_SIGNATURE_VALIDATOR,
-        fetchText: readIssuerResource,
+        fetchText: work.includes('deploy-runtime') ? readAfterIssuerDeploy : readIssuerResource,
       });
       // Over the listener's keys the lists are signed on the operator's host, after issuer-host and issuer-enrol: this
       // step checks the DID document against the chain and stops there.
-      if (listener) {
+      if (vaultMode) {
         if (!check.document.ok) throw new Error(`${check.did}: the DID document the Home serves does not match the chain (${check.document.reason})`);
-        state.notes = [...state.notes.filter((n) => !n.startsWith('Issuer:')), `Issuer: ${check.did}. Its DID document is at https://${d.homeHost}/a/${agent}/did.json. Its issuing keys are on the isolated listener; its status lists are published by the issuer host.`];
+        state.notes = [...state.notes.filter((n) => !n.startsWith('Issuer:')), `Issuer: ${check.did}. Its DID document is at https://${d.homeHost}/a/${agent}/did.json. Status publication requires the estate's enrolled publisher.`];
         return { state: 'done', detail: `${check.did} resolves and matches the chain (status mode vault). Its lists are published after issuer-host and issuer-enrol.` };
       }
       const outcome = issuerOutcome(check);
@@ -2442,7 +2501,7 @@ async function main() {
   }
   // A resumed build of a descriptor town's estate gets the public-fetch flag even when its Worker settings were written
   // before the flag was (the first Front Range Town estate): the changed sections then redeploy below.
-  if (TOWN.deployment && state.done.includes('workers-config') && (PART === 'all' || PART === 'estate')) publicFetch();
+  if (!(DRY && ONLY) && TOWN.deployment && state.done.includes('workers-config') && (PART === 'all' || PART === 'estate')) publicFetch();
   const named = !!ONLY && ISSUER_ONLY.includes(ONLY);
   if (named && ONLY !== 'issuer-operator') {
     const effect = STEP_EFFECTS[ONLY!]!;

@@ -14,7 +14,13 @@ export { REGISTRIES_BASE_SEPOLIA };
 import { CONTRACTS as REGISTRIES_HOPECHAIN } from './registries-hopechain.js';
 export { REGISTRIES_HOPECHAIN };
 
+import { CONTRACTS as FRONT_RANGE } from './fr-town-2.js';
+import { CONTRACTS as HN_TOWN } from './hn-town.js';
+export { FRONT_RANGE, HN_TOWN };
+
 const TABLE = {
+  "fr-town-2": FRONT_RANGE,
+  "hn-town": HN_TOWN,
   "base-sepolia": BASE_SEPOLIA,
   "faithchain": FAITHCHAIN,
   "faithchain-5": FAITHCHAIN_5,
@@ -25,7 +31,7 @@ const TABLE = {
 };
 
 export function getDeployments(network) {
-  const c = TABLE[network];
+  const c = Object.hasOwn(TABLE, network) ? TABLE[network] : undefined;
   if (!c) throw new Error('[@ap-home/deployments] no deployments for network ' + network);
   return c;
 }

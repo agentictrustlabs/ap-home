@@ -90,7 +90,8 @@ test('the issuer over the listener’s keys: the facets are built from the pinne
   const run = readFileSync('scripts/estate-oneclick/run.mts', 'utf8');
   const step = run.slice(run.indexOf('  issuer: {'), run.indexOf("  'issuer-types': {"));
   assert.ok(step.indexOf('if (listener) {') > 0 && step.indexOf('if (listener) {') < step.indexOf('ensureIssuerVault('));
-  assert.match(step, /listener \? \{ statusMode: 'vault' as const \} : \{\}/);
+  assert.match(step, /const vaultMode = direct \|\| !!listener/);
+  assert.match(step, /vaultMode \? \{ statusMode: 'vault' as const \} : \{\}/);
   assert.match(step, /issuer\.statusMode === 'bootstrap' && work\.includes\('token'\)/);
 });
 

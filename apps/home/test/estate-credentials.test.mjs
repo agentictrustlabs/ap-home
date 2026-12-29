@@ -11,15 +11,16 @@ const home = new URL('../', import.meta.url);
 const require = createRequire(new URL('../../package.json', home));
 const { build } = createRequire(require.resolve('tsx'))('esbuild');
 
-async function bundle() {
+async function bundle(privateHome) {
   const { outputFiles } = await build({
     stdin: { resolveDir: fileURLToPath(home), loader: 'tsx', contents: `
       import { createRoot } from 'react-dom/client';
       import { flushSync } from 'react-dom';
       import { PersonalCredentials } from './src/components/portal/PersonalCredentials';
       import { PersonalEmailCredentials } from './src/components/portal/PersonalEmailCredentials';
+      import { HomeRouteCard } from './src/components/portal/visibility/HomeRouteCard';
       let root;
-      window.show = ({ token, agentName, signInEmail, prompt }) => {
+      window.show = ({ token, agentName, signInEmail, prompt, visibility }) => {
         root?.unmount();
         document.getElementById('root').replaceChildren();
         root = createRoot(document.getElementById('root'));
@@ -27,16 +28,21 @@ async function bundle() {
           agentAddress: '0x' + 'a'.repeat(40), agentDeployed: true, credentialCheckReady: true, agentName, signInEmail,
           session: { token, via: 'email', fresh: false }, profile: { agent: 'eip155:1:0x' + 'a'.repeat(40), credential: 'oidc' },
         };
-        flushSync(() => root.render(prompt ? <PersonalEmailCredentials onConnect /> : <PersonalCredentials pendingCheckDelaysMs={[150, 300]} />));
+        flushSync(() => root.render(visibility ? <HomeRouteCard /> : prompt ? <PersonalEmailCredentials onConnect /> : <PersonalCredentials pendingCheckDelaysMs={[150, 300]} />));
       };
     ` },
     platform: 'browser', bundle: true, write: false, jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+    define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}',
+      ...(privateHome && { 'process.env.NEXT_PUBLIC_HOME_ROUTING': '"owner-choice"', 'process.env.NEXT_PUBLIC_HOME_CREDENTIALS': '"private"' }) },
     plugins: [{ name: 'fixtures', setup(builder) {
-      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|ConfirmSession|config|CommonsNameCard|sign-in-email|domain)$/ },
+      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|ConfirmSession|config|CommonsNameCard|sign-in-email|domain|connect-client|home-locator)$/ },
         () => ({ path: 'fixtures', namespace: 'test' }));
       builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
         export const useSession = () => window.current;
+        export const HOME_ORIGIN = '', saveHomeLocator = async () => {};
+        export const readEstateDeclaration = async () => window.route;
+        export const signHashFor = async () => { window.signed = true; };
+        export const declareEstate = async () => { window.route = ''; return { ok: true }; };
         export const resolveVia = (credential, via) => via;
         export const activateInteractionsIfNeeded = async () => ({ ok: true });
         export const mailboxGrant = async () => ({ synthetic: true });
@@ -60,8 +66,8 @@ const MEMBER = valid('2027-12-25T10:00:00.000Z'), EMAIL = valid('2027-01-24T10:0
 const journey = { email: 'none', connection: 'none', connected: false, name: 'none', member: 'none', protectedNaming: false };
 
 /** A page whose every request is answered here. `estate(token, body, n)` answers the one request; `federation(token, body)` the ceremony. */
-async function open(t, { estate, federation, account = () => ({ json: { enabled: false } }), email = () => ({ status: 400, json: { error: 'unexpected' } }) }) {
-  const script = await bundle();
+async function open(t, { estate, federation, claim = { state: 'unused' }, account = () => ({ json: { enabled: false } }), email = () => ({ status: 400, json: { error: 'unexpected' } }), privateHome = false }) {
+  const script = await bundle(privateHome);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ serviceWorkers: 'block' });
@@ -73,6 +79,8 @@ async function open(t, { estate, federation, account = () => ({ json: { enabled:
     const r = route.request(), path = r.url().slice(origin.length);
     if (!r.url().startsWith(origin)) { seen.failures.push('left the Home: ' + r.url()); return route.abort(); }
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (path === '/connect/estate-services?owner=0x' + 'a'.repeat(40) + '&tld=me')
+      return route.fulfill({ json: { claim } });
     if (path === '/a2a/auth/csrf') return route.fulfill({ json: { token: csrf } });
     const token = (r.headers().authorization ?? '').slice('Bearer '.length);
     if (r.method() === 'POST' && path === '/connect/estate-credentials' && r.headers()['x-csrf-token'] === csrf) {
@@ -105,6 +113,73 @@ async function open(t, { estate, federation, account = () => ({ json: { enabled:
   return { page, seen, show: (options) => page.evaluate(o => window.show(o), options) };
 }
 const ready = (results, emailOffered = true) => ({ json: { enabled: true, emailOffered, results } });
+
+test('private Home flags a previous public association and warns about retained history after withdrawal', async t => {
+  const { page, seen, show } = await open(t, { privateHome: true });
+  await page.evaluate(() => { window.route = 'Hope Estate'; window.signed = false; });
+  await show({ token: 'return', visibility: true });
+  await expect(page.getByText(/Anyone who knows your agent address/)).toContainText('Hope Estate');
+  assert.equal(await page.evaluate(() => window.signed), false);
+  await page.getByRole('button', { name: 'Withdraw my Home address' }).click();
+  await expect(page.getByText(/Your agent has no public Home listing/)).toBeVisible();
+  await expect(page.getByText(/Earlier records and copies can remain public/)).toBeVisible();
+  assert.equal(await page.evaluate(() => window.signed), true);
+  assert.deepEqual(seen, { failures: [], estate: [], federation: [], email: [], account: [] });
+});
+
+test('private Home waits for a separate estate request even with a public name or a Commons offer', async t => {
+  const { page, seen, show } = await open(t, {
+    privateHome: true,
+    account: () => ({ json: { enabled: true, view: { held: false } } }),
+    estate: () => ready({ member: MEMBER, email: EMAIL }),
+    federation: () => ({ json: { ...journey, memberOffered: true } }),
+  });
+  const request = page.getByRole('button', { name: 'Request estate credentials' });
+  await show({ token: 'return', prompt: true });
+  await show({ token: 'return', agentName: 'unrelated.me' });
+  await expect(request).toBeVisible();
+  await expect(page.getByTestId('credential-account-email')).toBeVisible();
+  assert.deepEqual(seen, { failures: [], estate: [], federation: [], email: [], account: ['status'] });
+  await request.click();
+  await expect(page.getByTestId('credential-list')).toBeVisible();
+  assert.deepEqual(seen.estate, [['return', { action: 'connect' }]]);
+  assert.deepEqual(seen.federation, [['return', { action: 'status' }]]);
+  await show({ token: 'next' });
+  await expect(request).toBeVisible();
+  await expect(page.getByTestId('credential-account-email')).toBeVisible();
+  assert.deepEqual(seen.account, ['status', 'status']);
+  assert.equal(seen.estate.length, 1);
+  assert.equal(seen.federation.length, 1);
+  assert.deepEqual(seen.failures, []);
+});
+
+test('current Commons ownership without a primary name is distinct from a credential', async t => {
+  const { page, seen, show } = await open(t, {
+    estate: () => ready({ member: MEMBER, email: EMAIL }),
+    claim: { state: 'claimed', name: 'current.me' },
+    federation: () => ({ status: 404, json: { error: 'not_configured' } }),
+  });
+  await show({ token: 'no-station' });
+  const name = page.getByTestId('credential-name-registered');
+  await expect(name).toContainText('Your agent owns current.me on AP Commons.');
+  await expect(name).toHaveAttribute('data-state', 'issuer-offline');
+  await expect(name).toContainText('You do not need to register again.');
+  await expect(name.getByRole('button', { name: /Download/ })).toHaveCount(0);
+  assert.deepEqual(seen.failures, []);
+});
+
+test('the name issuer can ask for an existing registration without a primary name or a second purchase', async t => {
+  const { page, seen, show } = await open(t, {
+    estate: () => ready({ member: MEMBER, email: EMAIL }),
+    claim: { state: 'claimed', name: 'current.me' },
+    federation: () => ({ json: { ...journey, nameEnrolment: true } }),
+  });
+  await show({ token: 'has-name' });
+  await expect(page.getByRole('button', { name: 'Get Name Registered for current.me' })).toBeVisible();
+  await expect(page.getByText('Choose a name here.')).toHaveCount(0);
+  assert.deepEqual(seen.federation, [['has-name', { action: 'status' }]]);
+  assert.deepEqual(seen.failures, []);
+});
 
 test('three cards in order, each with what it says, who issued it, when it expires and its state', async t => {
   const { page, seen, show } = await open(t, {

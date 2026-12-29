@@ -4,6 +4,7 @@
 // memory: the latest read per session, so the request made right after sign-in and the Credentials page share it.
 import type { MembershipView } from '@ap-home/shared/estate-membership';
 import { ensureCsrfToken, resetCsrf } from '../csrf';
+import { PRIVATE_HOME_CREDENTIALS } from '../lib/home-routing';
 
 export type EstateCredentialsRead =
   /** This estate issues no credential of its own (the runtime said `not_configured`). The page is as it was. */
@@ -13,7 +14,7 @@ export type EstateCredentialsRead =
   | { kind: 'gate'; gate: 'signed-out' | 'custody' }
   /** The estate issues credentials, and this read could not be made. */
   | { kind: 'blocked'; reason: 'renew-grant' | 'unavailable' }
-  | { kind: 'ready'; emailOffered: boolean; member: MembershipView; email?: MembershipView };
+  | { kind: 'ready'; issuanceUnavailable?: true; emailOffered: boolean; member: MembershipView; email?: MembershipView };
 
 const isView = (v: unknown): v is MembershipView => !!v && typeof v === 'object' && typeof (v as MembershipView).held === 'boolean';
 
@@ -23,7 +24,7 @@ async function ask(token: string, action: 'connect' | 'status', begin = false, r
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'X-CSRF-Token': await ensureCsrfToken() },
     body: JSON.stringify({ action, ...(begin ? { begin: true } : {}) }),
   });
-  const body = await response.json().catch(() => null) as { error?: string; enabled?: boolean; emailOffered?: boolean; results?: { member?: unknown; email?: unknown } } | null;
+  const body = await response.json().catch(() => null) as { error?: string; enabled?: boolean; issuanceUnavailable?: boolean; emailOffered?: boolean; results?: { member?: unknown; email?: unknown } } | null;
   if (response.status === 404) return { kind: 'off' };
   if (response.status === 401) return { kind: 'gate', gate: 'signed-out' };
   if (response.status === 403) {
@@ -34,7 +35,7 @@ async function ask(token: string, action: 'connect' | 'status', begin = false, r
   const member = body?.results?.member, email = body?.results?.email;
   if (!response.ok || body?.enabled !== true || !isView(member)) return { kind: 'blocked', reason: 'unavailable' };
   const emailOffered = body.emailOffered === true && isView(email);
-  return { kind: 'ready', emailOffered, member, ...(emailOffered ? { email: email as MembershipView } : {}) };
+  return { kind: 'ready', emailOffered, member, ...(body.issuanceUnavailable === true && { issuanceUnavailable: true as const }), ...(emailOffered ? { email: email as MembershipView } : {}) };
 }
 
 // ── the latest read, per session ────────────────────────────────────────────────────────────────────────────────
@@ -85,7 +86,9 @@ let begun: { token: string; request: Promise<EstateCredentialsRead> } | null = n
  * up. Once per session. It is not the request the page shows and nothing waits for it: `finishEstateCredentials` is made
  * when her vault can keep a credential, and the issuer joins it to what this one started. A failure here says nothing.
  */
-export function beginEstateCredentials(token: string): Promise<EstateCredentialsRead> {
+export function beginEstateCredentials(token: string): Promise<EstateCredentialsRead | null> {
+  // Spec 470. Skip before creating a cache entry, CSRF request or background issuance.
+  if (PRIVATE_HOME_CREDENTIALS) return Promise.resolve(null);
   if (begun?.token === token) return begun.request;
   const entry = entryFor(token);
   const request = ask(token, 'connect', true).catch((): EstateCredentialsRead => ({ kind: 'blocked', reason: 'unavailable' })).then((read) => {
@@ -102,7 +105,8 @@ export const estateCredentialsBegun = (token: string): boolean => begun?.token =
 
 /** The request that keeps the credentials, once the vault key and the grant are in place. Whoever sees that first asks;
  *  another caller in this session shares the request in flight or its answer. */
-export function finishEstateCredentials(token: string): Promise<EstateCredentialsRead> {
+export function finishEstateCredentials(token: string): Promise<EstateCredentialsRead | null> {
+  if (PRIVATE_HOME_CREDENTIALS) return Promise.resolve(null);
   const { read, last } = entryFor(token);
   if (last === 'connect' && (read?.kind === 'ready' || read?.kind === 'off')) return Promise.resolve(read);
   return requestEstateCredentials(token, 'connect');

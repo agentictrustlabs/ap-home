@@ -200,6 +200,8 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
 
 export interface IssuerRuntimeInput {
   estate: string;
+  /** The name in the signed badge, shared with the vault's issuer host. */
+  estateName: string;
   /** The sender's pins (apps/agent-runtime/src/issuer-sender.ts `IssuerSenderPins`): public values and one digest. */
   senderPins: Record<string, unknown>;
   townFinalityService: string;
@@ -225,9 +227,19 @@ export function stageIssuerRuntime(source: string, input: IssuerRuntimeInput) {
   let sections = own(source, estate);
   let toml = source;
   const table = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
+  // The runtime reconstructs the Open Badge signed through the authority. Its issuer, name and description
+  // must match the vault's approved document byte for byte. The runtime falls back to the ID only for that name.
+  const name = input.estateName;
+  requireThat(typeof name === 'string' && !!name && name.trim() === name && !/[\x00-\x1f\x7f]/.test(name) && noSecret(name), 'invalid_issuer_runtime_name');
+  const existing = /^\s*ESTATE_NAME\s*=\s*(.+)$/m.exec(table);
+  requireThat(!existing || [JSON.stringify(name), "'" + name + "'"].includes(existing[1]!.trim()), 'conflicting_issuer_runtime_name');
   const line = /^\s*ISSUER_SENDER\s*=\s*(.*)$/m.exec(table);
   requireThat(!line || line[1]!.trim() === "'" + text + "'", 'conflicting_issuer_runtime_setting');
-  if (!line) toml = toml.replace(table, () => table.trimEnd() + "\nISSUER_SENDER = '" + text + "'\n\n");
+  const additions = [
+    ...(!existing && name !== estate ? ["ESTATE_NAME = '" + name + "'"] : []),
+    ...(!line ? ["ISSUER_SENDER = '" + text + "'"] : []),
+  ];
+  if (additions.length) toml = toml.replace(table, () => table.trimEnd() + '\n' + additions.join('\n') + '\n\n');
   sections = own(toml, estate);
   const wanted: [string, string][] = [['TOWN_FINALITY', 'service = "' + input.townFinalityService + '"'],
     ...(input.published ? [[ISSUER_PUBLISHED.binding, 'service = "' + vault + '"\nentrypoint = "' + ISSUER_PUBLISHED.entrypoint + '"']] as [string, string][] : [])];

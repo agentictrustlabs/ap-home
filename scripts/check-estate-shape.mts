@@ -113,7 +113,7 @@ for (const d of decls) {
   // with `BadArgsLength`). A pin that does not carry the chain's record yet is SAID, not passed.
   const { file, record } = deploymentRecord(d);
   if (!record) {
-    console.warn(`! ${d.id}: ${file} is not in the pinned @agenticprimitives/contracts — CHAIN_ID ${runtime.CHAIN_ID ?? '<unset>'} / CONTRACTS_GENERATION ${runtime.CONTRACTS_GENERATION ?? '<unset>'} are UNVERIFIED (bump the pin to a release that carries the record)`);
+    console.warn(`! ${d.id}: ${file} is missing from the deployment records — CHAIN_ID ${runtime.CHAIN_ID ?? '<unset>'} / CONTRACTS_GENERATION ${runtime.CONTRACTS_GENERATION ?? '<unset>'} are UNVERIFIED (supply the verified town record)`);
   } else {
     const { vars: fromRecord } = townVarsFromDeployment(record);
     for (const k of ['CHAIN_ID', 'CONTRACTS_GENERATION'] as const) {
@@ -201,7 +201,14 @@ for (const d of decls) {
   }
   // An estate that declares an issuer carries the runtime sender's pins (public; written by the issuer-host step).
   // Without a declared issuer the same row is a setting nobody classified.
-  const issuerVars = (d as { issuer?: unknown }).issuer ? ['ISSUER_SENDER'] : [];
+  const issuerVars = (d as { issuer?: unknown }).issuer ? ['ISSUER_SENDER', 'ESTATE_NAME'] : [];
+  if (issuerVars.length && vault.ESTATE_ISSUER_HOST) {
+    const name = runtime.ESTATE_NAME ?? d.id;
+    let approvedName: unknown;
+    try { approvedName = JSON.parse(vault.ESTATE_ISSUER_HOST).estateName; } catch { /* report drift without printing the pins */ }
+    if (!name || name.trim() !== name || name !== approvedName)
+      add(d.id, 'derived', 'ESTATE_NAME', 'the runtime and vault would build different membership badges. Check the issuer-host configuration');
+  }
   if (issuerVars.length && !runtime.ISSUER_SENDER) add(d.id, 'derived', 'ISSUER_SENDER', 'the estate declares an issuer and the runtime has no sender pins: run the builder with --only issuer-host');
   const known = new Set([...Object.keys(deriveVars(d)), ...Object.keys(POSTURE), ...REQUIRED_KEY_IDS, ...Object.keys(d.extras ?? {}), ...Object.keys(releaseVars), ...issuerVars]);
   for (const k of Object.keys(runtime)) {

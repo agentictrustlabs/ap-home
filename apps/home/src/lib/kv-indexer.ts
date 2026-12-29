@@ -7,6 +7,7 @@
 // AgentSession of THAT agent authorizes them (spec 227 P0-C) — this module is the
 // storage, not the authorization gate.
 
+import { OWNER_CHOOSES_HOME_ROUTE } from './home-routing';
 import type { IndexerPort, EvidenceLink } from '@agenticprimitives/identity-directory';
 import type { CanonicalAgentId, CredentialPrincipal } from '@agenticprimitives/types';
 
@@ -145,8 +146,8 @@ export async function unlinkEmailFacet(kv: KvLike, email: string, agent: Canonic
 // Separate from the login facet on purpose: the facet decides which home an email-code sign-in opens (and a
 // Google-verified address must not change that), while this index only answers "is someone with this address
 // here". Written from every verified sign-in (Google's verified email, an email code), keyed by the address's
-// SHA-256 like the facet. A person can stop being found this way (`setFindableByEmail`); they are findable by
-// default — the friend you invited by email is the friend you meant.
+// SHA-256 like the facet. A person can stop being found this way (`setFindableByEmail`); owner-choice deployments require
+// an explicit opt-in. The private index also supports redeeming an invitation.
 const emailOwnerKey = (hash: string): string => `owner:email:${hash}`;
 const findableKey = (agent: string): string => `findable:email:${(agent.match(/0x[0-9a-fA-F]{40}$/)?.[0] ?? agent).toLowerCase()}`;
 
@@ -156,7 +157,8 @@ export async function recordEmailOwner(kv: KvLike, email: string, agent: Canonic
 }
 
 export async function isFindableByEmail(kv: KvLike, agent: string): Promise<boolean> {
-  return (await kv.get(findableKey(agent))) !== 'off';
+  const value = await kv.get(findableKey(agent));
+  return OWNER_CHOOSES_HOME_ROUTE ? value === 'on' : value !== 'off';
 }
 
 export async function setFindableByEmail(kv: KvLike, agent: string, on: boolean): Promise<void> {
@@ -232,10 +234,21 @@ export async function readRotation(kv: KvLike, iss: string, sub: string): Promis
 
 /** Bump the rotation → the next Google sign-in derives a FRESH home ("use Google for a new home").
  *  Returns the new rotation. The old home is left behind (still server-custodied), per spec 235 §5b. */
-export async function bumpRotation(kv: KvLike, iss: string, sub: string): Promise<number> {
-  const next = (await readRotation(kv, iss, sub)) + 1;
-  await kv.put(rotationKey(iss, sub), String(next));
-  return next;
+export async function bumpRotation(kv: KvLike & {
+  createIfAbsent?(key: string, value: string): Promise<boolean>;
+  compareAndSet?(key: string, expected: string, replacement: string | null): Promise<boolean>;
+}, iss: string, sub: string, expected: number): Promise<number | null> {
+  // A repeated old session must never advance the next, possibly undeployed
+  // account. Compare the exact stored counter and only write this session's successor.
+  if (!Number.isSafeInteger(expected) || expected < 0 || expected >= Number.MAX_SAFE_INTEGER) return null;
+  const key = rotationKey(iss, sub);
+  const raw = await kv.get(key);
+  if ((raw ?? '0') !== String(expected)) return null;
+  const next = expected + 1;
+  const changed = raw === null
+    ? await kv.createIfAbsent?.(key, String(next))
+    : await kv.compareAndSet?.(key, raw, String(next));
+  return changed === true ? next : null;
 }
 
 /** Record a credential->agent link the indexer PROPOSES (the on-chain port confirms).

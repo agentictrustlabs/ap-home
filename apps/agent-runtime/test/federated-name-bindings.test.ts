@@ -226,3 +226,19 @@ it('does not offer the member type without its profile, and installs it only as 
   const { FEDERATED_NAME_HOLDER: _h, FEDERATED_NAME_ISSUERS: _i, ...email } = f.env;
   expect(() => f.home(email)).toThrow('incomplete_member_bindings');
 });
+
+it('allows an existing-name enrolment with estate email only and refuses all federated email and purchase actions', async () => {
+  const f = setup();
+  const { FEDERATED_HOLDER, FEDERATED_ISSUERS, FEDERATED_RECEIPTS, ...names } = f.env;
+  names.FEDERATED_CREDENTIALS_PROFILE = JSON.stringify({ audience, profiles: { NameRegistered: nameProfile } });
+  const home = f.home(names);
+  expect(await home.act({ action:'status' })).toMatchObject({ nameEnrolment:true });
+  await home.warm();
+  await expect(home.act({action:'send', email:'person@example.test'})).rejects.toThrow('credential_action_refused');
+  await expect(home.act({action:'quote', name:'sample.me'})).rejects.toThrow('credential_action_refused');
+  expect(f.consent).not.toHaveBeenCalled();
+  expect(await home.act({action:'enrol',name:'sample.me'})).toMatchObject({enrolment:{name:'sample.me',state:'recorded'}});
+  expect(f.issuerCalls.map(c=>c.path)).toEqual(['/locate-name','/enrol-name','/registered','/offer']);
+  for (const invalid of [{FEDERATED_HOLDER},{FEDERATED_ISSUERS},{FEDERATED_RECEIPTS},{FEDERATED_PROTECTED_NAMING:'true'}])
+    expect(()=>f.home({...names,...invalid})).toThrow('incomplete_name_bindings');
+});

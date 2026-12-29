@@ -11,6 +11,7 @@
 //                 own grant in its own object (the payee's-receipt pattern): one per member, a new ask replaces her last.
 // The steward's `credential.issue` then binds the credential to the key her request names, and marks it issued.
 import { type ToolSpec, type ToolInvoker } from '@agenticprimitives/orchestration';
+import { membershipAccountProfiles } from './organization-member-profile.js';
 import { ADAPTER } from './adapter-declarations.js';
 import type { OrgMembershipAnswer } from './member-roles.js';
 
@@ -34,11 +35,16 @@ export const CREDENTIAL_REQUEST_TOOL: ToolSpec = {
   id: CREDENTIAL_REQUEST_CAPABILITY,
   verbs: ['ask for a credential', 'request a credential', 'request my membership credential'],
   description:
-    'Asks an organization the person BELONGS TO for an anonymous credential it vouches for (a membership credential), bound '
-    + 'to the person\'s own device key, so its steward can issue it. The person\'s own act; it grants nothing and issues '
-    + 'nothing — the steward issues. Only to an organization whose records name them a member. Args: org (the organization, '
-    + 'as the ask names it), credentialType (default "membership").',
-  inputSchema: { type: 'object', properties: { org: { type: 'string', description: 'The organization they belong to' }, credentialType: { type: 'string' } }, required: ['org'] },
+    'Ask for proof of membership in an organization the person belongs to. For a new membership credential use '
+    + 'credentialType OrganizationMember and omit accountProfile unless an alternative was agreed. '
+    + 'For an anonymous device-bound credential use the legacy membership type. Only the steward can issue it.',
+  inputSchema: {
+    type: 'object', properties: {
+      org: { type: 'string', description: 'The organization they belong to' },
+      credentialType: { type: 'string', description: 'OrganizationMember for new requests. Omitting the type preserves the existing anonymous request.' },
+      accountProfile: { type: 'string', enum: [...membershipAccountProfiles], description: 'Only for OrganizationMember. Defaults to ap-account-v1.' },
+    }, required: ['org'],
+  },
   capability: { id: CREDENTIAL_REQUEST_CAPABILITY, action: 'request', resourceArg: 'org' },
   risk: 'low', adapter: ADAPTER.sync,
   selfAuthorized: true,
@@ -60,6 +66,10 @@ const isPublicJwk = (k: unknown): k is { kty: 'EC'; crv: 'P-256'; x: string; y: 
 
 export function credentialRequestInvoker(deps: CredentialRequestDeps, person: string | undefined): ToolInvoker {
   return async (_toolId, args) => {
+    // Spec 470 goes through the separate member request handler even without an explicit profile.
+    if (args.credentialType === 'OrganizationMember' || Object.keys(args).some(k => k !== 'org' && k !== 'credentialType')) {
+      return { code: 'credential_request_arguments', refused: 'Use the approved arguments for one credential profile.' };
+    }
     if (!person) return { refused: 'asking for a credential is the member\'s own act, and there is no signed-in person on this run' };
     const me = person.toLowerCase();
     const org = String(args.org ?? '').toLowerCase();

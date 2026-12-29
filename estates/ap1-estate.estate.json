@@ -50,7 +50,7 @@
     "MAILBOX_RECEIPT_ORIGIN": "https://ap1.agenticprimitives.net",
     "MAILBOX_RECEIPT_AUDIENCE": "urn:ap:estate-issuance:ap1-estate"
   },
-  "_releaseBindings": "What the approved credential releases (Email Verified, Name Registered, Estate Member) bound on this estate, declared so every builder deploy carries it: the runtime's seven private service bindings and three public variables, and the Home's one variable. They were added to the live Workers by the releases' own uploads and were in no file here, so a plain deploy of the estate's block removed them. The builder writes the runtime's into its wrangler.toml block (run.mts --only release-bindings) and the Home's into its generated config; check:estate-shape holds the block to this. FEDERATED_PROTECTED_NAMING stays false until the owner decides otherwise.",
+  "_releaseBindings": "The builder carries the runtime's private service bindings and public variables into its wrangler.toml block and the Home's into its generated config. Keep the existing credential services, including the mailbox challenge derived from the issuance record. Spec 470 requires the private agent service and AP_PRIVATE_AGENT_REQUIRED together on this Home. An unavailable private service must block enrollment. FEDERATED_PROTECTED_NAMING stays false until the owner decides otherwise.",
   "releaseBindings": {
     "runtime": {
       "vars": {
@@ -72,7 +72,11 @@
       "vars": {
         "FEDERATED_PROTECTED_NAMING": "false",
         "ESTATE_EMAIL_CREDENTIAL": "true",
-        "ESTATE_ACCOUNT_EMAIL": "true"
+        "ESTATE_ACCOUNT_EMAIL": "true",
+        "AP_PRIVATE_AGENT_REQUIRED": "1"
+      },
+      "services": {
+        "PRIVATE_AGENT_GATE": "ap1-estate-private-agent"
       }
     }
   },

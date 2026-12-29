@@ -146,7 +146,7 @@ export function Download({ read, file }: { read(): Promise<{ credential: string;
   </>;
 }
 
-export function CredentialCards({ read, parts, token, estate, agentName, signInEmail, refresh, pendingCheckDelaysMs = PENDING_CHECK_DELAYS_MS }: {
+export function CredentialCards({ read, parts, token, estate, agentName, claimedName, signInEmail, refresh, pendingCheckDelaysMs = PENDING_CHECK_DELAYS_MS }: {
   read: Ready;
   /** The federation ceremony's parts: the independent email check and the name step. */
   parts: FederationParts;
@@ -154,6 +154,7 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
   /** The estate's name, as the person knows it. */
   estate: string;
   agentName?: string | undefined;
+  claimedName?: string | undefined;
   signInEmail?: string | undefined;
   /** Makes the one request again (`connect`), and answers with what it found. */
   refresh: () => Promise<EstateCredentialsRead | null>;
@@ -197,12 +198,12 @@ export function CredentialCards({ read, parts, token, estate, agentName, signInE
     return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [waiting, pendingCheckDelaysMs]);
 
-  const member = estateMemberCard(ready?.member ?? null, estate, block);
+  const member = estateMemberCard(ready?.member ?? null, estate, block, ready?.issuanceUnavailable);
   // The estate issues Email Verified itself, or (an estate that does not) the federation's check is the only one.
   const ownEmail = !!block || !!ready?.emailOffered;
   const loading = !parts.view && parts.busy && !parts.notice;
-  const email = ownEmail ? estateEmailCard(ready?.email ?? null, estate, block) : federationEmailCard(parts.view, loading);
-  const name = nameRegisteredCard(parts.view, { name: agentName, working: parts.working, available: parts.available, loading });
+  const email = ownEmail ? estateEmailCard(ready?.email ?? null, estate, block, ready?.issuanceUnavailable) : federationEmailCard(parts.view, loading);
+  const name = nameRegisteredCard(parts.view, { name: agentName, claimedName, working: parts.working, available: parts.available, loading });
   const second = ownEmail ? independentEmailLine(parts.view) : null;
   const checkAgain = (label = 'Check again') =>
     <BusyButton busy={asking} busyLabel="Checking…" style={btnSty} onClick={() => void ask()}>{label}</BusyButton>;

@@ -21,6 +21,7 @@ import { orgCommonNameFields, sanitizeOrgProfileProjection } from '../../src/lib
 import { isMarkedMember, linkMaySteward, markMember, verifiedStewardship } from '../_lib/steward-record';
 import { verifyOrgGrantToMember } from '../_lib/verify-stewardship';
 import type { IncomingDelegation } from '../_lib/verify-delegation';
+import { custodyChangeGuard } from '../_lib/custody-change';
 import { sessionCustodies } from '../_lib/session-custody';
 import { verifiedTreasuries } from '../_lib/verified-treasuries';
 
@@ -744,10 +745,17 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   let custodyValidated: unknown = undefined;
   if (body?.custody !== undefined && body?.custody !== null) {
     try {
-      custodyValidated = buildCustodyDescriptor(body.custody as CustodyDescriptor);
+      const descriptor = buildCustodyDescriptor(body.custody as CustodyDescriptor);
+      if (descriptor.targetSA.toLowerCase() !== org) return jsonCors({ error: 'descriptor_target_mismatch' }, request, 400);
+      custodyValidated = descriptor;
     } catch (e) {
       return jsonCors({ error: 'invalid custody descriptor', detail: e instanceof Error ? e.message : String(e) }, request, 400);
     }
+  }
+
+  if (custodyValidated) {
+    const refusal = await custodyChangeGuard(env, 'eip155:' + CHAIN_ID + ':' + org);
+    if (refusal) return jsonCors({ error: 'custody_account_unavailable' }, request, refusal.status);
   }
 
   // ── RETIRE THE LINK ───────────────────────────────────────────────────────────────────────────

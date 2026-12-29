@@ -7,7 +7,7 @@ import {
   context,
   mandateData,
   mandateLifetime,
-  networkHost,
+  networkSite, faithnetNetwork, type NetworkSite,
   type NetworkMandate,
 } from '@ap-home/shared/network-mandate';
 import type { MembershipWitness } from './network-membership.js';
@@ -18,8 +18,7 @@ import type { NetworkEnv } from './personal-network.js';
 // configured static directory never falls back to self-service enrollment.
 export function selfService(env: NetworkEnv) {
   return (
-    env.ESTATE_ID === 'faithnet' &&
-    env.CHAIN_ID === '34348' &&
+    networkSite(env) !== null &&
     env.NETWORK_DIRECTORY === undefined &&
     env.NETWORK_HOST === undefined &&
     env.NETWORK_PRIVATE_KEYS === undefined
@@ -61,7 +60,7 @@ interface Storage {
 export const NETWORK_AUTH_OP = 'internal.network.authorization';
 const storageKey = 'personal-network-enrollment-v1:saltexchange';
 const declinedKey = 'personal-network-invites-declined:saltexchange';
-const endpoint = networkHost + '/network/peer';
+
 const domain = 'ap-network/statement/v1\0';
 const scoped = new Set(['check', 'status', 'delivered', 'offer', 'query', 'forward']);
 const children = new Set(['presentation', 'bundle', 'edge']);
@@ -109,7 +108,9 @@ export async function networkEnrollment(
   enabled: boolean,
   authority: boolean,
   now = Date.now(),
+  site: NetworkSite = faithnetNetwork,
 ): Promise<Enrollment> {
+  const endpoint = site.runtime + '/network/peer';
   const { kind } = cmd;
   requireValid(/^0x[0-9a-f]{40}$/.test(owner) && authority === (kind === 'approve' || kind === 'remove'));
   let saved = (await storage.get(storageKey)) as PrivateRecord | undefined;
@@ -184,7 +185,7 @@ export async function networkEnrollment(
         key: new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey)),
         pending: {
           mandate,
-          digest: hashTypedData(mandateData(34348, mandate)),
+          digest: hashTypedData(mandateData(site.chainId, mandate)),
           expiresAt: now + challengeLifetime,
           validUntil: mandate.expiresAt,
           endpoint,
@@ -206,7 +207,7 @@ export async function networkEnrollment(
       pending.mandate.expiresAt === pending.mandate.validFrom + mandateLifetime &&
       pending.mandate.publicClaims?.length === 0 &&
       cmd.digest === pending.digest &&
-      hashTypedData(mandateData(34348, pending.mandate)) === pending.digest &&
+      hashTypedData(mandateData(site.chainId, pending.mandate)) === pending.digest &&
       typeof cmd.signature === 'string' &&
       /^0x(?:[a-fA-F0-9]{2}){1,8192}$/.test(cmd.signature),
   );

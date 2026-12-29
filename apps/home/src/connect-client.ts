@@ -1,5 +1,7 @@
 // Browser orchestration for the real wallet (SIWE) connect → resolve → bootstrap
 // → PII, all against the live broker + the deployed demo-a2a worker (via /a2a).
+import { PRIVATE_AGENT_PATH, privateSignInEnabled, reservedSignIn, verificationStart } from './lib/private-sign-in';
+import { OWNER_CHOOSES_HOME_ROUTE, routeChange } from './lib/home-routing';
 import { accountMover, type GenerationReader } from './lib/account-generation';
 import { HomeAccountClient } from './lib/estate-account-client';
 import { sessionField } from './lib/home-session';
@@ -79,14 +81,15 @@ export type SignHash = (hash: Hex) => Promise<Hex>;
 export const AUD = 'demo-sso';
 
 export type SiweOutcome =
+  | { status: 'reserved' }
   | { status: 'issued'; token: string; address: Address; agent: Address }
   | { status: 'bootstrap'; address: Address }
   | { status: 'disambiguate' | 'rejected'; address?: Address; reason?: string };
 
-async function getNonce(): Promise<string> {
+async function getNonce(): Promise<{ nonce: string; aud?: string }> {
   const r = await fetch('/connect/nonce');
   if (!r.ok) throw new Error('nonce fetch failed');
-  return ((await r.json()) as { nonce: string }).nonce;
+  return r.json();
 }
 
 /** Connect a wallet, sign SIWE, resolve to an AgentSession (or signal bootstrap). */
@@ -94,7 +97,7 @@ export async function siweLogin(): Promise<SiweOutcome> {
   // Force the wallet account picker — siweLogin is the custodian-CHOOSING sign-in, so the admin picks which
   // account/custodian rather than silently defaulting to the wallet's active one (multi-custodian, spec 266).
   const address = await connectWallet(true);
-  const nonce = await getNonce();
+  const { nonce, aud } = await getNonce();
   const message = buildMessage({
     domain: window.location.host,
     address,
@@ -104,12 +107,14 @@ export async function siweLogin(): Promise<SiweOutcome> {
     statement: 'Sign in to Agentic Connect — proving you control this wallet.',
   });
   const signature = await personalSign(address, message);
+  const started = verificationStart();
   const r = await fetch('/connect/siwe', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ message, signature, aud: AUD }),
+    body: JSON.stringify({ message, signature, aud: aud ?? AUD }),
   });
   const body = (await r.json()) as { status: string; token?: string; agent?: string; reason?: string };
+  if (reservedSignIn(body, r.ok, started)) return { status: 'reserved' };
   if (body.status === 'issued' && body.token) {
     return { status: 'issued', token: body.token, address, agent: (body.agent ?? address) as Address };
   }
@@ -122,6 +127,7 @@ export async function bootstrapWithWallet(
   address: Address,
   onStep?: (s: string) => void,
   callData?: Hex,
+  expectedAgent?: Address,
 ): Promise<{ ok: true; agent: Address } | { ok: false; error: string }> {
   await ensureCsrfToken();
   onStep?.('Preparing your workspace…');
@@ -147,6 +153,8 @@ export async function bootstrapWithWallet(
     return { ok: false, error: built.error ?? `deploy build failed (HTTP ${buildRes.status})` };
   }
   onStep?.('Confirm in your wallet…');
+  if (expectedAgent && String(built.userOp.sender).toLowerCase() !== expectedAgent.toLowerCase())
+    return { ok: false, error: 'The deployment does not match the approved agent.' };
   const signature = await personalSign(address, built.userOpHash);
   onStep?.('Securing on the network…');
   const submitRes = await fetch('/a2a/session/deploy/submit', {
@@ -681,6 +689,7 @@ export async function presentRegisteredName({ owner, signOwner, label, tld, decl
 // ── Passkey (WebAuthn) ──────────────────────────────────────────────
 export type { DemoPasskey };
 export type PasskeyOutcome =
+  | { status: 'reserved' }
   | { status: 'issued'; token: string; passkey: DemoPasskey }
   | { status: 'bootstrap'; passkey: DemoPasskey }
   | { status: 'disambiguate' | 'rejected'; passkey?: DemoPasskey; reason?: string };
@@ -805,10 +814,18 @@ export async function secureHomeGoogleNoName(
 export async function passkeyLogin(registerIfMissing = true): Promise<PasskeyOutcome> {
   let passkey = loadPasskey();
   if (!passkey) {
-    if (!registerIfMissing) return { status: 'rejected', reason: 'no passkey on this device' };
+    if (!registerIfMissing) {
+      if (await privateSignInEnabled()) {
+        window.location.assign(PRIVATE_AGENT_PATH);
+        return { status: 'reserved' };
+      }
+      return { status: 'rejected', reason: 'no passkey on this device' };
+    }
     passkey = await registerPasskey('Agentic Connect passkey');
   }
-  const { challenge } = (await (await fetch('/connect/passkey-challenge')).json()) as { challenge: Hex };
+  const ceremony = await fetch('/connect/passkey-challenge', { cache: 'no-store', redirect: 'error' });
+  if (!ceremony.ok) throw Error('Could not confirm passkey sign-in. Try again.');
+  const { challenge, privateAvailable, aud } = await ceremony.json() as { challenge: Hex; privateAvailable?: boolean; aud?: string };
   let signature: Hex;
   try {
     signature = await signWithPasskey(challenge);
@@ -820,9 +837,10 @@ export async function passkeyLogin(registerIfMissing = true): Promise<PasskeyOut
     // the stale cache and report rejected so the caller falls through to the name/bootstrap path (the
     // person's own-subdomain ceremony) instead of dead-ending on the error. A register flow still throws.
     const noCredential = e instanceof DOMException ? e.name === 'NotAllowedError' : /not allowed|no passkey|timed out/i.test(e instanceof Error ? e.message : String(e));
-    if (!registerIfMissing && noCredential) { clearPasskey(); return { status: 'rejected', reason: 'stale passkey cache' }; }
+    if (!registerIfMissing && noCredential && !privateAvailable) { clearPasskey(); return { status: 'rejected', reason: 'stale passkey cache' }; }
     throw e;
   }
+  const started = verificationStart();
   const r = await fetch('/connect/passkey', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -832,10 +850,12 @@ export async function passkeyLogin(registerIfMissing = true): Promise<PasskeyOut
       pubKeyY: passkey.pubKeyY.toString(),
       challenge,
       signature,
-      aud: AUD,
+      aud: aud ?? AUD,
     }),
   });
   const body = (await r.json()) as { status: string; token?: string };
+  if (reservedSignIn(body, r.ok, started)) return { status: 'reserved' };
+  if (privateAvailable && (!r.ok || body.status !== 'issued')) throw Error('This passkey could not be confirmed.');
   if (body.status === 'issued' && body.token) return { status: 'issued', token: body.token, passkey };
   if (body.status === 'bootstrap') return { status: 'bootstrap', passkey };
   return { status: (body.status as 'disambiguate' | 'rejected') ?? 'rejected', passkey };
@@ -1178,6 +1198,7 @@ export async function bootstrapWithPasskey(
   passkey: DemoPasskey,
   onStep?: (s: string) => void,
   callData?: Hex,
+  expectedAgent?: Address,
 ): Promise<{ ok: true; agent: Address } | { ok: false; error: string }> {
   await ensureCsrfToken();
   onStep?.('Preparing your workspace…');
@@ -1207,6 +1228,8 @@ export async function bootstrapWithPasskey(
   onStep?.('Confirm with your device…');
   // `justCreated`: this sign runs moments after registerPasskey — arm the Windows Hello
   // indexing-race handling (patient retries + guided failure) in signAssertion.
+  if (expectedAgent && String(built.userOp.sender).toLowerCase() !== expectedAgent.toLowerCase())
+    return { ok: false, error: 'The deployment does not match the approved agent.' };
   const signature = await signWithPasskey(built.userOpHash, { justCreated: true, onRetry: onStep });
   onStep?.('Securing on the network…');
   const submitRes = await fetch('/a2a/session/deploy/submit', {
@@ -2777,7 +2800,7 @@ export async function stepUpToAgent(
 ): Promise<{ ok: true; token: string } | { ok: false; error: string }> {
   if (via === 'wallet') {
     const address = await connectWallet();
-    const nonce = await getNonce();
+    const { nonce } = await getNonce();
     const message = buildMessage({
       domain: window.location.host,
       address,
@@ -2870,7 +2893,7 @@ export async function connectWithName(
     try { address = await connectCustodianCached(info.agent, recallHomeEoa(name) ?? info.connectionAddress); }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'wallet connection failed' }; }
     rememberHomeEoa(name, address); // remember the custodian EOA so next sign-in defaults straight to it
-    const nonce = await getNonce();
+    const { nonce } = await getNonce();
     const message = buildMessage({
       domain: window.location.host,
       address,
@@ -3224,6 +3247,10 @@ const ATL_CAPABILITIES: Hex = keccak256(toBytes('atl:capabilities'));
 /** The estate an agent belongs to, as its estate agent's NAME (`imbnet.estate`). */
 const ATL_ESTATE: Hex = keccak256(toBytes('atl:estate'));
 
+export async function readEstateDeclaration(sa: Address): Promise<string> {
+  return (await readProfileString(sa, ATL_ESTATE)).trim().toLowerCase();
+}
+
 async function readProfileString(sa: Address, predicate: Hex): Promise<string> {
   const pc = createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
   return (await pc.readContract({
@@ -3394,23 +3421,29 @@ export async function declareEstate(
   sa: Address,
   estateName: string,
   signHash: SignHash,
-  opts: { displayName?: string } = {},
+  opts: { displayName?: string; action?: 'publish' | 'withdraw' } = {},
 ): Promise<{ ok: true; txHash?: Hex; already?: true } | { ok: false; error: string }> {
   const value = (estateName ?? '').trim().toLowerCase();
   if (!value) return { ok: false, error: 'no estate name configured for this Home' };
+  const mode = opts.action ?? 'automatic';
+  if (mode === 'automatic' && OWNER_CHOOSES_HOME_ROUTE) return { ok: false, error: 'owner_choice_required' };
   const resolver = CONTRACTS.agentProfileResolver;
+  let current: string | null = null;
   let registered = false;
   try {
     const pc = createPublicClient({ chain: CHAIN, transport: http(DEFAULT_RPC_URL) });
     registered = (await pc.readContract({ address: resolver, abi: agentProfileResolverAbi, functionName: 'isRegistered', args: [sa] })) as boolean;
     if (registered) {
-      const current = (await pc.readContract({ address: resolver, abi: agentProfileResolverAbi, functionName: 'getStringProperty', args: [sa, ATL_ESTATE] })) as string;
-      if ((current ?? '').trim().toLowerCase() === value) return { ok: true, already: true };
-    }
-  } catch { /* unreadable → attempt the write; the chain is the judge, not this read */ }
+      current = (await pc.readContract({ address: resolver, abi: agentProfileResolverAbi, functionName: 'getStringProperty', args: [sa, ATL_ESTATE] })) as string;
+      current = current.trim().toLowerCase();
+    } else current = '';
+  } catch { /* Legacy automation retries. An owner choice requires a successful read. */ }
+  const change = routeChange(mode, current, value);
+  if (change === 'deny') return { ok: false, error: 'route_unavailable' };
+  if (change === 'unchanged') return { ok: true, already: true };
   const calls: ContractCall[] = [];
   if (!registered) calls.push(buildRegisterProfileCall({ profileResolver: resolver, agent: sa, displayName: opts.displayName ?? '' }));
-  calls.push({ to: resolver, value: 0n, data: encodeFunctionData({ abi: agentProfileResolverAbi, functionName: 'setStringProperty', args: [sa, ATL_ESTATE, value] }) });
+  calls.push({ to: resolver, value: 0n, data: encodeFunctionData({ abi: agentProfileResolverAbi, functionName: 'setStringProperty', args: [sa, ATL_ESTATE, mode === 'withdraw' ? '' : value] }) });
   return executeCall(sa, signHash, buildExecuteBatchCallData(calls));
 }
 

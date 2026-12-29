@@ -11,6 +11,9 @@ export interface Bridge {
    * own process (ap-federation spec 464); `estate` the estate station's (Ring 0
    * spec 465 §6.2.3). The operator sets it, never a caller. */
   BROKER_STATION?:string;
+  /** An isolated second naming authority on this tunnel. Only the pinned
+   * private service binding can select it, never a request field. */
+  NAME_BROKER_PORT?:string;
   /** The estate's signer Worker (evidence/estate-signer-worker.ts), a private service binding. Bound only with
    * `BROKER_STATION = "estate-direct"`, and then nothing else here is: no VPC service, no address, no access token. */
   ESTATE_SIGNER?:{fetch(request:Request):Promise<Response>};
@@ -31,6 +34,10 @@ export async function callBroker(env:Bridge,role:'holder'|'issuer'|'vault'|'issu
   // address, never an access token.
   if ((role==='issue')!==estate || (estate && !direct && !env.BROKER_VPC)) throw Error('authority_offline');
   let origin='http://127.0.0.1:'+(estate ? estateAuthorityPort : publicationStations[names ? 'names' : 'email'].authorityPort);
+  if (env.NAME_BROKER_PORT !== undefined) {
+    if (!names || !env.BROKER_VPC || env.NAME_BROKER_PORT !== '8806') throw Error('authority_offline');
+    origin='http://127.0.0.1:8806';
+  }
   if (direct) origin=ESTATE_SIGNER_ORIGIN;
   else if (env.BROKER_VPC) {
     if (env.BROKER_ORIGIN || env.BROKER_ACCESS_ID || env.BROKER_ACCESS_SECRET) throw Error('authority_offline');

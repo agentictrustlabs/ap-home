@@ -1,0 +1,74 @@
+// A named, private RPC service of the estate runtime. The binding
+// cannot return a secret or sign caller-provided bytes. No public handler.
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { chainedAuditSinkFor } from './audit-chain.js';
+import { custodyDerivationOpts, type AkcsEnv } from './akcs.js';
+import { deriveSubjectCustodian } from './custody-oidc.js';
+import { privateAgentCustodian } from './private-agent-custodian.js';
+import { principal, purpose, messageFor, privateSettings, type AccountService } from './private-agent-ap1.js';
+import { createPrivateAgentReader } from './private-agent-reader.js';
+import { accountClient, bridgeEnvToProcessEnv, type Env } from './index.js';
+
+type Subject = Parameters<AccountService['initialSigner']>[0];
+type Query<K extends keyof AccountService> = Parameters<AccountService[K]>[0];
+function bound(env: Env & AkcsEnv) {
+  const s = privateSettings(env.ESTATE_ID);
+  if (env.FEDERATED_HOME_ORIGIN !== s.issuer ||
+      env.CHAIN_ID !== String(s.chainId) || env.DEMO_SSO_AUD !== s.audience ||
+      env.AGENT_ACCOUNT_FACTORY?.toLowerCase() !== s.factory || env.DELEGATION_MANAGER?.toLowerCase() !== s.manager ||
+      env.TIMESTAMP_ENFORCER?.toLowerCase() !== s.enforcers.timestamp ||
+      env.ALLOWED_METHODS_ENFORCER?.toLowerCase() !== s.enforcers.allowedMethods ||
+      env.ALLOWED_TARGETS_ENFORCER?.toLowerCase() !== s.enforcers.allowedTargets ||
+      env.AKCS_TENANT_ID !== env.ESTATE_ID || !env.RPC_URL || !env.TOWN_FINALITY)
+    throw Error('private_account_scope');
+  return s;
+}
+export async function ap1Signer(env: Env, raw: Subject) {
+  bound(env);
+  const subject = principal.parse(raw);
+  // Only the host estate's existing subject provider may be used. When
+  // upgraded to dedicated or managed custody it keeps the strict adapter.
+  bridgeEnvToProcessEnv(env);
+  if (env.A2A_CUSTODY_KMS_BACKEND !== 'local-aes' || env.A2A_ALLOW_LOCAL_MASTER_KEY !== 'true')
+    return privateAgentCustodian(env, subject);
+  // Development estates, with the same explicit subject root and derivation
+  // as /custody/oidc/resolve. No general-purpose signer crosses this RPC.
+  const auditSink = chainedAuditSinkFor(env);
+  if (!auditSink || !env.A2A_INTERNAL_MARKER?.trim() || !env.A2A_CUSTODY_ROOT_KEY ||
+      env.A2A_KMS_BACKEND !== 'agentic-kms' || env.A2A_RELAYER_KMS_BACKEND !== 'agentic-kms')
+    throw Error('private_custody_unavailable');
+  return deriveSubjectCustodian({ iss: 'email', sub: subject.hash }, env.A2A_CUSTODY_ROOT_KEY, {
+    ...custodyDerivationOpts(env), auditSink, rotation: subject.rotation,
+  });
+}
+
+export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements AccountService {
+  #reader() {
+    const settings = bound(this.env);
+    return createPrivateAgentReader(this.env, settings);
+  }
+  state(input: Query<'state'>) { return this.#reader().state(input); }
+  describe(input: Query<'describe'>) { return this.#reader().describe(input); }
+  verify(input: Query<'verify'>) { return this.#reader().verify(input); }
+  async initialSigner(subject: Subject) {
+    try { return (await ap1Signer(this.env, subject)).cSub; }
+    catch { throw Error('private_signer_unavailable'); }
+  }
+  async approve(raw: Subject, input: Parameters<AccountService['approve']>[1]) {
+    try {
+      const subject = principal.parse(raw), intent = purpose.parse(input);
+      const now = () => Math.floor(Date.now() / 1000);
+      const settings = bound(this.env);
+      const digest = messageFor(subject, intent, now(), settings);
+      const key = await ap1Signer(this.env, subject);
+      const reader = this.#reader();
+      const [owner, state] = await Promise.all([
+        accountClient(this.env).getAddressForAgentAccount({ custodians: [key.cSub], salt: 0n }),
+        reader.state(intent.agent),
+      ]);
+      if (state !== 'undeployed' || owner.toLowerCase() !== intent.agent ||
+          messageFor(subject, intent, now(), settings) !== digest) throw Error('private_signing_scope');
+      return await key.sign(digest);
+    } catch { throw Error('private_request_refused'); }
+  }
+}

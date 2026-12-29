@@ -1,4 +1,5 @@
 'use client';
+import { PRIVATE_AGENT_PATH, privateSignInEnabled } from '../../lib/private-sign-in';
 import { HomeFooter } from '../shared/HomeFooter';
 import { WorkingBar } from './WorkingBar';
 // Full-bleed entry experience shown by the portal gate when NOT authed (or mid relying-app
@@ -30,6 +31,8 @@ const passkeyEnabled = whitelabel.onboarding.credentialMethods.includes('passkey
 const emailEnabled = whitelabel.onboarding.credentialMethods.includes('email');
 const phoneEnabled = whitelabel.onboarding.credentialMethods.includes('phone');
 import { useEnrollReq, type EnrollApi, usesSessionCeremony, isDeployTemplate } from './useEnrollReq';
+import { HomeRouteChoice } from './HomeRouteChoice';
+import { OWNER_CHOOSES_HOME_ROUTE } from '../../lib/home-routing';
 import { OnboardingJourney } from './OnboardingJourney';
 import { DemoPeopleFold } from './DemoPeopleFold';
 import { RecognizedEnroll } from './RecognizedEnroll';
@@ -159,6 +162,7 @@ type View =
 export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
   const api = useEnrollReq();
   const { openSession, session, phase } = useSession();
+  const [routeChosen, setRouteChosen] = useState(false);
   const triedReviewSession = useRef<typeof session>(null);
   const [reviewHint] = useState(() => typeof window !== 'undefined' ? reviewProviderHint() : undefined);
   const reviewProbe = useRef<Promise<boolean> | null>(null);
@@ -423,6 +427,11 @@ export function EntryExperience({ mode }: { mode: 'entry' | 'enroll' }) {
         </button>
       </Shell>
     );
+  }
+  if (OWNER_CHOOSES_HOME_ROUTE && !routeChosen && phase === 'anon' &&
+      ['credential', 'enroll-entry', 'signin', 'journey', 'name', 'enroll-name'].includes(view.k)) {
+    return <Shell><HomeRouteChoice onContinue={() => setRouteChosen(true)}
+      canReturn={mode === 'entry' && view.k === 'credential' && emailEnabled} /></Shell>;
   }
   if (view.k === 'journey') {
     return (
@@ -731,6 +740,10 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
   // The wallet button is offered whenever the config names it; whether an injected provider is actually
   // present is a client-only check (set after mount to avoid an SSR/first-paint mismatch) that decides
   // what the CLICK does — the door never hides a configured way in because this browser lacks it.
+  const [privateHome, setPrivateHome] = useState(false);
+  useEffect(() => {
+    if (!enrollApi && !reviewName) void privateSignInEnabled().then(setPrivateHome).catch(() => undefined);
+  }, [enrollApi, reviewName]);
   const [walletAvail, setWalletAvail] = useState(false);
   useEffect(() => { setWalletAvail(hasWallet()); }, []);
   // Remote-persona arrival (uupg tracker demo — ?signer=remote&opener=<allowlisted>): the opener holds the
@@ -772,6 +785,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
       // registerIfMissing=false: never silently mint a key here — a fresh user takes the named/
       // bootstrap path. A discoverable assertion that resolves an existing home → straight in.
       const out = await passkeyLogin(false);
+      if (out.status === 'reserved') return;
       if (out.status === 'issued' && out.token) {
         // Best-effort handle for the beat — never gates the session: on any failure we fall
         // straight through to onSession with what (if anything) we have.
@@ -805,6 +819,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
     await paintYield(); // paint "Confirm in your wallet…" before MetaMask blocks
     try {
       const out = await siweLogin();
+      if (out.status === 'reserved') return;
       if (out.status === 'issued' && out.token) {
         let name: string | null = null;
         let address: Address | null = (out.agent ?? null) as Address | null;
@@ -871,6 +886,8 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
         {appRequest
           ? appRequest.act === 'networking'
             ? 'Sign in with the same account you use for Salt Exchange to review Networking access. You choose whether to approve.'
+            : appRequest.act === 'credential-review'
+            ? 'Sign in with the same account you use in the app. You can review the credential status before sharing it.'
             : appRequest.act === 'wallet-record'
             ? `Sign in to review the request from ${whitelabel.relyingApps.find((a) => a.client_id === appRequest.from)?.name ?? 'MyOrgWallet'}.`
             : appRequest.act === 'membership'
@@ -890,6 +907,9 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
           ? 'Sign in, then you’ll return.'
           : `Sign in or get started. Your ${whitelabel.brand.name} name is how others find your agent — not something you need to remember to get back in.`}
       </p>
+      {privateHome && !enroll && !appRequest && !reviewName && <p className="onboarding-sub">
+        New accounts can start without a deployment fee. <a href={PRIVATE_AGENT_PATH}>Open your private agent</a>
+      </p>}
       {offers('social') && <SocialConnect onGoogle={onGoogle} onYouVersion={onYouVersion} primary />}
       {enrollApi ? (
         <>

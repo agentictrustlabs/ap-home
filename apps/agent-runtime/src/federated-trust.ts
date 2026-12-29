@@ -60,7 +60,7 @@ export function createFederatedTrust(options: FederatedTrustOptions) {
   const { audience, holderChainId, readers, publication, now = Date.now } = options;
   const profiles = structuredClone(options.profiles);
   const pins = structuredClone(publication.pins);
-  const types: BadgeType[] = profiles.NameRegistered === undefined
+  const types: BadgeType[] = profiles.EmailVerified === undefined ? ['NameRegistered'] : profiles.NameRegistered === undefined
     ? ['EmailVerified'] : profiles.EstateMember === undefined
       ? ['EmailVerified', 'NameRegistered'] : ['EmailVerified', 'NameRegistered', 'EstateMember'];
   // The member type is issued by the naming issuer itself (spec 465 §4). It is

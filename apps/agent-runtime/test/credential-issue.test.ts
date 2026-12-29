@@ -1,5 +1,5 @@
 import { prepareApprovedIssue } from '../src/evidence/prepare.js';
-import type { OpenAcOrder, WalletOrder } from '../src/evidence/client.js';
+import type { IssueOrder } from '../src/evidence/client.js';
 // Spec 444 W3 — the organization issues its member's credential: refuses a non-member, refuses an organization with no
 // issuer facet, asks for a vouched claim it was not given, signs under issuance evidence naming THIS digest, records the
 // issuance in the organization's vault without the claim values, and delivers the credential to the member.
@@ -33,7 +33,7 @@ function world(opts: { facet?: IssuerFacetRecordV1 | null; members?: string[]; w
     writeRecord: async (s: string, rt: string, r: unknown) => { if (opts.writeFails || (opts.memberVaultRefuses && s === MEMBER)) return { ok: false, error: 'record_scope_denied' }; records.set(rt, r); return { ok: true }; },
     issuingSign: async (keyId: string, message: Uint8Array, ev: { evidenceToken: string; audience: string }) => { signed.push({ keyId, message, ev }); return issuingKey.sign(message); },
     issuerPublicJwk: async () => issuingKey.publicJwk() as unknown as Record<string, unknown>,
-    prepareIssuance: (order: OpenAcOrder | WalletOrder) => prepareApprovedIssue(order, Math.floor(Date.now() / 1000),
+    prepareIssuance: (order: IssueOrder) => prepareApprovedIssue(order, Math.floor(Date.now() / 1000),
       async (subject, claims) => { evidence.push({ subject, claims }); return `ev.${claims.digest}`; }),
     credentialDigestOf: async (jwt: string) => credentialDigestOf(jwt),
     thumbprintOf: (jwk: { x: string; y: string }) => p256JwkThumbprint(jwk),
