@@ -41,6 +41,23 @@ FOUNDRY_OFFLINE=true pnpm --dir apps/agent-runtime exec vitest run test/private-
 pnpm --dir apps/vault exec vitest run test/private-agent-storage.test.ts
 ```
 
+## Encrypted vault and workspace status
+
+This separate test checks an existing workspace session. It runs the Home gate, encrypted vault, key custody adapter and audit writes against a migrated local SQLite database. The key service transport runs in process with either zero or 12 ms of added delay per call. The fixture uses local signers. It excludes initial enrollment, network calls to a hosted database, and the app's A2A and private MCP checks.
+
+Each row uses three warmups and 20 measured requests per version. The same status fixture ran on `4287a327` and `1b5b5210` on 29 December 2026. Every request succeeded, with three audited unwraps before and two after. Both versions refused access when the key service failed.
+
+| Added wait per key call | Before median / p95, ms | After median / p95, ms |
+| --- | ---: | ---: |
+| None | 5.3 / 7.8 | 4.0 / 6.0 |
+| 12 ms | 43.4 / 45.1 | 16.2 / 18.1 |
+
+Run the current version from the repository root. The test checks the number of unwraps and audit entries. It prints elapsed times without imposing a machine-dependent timing limit.
+
+```sh
+AP_WORKSPACE_TIMINGS=20 pnpm --dir apps/vault exec vitest run test/private-agent-storage.test.ts -t 'measures encrypted'
+```
+
 ## Live measurement still needed
 
 For each estate measure first visit and reconnect separately. Record the distribution for discovery, code verification through summary, cold and warm encrypted reads, a confirmed write, private workspace status, membership check, A2A and the final private MCP response. Separate first-use key provisioning and finality catch-up. Include denial, withdrawal and outages in the run. Track counts, durations, method and a coarse outcome only. Exclude identifiers, prompts, codes, signatures, grants, credentials and record contents. A fast sign-in options response says nothing about the cost of an authenticated request.
