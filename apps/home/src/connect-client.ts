@@ -1,6 +1,6 @@
 // Browser orchestration for the real wallet (SIWE) connect → resolve → bootstrap
 // → PII, all against the live broker + the deployed demo-a2a worker (via /a2a).
-import { HOME_SIWE_STATEMENT } from '@ap-home/shared/private-agent';
+import { HOME_SIWE_STATEMENT } from '@ap-home/shared/home-siwe';
 import { inAccountOrder } from './lib/account-order';
 import { PRIVATE_AGENT_PATH, privateSignInEnabled, reservedSignIn, verificationStart } from './lib/private-sign-in';
 import { OWNER_CHOOSES_HOME_ROUTE, routeChange } from './lib/home-routing';
@@ -55,7 +55,7 @@ import type { Address, Hex, AdvertisedCapabilityV1 } from '@agenticprimitives/ty
 import { getClient } from './lib/oidc-clients';
 import { fastPollMs } from './lib/fast-poll';
 import { encodeFunctionData, createPublicClient, http, keccak256, toBytes, stringToHex, getAddress } from 'viem';
-import { x402, computeMandateId, type PaymentMandate, type Hex32 } from '@agenticprimitives/payments';
+import type { PaymentMandate, Hex32 } from '@agenticprimitives/payments';
 import { connectWallet, connectWalletAccounts, personalSign, rememberHomeEoa, recallHomeEoa, connectedAccountsSilent, rememberSessionCustodian, recallSessionCustodian } from './lib/wallet';
 import { registerPasskey, signWithPasskey, signWithDiscoverablePasskey, connectAssertionDiscoverable, loadPasskey, clearPasskey, passkeyRpId, type DemoPasskey } from './lib/passkey';
 import { ensureCsrfToken, csrfHeaders, resetCsrf } from './csrf';
@@ -296,6 +296,7 @@ export async function chargePayment(
   // audit H-9): `delegationRef` is the EIP-712 hash of exactly the delegation redeemed below. A rail that settles
   // this mandate (`x402.createX402Rail(...).settle`) refuses unless the delegation it is handed hashes to this
   // reference and is the payer's — a mandate from one account can then never spend another account's delegation.
+  const { x402, computeMandateId } = await import('@agenticprimitives/payments');
   const payer = deleg.delegator;
   const delegationRef = hashDelegation(delegation as Delegation, CHAIN_ID, CONTRACTS.delegationManager) as Hex32;
   // Uniform funding (all custodians): top up the person-treasury if it can't cover this charge.

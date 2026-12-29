@@ -31,6 +31,9 @@ async function open(t, { begin, inPlace, coming = false, early = 409, privateHom
         const gate = window.planes = {}; gate.ready = new Promise(r => { gate.open = r; });
         window.checked = [];
         export const AUD = 'x', DEPLOYMENT_EPOCH = 'e', ESTATE_NAME = '', NEW_PERSON_TLD = 'me', CENTRAL_AUTH_DOMAIN = 'example.test', CONNECT_DOMAIN = 'example.test';
+        export const CHAIN_ID = 34348, CHAIN_NAME = 'Fixture', DEFAULT_RPC_URL = 'https://rpc.example.test';
+        export const getClient = () => undefined, moveStewardedAgents = async () => ({ failed: [] });
+        export const loadReservedImpactProfile = () => { throw Error('unexpected reserved session'); };
         export const cacheConnectionCustodian = async () => {}, declareEstate = async () => ({ ok: true }), listManagedAgents = async () => [];
         export const fetchProfile = async () => ({ agent: 'eip155:1:0x' + 'a'.repeat(40), name: null, deployed: true, credential: 'oidc' });
         export const loadImpactProfile = async () => ({}), isProfilePhoto = () => false, setPersonAvatar = () => {}, exchangeCode = async () => '';

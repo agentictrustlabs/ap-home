@@ -8,7 +8,6 @@
 import type { Address } from '@agenticprimitives/types';
 import { invalidateRelatedOrgs, purchaseName, resolveCredential, typedTldForKind, type AgentKind, type PurchaseRefusal } from '../connect-client';
 import { signHashFor, type Via } from './onboarding';
-import { ensurePersonTreasury } from './treasury-birthright';
 import { NAMING_COIN, isPricedTld } from '../lib/naming-price';
 
 /** Is a name for this kind bought rather than registered? True on a chain whose root for the kind is priced. */
@@ -25,6 +24,7 @@ export async function buyNameForNewAgent(
   const via = (String(input.via ?? '').toLowerCase() || 'passkey') as Via;
   const typed = typedTldForKind(kind);
   if (!typed || !NAMING_COIN) return { ok: false, error: `no priced ending for ${kind} on this chain` };
+  const { ensurePersonTreasury } = await import('./treasury-birthright');
   const signPerson = await signHashFor(via, person, { token });
   const treasury = await ensurePersonTreasury({ person, via, token, signPerson }, onStep);
   if (!treasury.ok) return { ok: false, error: `your treasury: ${treasury.error}` };

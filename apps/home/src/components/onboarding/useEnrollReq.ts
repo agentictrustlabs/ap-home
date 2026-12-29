@@ -21,7 +21,7 @@ export function roleOfferFromParam(raw: string | null): { roleOffer?: RoleOfferV
   return { roleOfferRaw: raw };
 }
 
-import { CLIENT_DEFAULTS, applyClientDefaults } from '../../lib/client-defaults';
+import { CLIENT_DEFAULTS } from '../../lib/client-defaults-policy';
 import { isPaymentTemplate } from '../../whitelabel/config';
 import { useCallback, useEffect, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
@@ -288,7 +288,9 @@ export function deliverEnrollCode(enroll: EnrollReq, popupMode: boolean, code: s
     // `defaults_error`, so the app can tell the person what did not happen and where to finish it —
     // a person who arrived by email sat down with the house coach and no word about why (2026-09-13).
     const deadline = new Promise<{ error?: string }>((resolve) => setTimeout(() => resolve({ error: 'timed out after a minute' }), 90_000));
-    const attempt = () => applyClientDefaults(enroll.aud, (line) => console.log('[client-defaults]', line)).catch((e: unknown) => ({ applied: [], skipped: [], error: e instanceof Error ? e.message : String(e) }));
+    const attempt = () => import('../../lib/client-defaults')
+      .then(({ applyClientDefaults }) => applyClientDefaults(enroll.aud, line => console.log('[client-defaults]', line)))
+      .catch((e: unknown) => ({ applied: [], skipped: [], error: e instanceof Error ? e.message : String(e) }));
     void Promise.race([
       attempt().then(async (o) => {
         if (!o.error) return o;

@@ -7,7 +7,6 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { Address } from '@agenticprimitives/types';
 import { AUD, cacheConnectionCustodian, fetchProfile, type BasicProfile, declareEstate, listManagedAgents } from '../connect-client';
 import type { ReservedSession } from '../home/private-sign-in';
-import { ensurePersonProfile, personProfileEnabled } from '../home/person-interactions';
 import { loadReservedImpactProfile, loadImpactProfile, isProfilePhoto, type ImpactContactProfile } from '../profile-store';
 import { setPersonAvatar } from '../lib/avatar-store';
 import { exchangeCode } from '../server-client';
@@ -69,7 +68,6 @@ import { restoreSavedSession, shouldRestoreFromUrl } from './session-restore';
 import { ensurePlaybook } from '../home/ensure-playbook';
 import { activateInteractionsIfNeeded, activateVaultIfNeeded, flushPendingPlaneGrants, personPlanesComing, personPlanesInPlace, moveStewardedAgents, refreshStewardedGrantCoverage, resolveVia, signHashFor } from '../home/onboarding';
 import { isDemoCustodyHome } from '../lib/persona-custody';
-import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
 import { namesRoot } from '../lib/rooted-naming';
 import { OWNER_CHOOSES_HOME_ROUTE, PRIVATE_HOME_CREDENTIALS } from '../lib/home-routing';
@@ -140,6 +138,8 @@ export function ReservedSessionProvider({ reserved, signOut, children }: {
     let contact = confirmed;
     if (confirmed === undefined) {
       try {
+        const { ensurePersonProfile, personProfileEnabled } = await import('../home/person-interactions');
+        if (current !== generation.current) return;
         // Only a direct Home visit may restore access for the owner's name here.
         const direct = window.location.href === window.location.origin + '/';
         if (await (direct ? ensurePersonProfile(reserved) : personProfileEnabled(reserved.agent))) {
@@ -374,6 +374,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       // The treasury's link is written to her vault: only once her vault key is bound.
       if (!(await vaultReady)) { console.warn('[treasury] birthright waits for the vault key'); return; }
       const sign = await signHashFor(via, addr as Address, { token: session.token });
+      const { ensurePersonTreasury } = await import('../home/treasury-birthright');
+      if (!active) return;
       const r = await ensurePersonTreasury({ person: addr as Address, via, token: session.token, signPerson: sign });
       if (r.ok) { try { localStorage.setItem(memo, '1'); } catch { /* storage blocked */ } }
       else console.warn('[treasury] birthright skipped:', r.error);
