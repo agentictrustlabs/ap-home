@@ -7,6 +7,18 @@ export default defineConfig({
   // Keep pnpm's git dependency path (which contains a literal #) out of Vite's
   // URL parser. Node resolves the package's actual exports via the workspace link.
   plugins: [{
+    // A private test module, never part of a Worker, browser build or the
+    // ordinary allowlist. Leave the production schemas and lookups intact.
+    name: 'local-anvil-person-home',
+    enforce: 'pre',
+    transform(source, id) {
+      if (!id.endsWith('/shared/src/person-access.ts?anvil-home')) return;
+      const rows = 'Object.freeze([reservedTerms, faithnetTerms])';
+      if (!source.includes(rows)) throw Error('Update the synthetic Home fixture for the new estate registry');
+      return source.replace(rows, `Object.freeze([reservedTerms, faithnetTerms,
+        Object.freeze({ ...reservedTerms, iss: 'https://home.example', chainId: 31337, estate: 'local-test' })])`);
+    },
+  }, {
     name: 'ap-network-native-import',
     enforce: 'pre',
     resolveId(id) {

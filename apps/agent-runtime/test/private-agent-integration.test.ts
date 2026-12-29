@@ -10,7 +10,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { buildMessage } from '@agenticprimitives/connect-auth/siwe';
 import { LocalAesProvider } from '@agenticprimitives/key-custody';
 import type { SealedEnvelope } from '@agenticprimitives/vault';
-import { personProfileDigest, type PersonCommand } from '@ap-home/shared/person-access';
+import { personHomeAt, personProfileDigest, type PersonCommand } from '@ap-home/shared/person-access';
 import { issueVcJwt, verifyVcJwt } from '@agenticprimitives/verifiable-credentials';
 import { privateRecord, type PrivateAgentAction, type PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import { createPrivateAgentGate, type PrivateAgentPorts } from '../src/private-agent-gate.js';
@@ -19,6 +19,12 @@ import { privateAgentCustodian } from '../src/private-agent-custodian.js';
 import { realChainEnv } from './helpers/audit-store.js';
 import { openEmailHome } from './private-agent-home.js';
 import { testMembershipSql } from './organization-member-sql.js';
+
+// Only this opt-in suite imports the synthetic Anvil Home. Load the same
+// module for the gate and the grant schemas, including their closed-over policy.
+vi.mock('@ap-home/shared/person-access', async load => process.env.AP_ISSUER_CORE
+  ? import('../../shared/src/person-access.ts?anvil-home')
+  : load());
 
 const core = process.env.AP_ISSUER_CORE;
 const load = (file: string) => import(/* @vite-ignore */ pathToFileURL(resolve(core!, file)).href);
@@ -116,6 +122,12 @@ it.runIf(core)('reconnects reserved people, honors withdrawal and preserves seal
           wrapper: authorization.wrapper }) ? { ok: true, revision: 0, record: null } : null;
     };
     const iss = 'https://home.example', aud = 'demo-sso';
+    const actual = await vi.importActual<typeof import('@ap-home/shared/person-access')>('@ap-home/shared/person-access');
+    expect(actual.personHomeAt(iss, chainId)).toBeNull();
+    expect(personHomeAt(iss, chainId)).toMatchObject({ iss, chainId: foundry.id, estate: 'local-test' });
+    expect(personHomeAt('https://ap1.agenticprimitives.net', 3432073)?.estate).toBe('ap1-estate');
+    expect(personHomeAt(iss, 3432073)).toBeNull();
+    expect(personHomeAt('https://ap1.agenticprimitives.net', chainId)).toBeNull();
     const custody = { ...audit.env, A2A_CUSTODY_ROOT_KEY: root, A2A_CUSTODY_KMS_BACKEND: 'local-aes',
       A2A_ALLOW_LOCAL_MASTER_KEY: 'false', A2A_KMS_BACKEND: 'agentic-kms', A2A_RELAYER_KMS_BACKEND: 'agentic-kms' };
     // The signer checks the runtime backend settings independently.
