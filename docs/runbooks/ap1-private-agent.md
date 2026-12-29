@@ -33,7 +33,7 @@ The town gateway's aggregate RPC metrics include time bucket, application, estat
 
 ## Estate Member before deployment
 
-**Active on AP1 through the grant expiry on 28 January 2027 at 01:08:27 UTC.** The [reserved policy](../../specs/470-reserved-estate-member.md) applies to AP1 only. Open **Credentials**. Email and Google can request Estate Member through their existing custodian. MetaMask and passkey users choose **Request Estate Member** and sign one additional message. No participant should be asked for a payment or deployment. A failed request leaves Home available. A suspended, revoked or unconfirmed credential must never show as verified.
+**Active on AP1 through the grant expiry on 28 January 2027 at 01:08:27 UTC.** The [reserved policy](../../specs/470-reserved-estate-member.md) applies to AP1 only. Open **Credentials**. Email and Google can request Estate Member through their existing custodian. MetaMask and passkey users are asked for one additional signature by itself right after sign-in, once per session. After declining they can choose **Request Estate Member**. No participant should be asked for a payment or deployment. A failed request leaves Home available. A suspended, revoked or unconfirmed credential must never show as verified.
 
 For renewal or rollback, keep the active deployment available while preparing a replacement. The [issuer generator](../../scripts/estate-oneclick/estate-reserved-standing.mts) checks the public grant file against the estate settings during rebuilds. It cannot approve a replacement.
 

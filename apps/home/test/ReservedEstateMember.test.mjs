@@ -44,7 +44,7 @@ async function fixture(t) {
     plugins:[{name:'fixture',setup(b){
       b.onResolve({filter:/\/(passkey|chain)$/}, x=>x.path.startsWith('.') ? {path:'fixture',namespace:'test'} : undefined);
       b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:`
-        export const CHAIN_ID=3432073, CHAIN_NAME='fixture', DEFAULT_RPC_URL='';
+        export const CHAIN_ID=3432073, CHAIN_NAME='fixture', DEFAULT_RPC_URL='', PERMISSIONLESS_SUBREGISTRIES={};
         export const loadPasskey=()=>null, signWithPasskey=()=>{ throw Error('unavailable'); };
         export const signWithDiscoverablePasskey=digest=>window.promptDevice({method:'passkey',params:[digest]});
       `}));
@@ -126,8 +126,9 @@ async function fixture(t) {
     return issueVcJwt(vc,{facet,signer});
   }
   service.credential=await file();
-  const show=async(method,options={},summary=false)=>{
+  const show=async(method,options={},summary=false,first=false)=>{
     session=method && {agent:owner,method,expires:now()+600,...options};
+    await page.evaluate(([k,v])=>v ? sessionStorage.setItem(k,v) : sessionStorage.clear(),['ap.estate-member.asked',!first && session ? String(session.expires) : '']);
     await page.evaluate(([s,summary])=>window.render(s,summary),[session,summary]);
   };
   const button=name=>page.getByRole('button',{name,exact:true});
@@ -165,7 +166,7 @@ test('Estate Member asks MetaMask once, checks status again before an exact down
     await visible(state[0].toUpperCase()+state.slice(1));
     await expect(button('Request Estate Member')).toHaveCount(0);
   }
-  assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+  assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),1);
 });
 
 test('Email and Google automatically check, passkey requires a click, bad replies never enable export', async t=>{
@@ -257,4 +258,28 @@ test('A pending issuance completes on a status check with no further approval, a
   await expect(button('Download credential')).toBeVisible({timeout:8000});
   assert.deepEqual(calls,['member.check','member.check','member.prepare','member.issue','member.check']);
   assert.equal(prompts.filter(op=>op==='personal_sign').length,1);
+});
+
+test('A new sign-in is asked for the signature once by itself, and declining leaves the button',async t=>{
+  for (const [method,sign] of [['siwe-eoa','personal_sign'],['passkey','passkey']]) {
+    const {page,show,visible,calls,prompts}=await fixture(t);
+    await show(method,{},true,true);
+    await visible('Verified now');
+    assert.deepEqual(calls,['member.check','member.prepare','member.issue']);
+    assert.deepEqual(prompts.filter(p=>p===sign),[sign]);
+    assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),1);
+  }
+  const {show,service,button,visible,calls,prompts}=await fixture(t);
+  const expires=Math.floor(Date.now()/1000)+600;
+  service.cancel=true;
+  await show('siwe-eoa',{expires},false,true);
+  await visible('Your approval needed');
+  assert.deepEqual(calls,['member.check','member.prepare','member.check']);
+  await show(null);
+  await show('siwe-eoa',{expires});
+  await visible('Your approval needed');
+  assert.equal(prompts.filter(p=>p==='personal_sign').length,1);
+  service.cancel=false;
+  await button('Request Estate Member').click();
+  await visible('Verified now');
 });

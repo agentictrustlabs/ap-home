@@ -4,6 +4,7 @@
 // signed where approvals are signed. The assembly is `src/home/today.ts` (pure, table-tested); this component fetches
 // and renders on the UI system v2: a strip of the day's numbers, then one PANEL per block, each in ONE state — a
 // skeleton while its read is out, the rows once it answered, a fact when there is nothing, the failed read named.
+import { ReservedEstateMember } from './ReservedEstateMember';
 import { useMemo, type ComponentProps, type ReactNode } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { useSession } from '../../context/session';
@@ -59,7 +60,7 @@ export function TodayView(props: TodayProps) {
   const { reserved, session } = useSession();
   // Keep the layout and all supported links. A reserved session cannot
   // mount hooks that read workspaces, invite stewards or run the harness.
-  if (reserved) return props.scope.kind === 'person' ? <TodayPanels scope={props.scope} /> : null;
+  if (reserved) return props.scope.kind === 'person' ? <><ReservedEstateMember session={reserved} summary /><TodayPanels scope={props.scope} /></> : null;
   return session ? <ConnectedToday {...props} /> : null;
 }
 
