@@ -11,6 +11,7 @@
 // its own `.identity-popover` styling.
 import { useSession } from '../../context/session';
 import { AccountMenuLinks } from './AccountMenuLinks';
+import { AccountStateLine } from './AccountStateShield';
 import { AddressChip } from '../shared/AddressChip';
 import { ChevronDownIcon } from '../shared/Icons';
 import { Popover } from '../shared/ui';
@@ -41,6 +42,7 @@ export function IdentityChip({ open, onOpenChange }: { open?: boolean; onOpenCha
       >
         <div className="identity-popover-name" style={{ overflowWrap: 'anywhere' }}>{name ?? '—'}</div>
         {agentAddress && <AddressChip address={agentAddress} size="sm" withName={!reserved} />}
+        <AccountStateLine />
         {/* SIGN OUT SITS UNDER THE NAME, first. It used to be last, after every menu link — and in the
             sidebar-foot placement the menu opens UPWARD, so a long list pushed the one item people came
             for off the top. The way out of a session should never require scrolling to find. */}
