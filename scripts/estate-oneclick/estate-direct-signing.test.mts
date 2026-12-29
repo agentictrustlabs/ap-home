@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import {
   DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, SIGNER_SECRETS, jwkThumbprint, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState,
-  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, accountEmailBinding, withReleaseRow,
+  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerConfigText, signerNames, signerWorkerConfig, accountEmailBinding, withReleaseRow,
   type SignerFacts, type SignerKmsState,
 } from './estate-direct-signing.mts';
 import { defaultMailboxAudience, issuanceWorkerConfigs, parseIssuanceRecord, routeAuthorityConfig, stationAuthorityOf, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts } from './estate-issuance-steps.mts';
@@ -164,6 +164,19 @@ test('the signer’s settings: one configuration its Worker parses, on the share
   const vars = Object.fromEntries([...toml.matchAll(/^([A-Z_]+) = (?:'(.*)'|"(.*)")$/gm)].map((m) => [m[1], m[2] ?? m[3]]));
   assert.deepEqual(Object.keys(vars), ['SIGNER_CONFIG', 'TOWN_EPOCH']);
   assert.deepEqual(estateSignerConfig(vars.SIGNER_CONFIG).publication.pins.keyId, keys.revision.akcsKeyId);
+});
+
+test('a configuration too big for one Worker variable states what its types share once, and reads back the same', () => {
+  const small = signerConfigOf(signerFacts());
+  assert.equal(signerConfigText(small), JSON.stringify(small));
+  const full = JSON.stringify(small), limit = Buffer.byteLength(full) - 1, text = signerConfigText(small, limit);
+  assert.ok(Buffer.byteLength(text) <= limit);
+  assert.throws(() => signerConfigText(small, 1000), /does not fit/);
+  assert.deepEqual(estateSignerConfig(text), estateSignerConfig(full));
+  // A type may not restate, and so override, a shared value.
+  const raw = JSON.parse(text);
+  raw.issue.types[0].badge.homeOrigin = 'https://other.example';
+  assert.throws(() => estateSignerConfig(JSON.stringify(raw)), /estate_signer_not_configured/);
 });
 
 test('the release signer’s record: public, one row per estate, and its process parses the configuration made from it', async () => {

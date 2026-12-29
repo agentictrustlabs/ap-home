@@ -80,7 +80,8 @@
         "issuerKeyId": "issuer-key:vc-jose:faithnet-connect-1",
         "credentialTypes": [
           "OpenBadgeCredential",
-          "urn:ap:EstateEmailVerified"
+          "urn:ap:EstateEmailVerified",
+          "urn:ap:EstateNameRegistered"
         ]
       },
       "revision": {
