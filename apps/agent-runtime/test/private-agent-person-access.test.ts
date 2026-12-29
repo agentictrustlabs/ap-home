@@ -13,8 +13,10 @@ const put = { op: 'record.put', recordType: 'impact-profile', revision: 0,
   record: { v: 1, contact: { firstName: 'Alpha' } } } as const;
 const status = { op: 'profile.status' } as const;
 const off = { op: 'profile.disable' } as const;
+const open = { op: 'profile.open' } as const;
+const manual = { ...status, enabled: false, expires: null, manual: true };
 
-async function station(t: { onTestFinished(f: () => void): void }) {
+async function station(t: { onTestFinished(f: () => void): void }, method: 'email' | 'google' = 'email') {
   const db = new DatabaseSync(':memory:');
   t.onTestFinished(() => db.close());
   const f = fixture(db);
@@ -24,7 +26,7 @@ async function station(t: { onTestFinished(f: () => void): void }) {
       : { ok: true, revision: q.command.revision + 1 };
   });
   f.vault.profile = profile;
-  const user = await f.person(f.actor);
+  const user = await f.person(f.actor, method);
   async function review() {
     const result = await user.interact({ op: 'profile.prepare' });
     if (!result || !('op' in result) || result.op !== 'profile.prepare') throw Error('Review refused');
@@ -206,4 +208,96 @@ it('enables profile access only for the enrolled Google subject and current sess
   expect(await other.interact(get)).toBeNull();
   expect(await act({ action: 'logout' })).toEqual({ action: 'logout' });
   expect(await interact(get)).toBeNull();
+});
+
+it.for(['email', 'google'] as const)('opens only the exact %s session grant and reuses its verified proof', async (method, t) => {
+  const f = await station(t, method);
+  const { interact } = f.user;
+  const approve = vi.spyOn(f.service, 'approve');
+  const verify = vi.spyOn(f.service, 'verify');
+  expect(await interact(status)).toEqual({ ...status, enabled: false, expires: null });
+  expect(await interact(get)).toBeNull();
+  expect(await interact(put)).toBeNull();
+  for (const extra of [{ owner: f.actor }, { confirm: true }, { grant: {} }, { nonce: random() }, { signature: random() }])
+    expect(await interact({ ...open, ...extra } as never)).toBeNull();
+  expect(approve).not.toHaveBeenCalled();
+  const opened = await interact(open);
+  expect(opened).toEqual({ ...open, enabled: true, expires: expect.any(Number) });
+  expect(await interact(open)).toEqual(opened);
+  expect(approve).toHaveBeenCalledTimes(1);
+  expect(verify).toHaveBeenCalledTimes(2);
+  expect(f.profile).not.toHaveBeenCalled();
+  const [key, saved] = [...f.rows].find(([,row]) => 'wrapper' in row)!;
+  const { grant } = personProfileAccess.parse(saved);
+  expect(grant).toMatchObject({ method, owner: f.actor, noSubdelegation: true, resource: 'vault:impact-profile',
+    operations: ['record.get','record.put'], kmsKeyRef: 'akcs:vault-kek:' + f.actor });
+  expect(await interact(get)).toEqual({ ok: true, revision: 0, record: null });
+  expect(await interact(put)).toEqual({ ok: true, revision: 1 });
+  expect(f.profile.mock.calls[0]![0].authorization).toEqual(saved);
+  // Corrupt or unavailable proof must never cause a silent replacement.
+  f.rows.delete(key);
+  expect(await interact(open)).toBeNull();
+  f.rows.set(key, saved);
+  verify.mockResolvedValueOnce(false);
+  expect(await interact(open)).toBeNull();
+  expect(approve).toHaveBeenCalledTimes(1);
+  expect(await interact(off)).toEqual({ ...off, enabled: false, expires: null });
+  expect(await interact(status)).toEqual(manual);
+  expect(await interact(open)).toBeNull();
+  expect(await interact(get)).toBeNull();
+  const later = await f.person(f.actor, method);
+  expect(await later.interact(open)).toMatchObject({ enabled: true });
+  expect(await interact(status)).toEqual(manual);
+  const { approve: deliberate } = await f.review();
+  expect(await interact(deliberate)).toMatchObject({ enabled: true });
+  expect(await interact(open)).toMatchObject({ enabled: true });
+  expect(await interact(get)).toMatchObject({ ok: true });
+});
+
+it('does not replace a pending review, reopen an older session or race a withdrawal', async t => {
+  const f = await station(t);
+  const { interact } = f.user;
+  const { approve } = await f.review();
+  expect(await interact(status)).toEqual(manual);
+  expect(await interact(open)).toBeNull();
+  expect(await interact(approve)).toMatchObject({ enabled: true });
+  const old = await f.person(f.actor);
+  // An older active session has no positive eligibility marker.
+  f.db.exec('DELETE FROM private_agent_profile_open');
+  expect(await old.interact(open)).toBeNull();
+  expect(await old.interact(status)).toEqual(manual);
+  const fresh = await f.person(f.actor);
+  const [racing, withdrawn] = await Promise.all([fresh.interact(open), fresh.interact(off)]);
+  expect(racing).toBeNull();
+  expect(withdrawn).toMatchObject({ enabled: false });
+  expect(await fresh.interact(status)).toEqual(manual);
+  expect(await fresh.interact(open)).toBeNull();
+  const interrupted = await f.person(f.actor);
+  const sign = vi.spyOn(f.service, 'approve');
+  f.state.interrupt = () => { f.state.interrupt = undefined; void interrupted.interact(off); };
+  expect(await interrupted.interact(open)).toBeNull();
+  expect(await interrupted.interact(open)).toBeNull();
+  expect(await interrupted.interact(status)).toEqual(manual);
+  expect(sign).toHaveBeenCalledTimes(1);
+  expect(f.profile).not.toHaveBeenCalled();
+});
+
+it('allows a single automatic attempt even under contention or interrupted signing', async t => {
+  const f = await station(t);
+  const { interact } = f.user;
+  const approve = vi.spyOn(f.service, 'approve');
+  const results = await Promise.all([interact(open), interact(open)]);
+  expect(results.filter(Boolean)).toHaveLength(1);
+  expect(approve).toHaveBeenCalledTimes(1);
+  expect(await interact(open)).toMatchObject({ enabled: true });
+  const next = await f.person(f.actor);
+  approve.mockRejectedValueOnce(Error('test interrupted signature'));
+  expect(await next.interact(open)).toBeNull();
+  expect(await next.interact(status)).toEqual(manual);
+  expect(await next.interact(open)).toBeNull();
+  expect(await next.interact(get)).toBeNull();
+  const logout = await f.person(f.actor);
+  await logout.act({ action: 'logout' });
+  expect(await logout.interact(open)).toBeNull();
+  expect(f.db.prepare('SELECT session FROM private_agent_profile_open').all()).toEqual([]);
 });

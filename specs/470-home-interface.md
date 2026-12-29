@@ -13,7 +13,7 @@ Use the existing Google OAuth client only after its registered Home callback and
 
 For the direct first-party Home button, mark the existing Google start request with `home=personal-v1`. Require a one-time state bound to this browser, standard PKCE and ID token verification, exact first-party audience, redirect and issuer. Never use an email match to select a Google agent. Resolve the same Google issuer, stable subject and custody rotation used by ordinary Home. Existing deployed agents continue through normal authentication. An undeployed agent needs a confirmed canonical account and rotation zero to open a reserved session. Unknown, conflicting, untrusted or incomplete state stops login. There is no fallback to provisioning.
 
-Use the Google custodian for ERC-6492 account proof and owner-approved profile access. Keep private subject material only in the protected enrollment. Accept no browser-supplied subject or arbitrary signing payload. Account deployment and display-name grant issuance are unavailable for this new method until supported by their own consent flows. The Google login creates no link, email credential, connected application or partner approval.
+Use the Google custodian for ERC-6492 account proof and automatic, session-scoped access to the owner’s profile. Keep private subject material only in the protected enrollment. Accept no browser-supplied subject or arbitrary signing payload. Account deployment and display-name grant issuance are unavailable for this new method until supported by their own consent flows. The Google login creates no link, email credential, connected application or partner approval.
 
 ## MetaMask and other injected wallets
 

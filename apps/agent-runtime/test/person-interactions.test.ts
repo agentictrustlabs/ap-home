@@ -44,11 +44,32 @@ describe('Person Interactions on an undeployed account', () => {
     interact.mockRejectedValueOnce(Error(session));
     expect(await send('profile.status',{})).toBe(403);
   });
+  it('admits only the empty profile opening and a current positive acknowledgement', async () => {
+    const { send, interact } = fixture();
+    const op = 'profile.open', now = Math.floor(Date.now() / 1000);
+    for (const body of [{ op }, { confirm: true }, { signature: session }, { recordType: 'impact-profile' }])
+      expect(await send(op, body)).toBe(403);
+    expect(await send(op, {}, { origin: 'https://other.example' })).toBe(403);
+    expect(await send(op, {}, { authorization: 'Bearer other' })).toBe(403);
+    expect(interact).not.toHaveBeenCalled();
+    interact.mockResolvedValueOnce({ op, enabled: true, expires: now + 600 });
+    expect(await send(op, {})).toBe(200);
+    expect(interact).toHaveBeenCalledExactlyOnceWith({ agent, session, chainId: 3432073, iss: origin, command: { op } });
+    const manual = { op: 'profile.status', enabled: false, expires: null, manual: true };
+    interact.mockResolvedValueOnce(manual);
+    expect(await send('profile.status', {})).toBe(200);
+    for (const response of [manual, { op, enabled: true, expires: now - 1 }, { op, enabled: false, expires: null },
+      { op, enabled: true, expires: now + 600, manual: true }]) {
+      interact.mockResolvedValueOnce(response);
+      expect(await send(op, {})).toBe(403);
+    }
+  });
   it('blocks account or origin confusion, duplicate sessions, mixed credentials and arbitrary commands', async () => {
     const { send, interact, env } = fixture();
-    for (const h of [{origin:'https://other.example'}, {cookie:''}, {cookie:cookie+'; '+cookie},
+    const headers: Record<string, string>[] = [{origin:'https://other.example'}, {cookie:''}, {cookie:cookie+'; '+cookie},
       {cookie:cookie.replace(agent,other)}, {'x-home-agent':other}, {'x-home-private':''},
-      {'sec-fetch-site':'cross-site'}, {authorization:'Bearer other'}, {'content-type':'text/plain'}]) {
+      {'sec-fetch-site':'cross-site'}, {authorization:'Bearer other'}, {'content-type':'text/plain'}];
+    for (const h of headers) {
       expect(await send('record.get',profile,h)).toBe(403);
     }
     for (const body of [null, [],{op:'record.put',...profile},{...profile,agent:other},{...profile,key:session},

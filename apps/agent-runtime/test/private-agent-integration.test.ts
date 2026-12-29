@@ -161,6 +161,16 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     const profile = { op: 'record.get', recordType: 'impact-profile' } as const;
     for (const who of [maya, pk, siwe, google]) {
       expect(await who.interact(profile)).toBeNull();
+      const automatic = { op: 'profile.open' } as const;
+      const opened = await who.interact(automatic);
+      if (who === maya || who === google) {
+        expect(opened).toMatchObject({ op: automatic.op, enabled: true });
+        expect(await who.interact(automatic)).toEqual(opened);
+        expect(await who.interact(profile)).toEqual({ ok: true, revision: 0, record: null });
+        expect(await who.interact({ op: 'profile.disable' })).toMatchObject({ enabled: false });
+        expect(await who.interact({ op: 'profile.status' })).toMatchObject({ enabled: false, manual: true });
+        expect(await who.interact(automatic)).toBeNull();
+      } else expect(opened).toBeNull();
       const prepared = await who.interact({ op: 'profile.prepare' });
       if (!prepared || !('op' in prepared) || prepared.op !== 'profile.prepare') throw Error('Review not created');
       expect(prepared.digest).toBe(personProfileDigest(prepared.grant));
@@ -170,6 +180,7 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
       const approve = { op: 'profile.enable', nonce: prepared.grant.nonce, confirm: true, ...(signature && { signature }) } as const;
       expect(await who.interact(approve)).toMatchObject({ op: 'profile.enable', enabled: true });
       expect(await who.interact(approve)).toBeNull();
+      if (who === pk || who === siwe) expect(await who.interact(automatic)).toBeNull();
       expect(await who.interact(profile)).toEqual({ ok: true, revision: 0, record: null });
       expect(await who.interact({ op: 'profile.disable' })).toMatchObject({ enabled: false });
       expect(await who.interact(profile)).toBeNull();

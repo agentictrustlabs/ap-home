@@ -15,9 +15,7 @@ export default function ProfilePage() {
   return (
     <SectionShell
       title="Profile"
-      description={reserved
-        ? "Your personal details stay in your agent’s vault. Editing them leaves your sign-in and public name unchanged."
-        : "Who you are, held in your own vault. Private by default — shared only through a delegation you issue."}
+      description="Who you are, held in your own vault. Private by default — shared only through a delegation you issue."
     >
       <PersonalInfoPanel key={reserved ? 'reserved-' + reserved.agent : agentAddress} agentAddress={agentAddress ?? null} />
       {/* spec 422 §0: this panel's one action makes a NEW home for the Google account (a new C_sub, a new address —

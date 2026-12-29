@@ -1,4 +1,4 @@
-// Spec 470. An explicit permission only for the owner's community profile.
+// Spec 470. A session permission only for the owner's community profile.
 // No ordinary bearer, controller secret, caller-selected key or resource.
 import { z } from 'zod';
 import type { Hex } from 'viem';
@@ -50,6 +50,7 @@ const personalGrantReply = reply.refine((r): r is Extract<z.infer<typeof reply>,
 export const personCommand = z.union([
   personProfileCommand,
   z.strictObject({ op: z.literal('profile.status') }),
+  z.strictObject({ op: z.literal('profile.open') }),
   z.strictObject({ op: z.literal('profile.prepare') }),
   z.strictObject({ op: z.literal('profile.enable'), nonce: hash, confirm: z.literal(true), signature: signature.optional() }),
   z.strictObject({ op: z.literal('profile.disable') }),
@@ -58,9 +59,11 @@ export const personCommand = z.union([
   z.strictObject({ op: z.literal('personal.grant'), command: personalGrant }),
 ]);
 const status = z.strictObject({
-  op: z.enum(['profile.status','profile.enable','profile.disable']), enabled: z.boolean(), expires: time.nullable(),
+  op: z.enum(['profile.status','profile.open','profile.enable','profile.disable']),
+  enabled: z.boolean(), expires: time.nullable(), manual: z.literal(true).optional(),
 }).refine(r => r.enabled === (r.expires !== null) &&
-  (r.op === 'profile.status' || r.enabled === (r.op === 'profile.enable')));
+  (!r.manual || (r.op === 'profile.status' && !r.enabled)) &&
+  (r.op === 'profile.status' || r.enabled === (r.op === 'profile.enable' || r.op === 'profile.open')));
 export const personReply = z.union([
   personProfileReply, status,
   z.strictObject({ op: z.literal('profile.prepare'), grant: personProfileGrant, digest: hash })

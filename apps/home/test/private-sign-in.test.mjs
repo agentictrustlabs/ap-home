@@ -75,7 +75,7 @@ async function browserBundle() {
   return outputFiles[0].text;
 }
 
-async function personalRead(route,agent,calls,enabled) {
+async function personalRead(route,agent,calls,access) {
   const r=route.request(), path=new URL(r.url()).pathname;
   const headers=await r.allHeaders();
   assert.equal(headers['x-home-private'],'reserved-v1');
@@ -89,11 +89,19 @@ async function personalRead(route,agent,calls,enabled) {
   calls.push(op);
   if (op==='profile.status') {
     assert.deepEqual(body,{});
-    return route.fulfill({json:{op,enabled,expires:enabled?Math.floor(Date.now()/1000)+60:null}});
+    return route.fulfill({json:{op,enabled:access.enabled,expires:access.enabled?access.expires:null,
+      ...(access.manual?{manual:true}:{})}});
+  }
+  if (op==='profile.open') {
+    assert.ok(access.auto && !access.enabled,'only open personal profile once from a direct Home visit');
+    assert.deepEqual(body,{});
+    access.enabled=true;
+    return route.fulfill({json:{op,enabled:true,expires:access.expires}});
   }
   if (op==='record.get') {
-    assert.ok(enabled,'no profile read before approval');
+    assert.ok(access.enabled,'no profile read before access is confirmed');
     assert.deepEqual(body,{recordType:'impact-profile'});
+    if (access.empty) return route.fulfill({json:{ok:true,revision:0,record:null}});
     return route.fulfill({json:{ok:true,revision:1,record:{v:1,contact:{firstName:'Sample',lastName:'agent'}}}});
   }
   assert.equal(op,'personal.record');
@@ -111,6 +119,7 @@ test('one verified email opens Today or the explicit private page without provis
     const page = await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:850}});
     page.setDefaultTimeout(5000);
     const calls=[], errors=[];
+    const access={enabled:false,auto:!explicit,empty:true,expires:Math.floor(Date.now()/1000)+60};
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
       const r=route.request(), path=new URL(r.url()).pathname;
@@ -119,14 +128,14 @@ test('one verified email opens Today or the explicit private page without provis
         const reserved = path !== '/private-agent' && (await r.allHeaders()).cookie;
         return route.fulfill({contentType:'text/html', body:'<body'+(reserved?' data-reserved':'')+'><div id="root"></div></body>'});
       }
-      if (path.startsWith('/a2a/')) return personalRead(route,agent,calls,false);
+      if (path.startsWith('/a2a/')) return personalRead(route,agent,calls,access);
       const body=r.postDataJSON(), headers=await r.allHeaders();
       if (path==='/connect/private-agent') {
         assert.equal(headers['x-home-private'],'reserved-v1');
         if (!headers.cookie) return route.fulfill({status:403,json:{error:'No session'}});
         calls.push(body.action);
         if (body.action==='summary') return route.fulfill({json:{action:'summary',agent,method:'email',
-          expires:Math.floor(Date.now()/1000)+60,chainId:34348,grants:[]}});
+          expires:access.expires,chainId:34348,grants:[]}});
         if (body.action==='logout') return route.fulfill({json:{action:'logout'},headers:{
           'set-cookie':'__Host-ap-private=; Secure; HttpOnly; Path=/; Max-Age=0; SameSite=Strict'}});
 
@@ -193,7 +202,7 @@ test('one verified email opens Today or the explicit private page without provis
       await expect(page.getByTestId('email-auth-input')).toBeVisible();
     }
     assert.deepEqual(calls.slice(0,3),['/connect/email/start','/connect/email/verify','summary']);
-    assert.deepEqual(calls.slice(3,-1).sort(),explicit?[]:['profile.status']);
+    assert.deepEqual(calls.slice(3,-1),explicit?[]:['profile.status','profile.open','record.get']);
     assert.equal(calls.at(-1),'logout');
     assert.deepEqual(errors,[]);
     await page.close();
@@ -288,6 +297,7 @@ test('private Home isolates normal routes and clears data on session changes, ex
   const page = await browser.newPage({serviceWorkers:'block', viewport:{width:375,height:812}});
   const calls=[],errors=[];
   let accepted=true, seconds=90;
+  const access={enabled:true,auto:false,expires:0};
   page.setDefaultTimeout(5000);
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async route=>{
@@ -297,7 +307,7 @@ test('private Home isolates normal routes and clears data on session changes, ex
       body:'<body data-reserved><div id="root"></div></body>'});
     if (url.pathname.startsWith('/a2a/')) {
       assert.ok(accepted,'no profile or record access after refusal');
-      return personalRead(route,agent,calls,true);
+      return personalRead(route,agent,calls,access);
     }
     if (url.pathname!=='/connect/private-agent') {errors.push('wrong path'); return route.abort();}
     const {action}=req.postDataJSON();
@@ -306,8 +316,10 @@ test('private Home isolates normal routes and clears data on session changes, ex
     assert.equal(headers.authorization,undefined);
     assert.equal(headers['x-home-private'],'reserved-v1');
     if (!accepted) return route.fulfill({status:403,json:{}});
-    if (action==='summary') return route.fulfill({json:{action,agent,method:'email',
-      expires:Math.floor(Date.now()/1000)+seconds,chainId:34348,grants:[]}});
+    if (action==='summary') {
+      access.expires=Math.floor(Date.now()/1000)+seconds;
+      return route.fulfill({json:{action,agent,method:'email',expires:access.expires,chainId:34348,grants:[]}});
+    }
     errors.push(action);
     return route.abort();
   });
@@ -351,4 +363,42 @@ test('private Home isolates normal routes and clears data on session changes, ex
   assert.deepEqual(errors,[]);
   await checkIsolation();
   assert.ok(calls.every(action=>['summary','personal.record','profile.status','record.get'].includes(action)));
+});
+
+test('Google opens the owner profile only on direct Home and never reopens withdrawn access', async t=>{
+  const script=await browserBundle(), browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const origin='https://home.example.test',agent='0x'+'a'.repeat(40);
+  for (const [path,manual] of [['/security',false],['/?run=example',false],['/',true],['/',false]]) {
+    const page=await browser.newPage({serviceWorkers:'block'});
+    const calls=[],errors=[];
+    const access={enabled:false,manual,auto:path==='/' && !manual,
+      expires:Math.floor(Date.now()/1000)+120};
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',async route=>{
+      const request=route.request(), url=new URL(request.url());
+      if (url.origin!==origin) {errors.push('external request');return route.abort()}
+      if (request.method()==='GET' && request.url()===origin+path)
+        return route.fulfill({contentType:'text/html',body:'<body data-reserved><div id="root"></div></body>'});
+      if (url.pathname==='/connect/private-agent' && request.postDataJSON().action==='summary')
+        return route.fulfill({json:{action:'summary',method:'google',agent,chainId:34348,expires:access.expires,grants:[]}});
+      if (url.pathname.startsWith('/a2a/')) return personalRead(route,agent,calls,access);
+      errors.push('unexpected route');
+      return route.abort();
+    });
+    await page.goto(origin+path);
+    await page.addScriptTag({content:script});
+    await expect(page.getByTestId('personal-home')).toBeVisible();
+    if (access.auto) {
+      await expect(page.locator('.identity-chip')).toHaveAttribute('aria-label','Sample agent');
+      assert.deepEqual(calls,['profile.status','profile.open','record.get']);
+    } else {
+      await expect.poll(()=>calls).toEqual(['profile.status']);
+      if (path.includes('?')) await expect(page.getByText(/No approval was sent/)).toBeVisible();
+      await expect(page.getByText('Sample agent',{exact:true})).toHaveCount(0);
+      assert.deepEqual(calls,['profile.status']);
+    }
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
 });

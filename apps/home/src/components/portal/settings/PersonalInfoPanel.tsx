@@ -20,7 +20,7 @@ import {
 } from '../../../profile-store';
 import { useSession } from '../../../context/session';
 import { saveProfileForm } from '../../../home/profile-harness';
-import { disablePersonProfile, enablePersonProfile, personProfileEnabled } from '../../../home/person-interactions';
+import { disablePersonProfile, enablePersonProfile, ensurePersonProfile } from '../../../home/person-interactions';
 import { LegacyPersonalProfile } from '../AgentRecordsLegacy';
 import { activateInteractionsIfNeeded, resolveVia, isKmsVia } from '../../../home/onboarding';
 import { BusyButton } from '../../shared/BusyButton';
@@ -85,7 +85,7 @@ export function PersonalInfoPanel({
     if (!agentAddress || invalidSession) return;
     setLoading(true); setNeedsVaultKey(false); setNeedsInteractions(false); setLoadError(null);
     setSavedNotice(null); setReloadRequired(false);
-    if (reservedAgent) {
+    if (reserved && reservedAgent) {
       const generation = ++readGeneration.current;
       const current = () => generation === readGeneration.current;
       setRevision(null);
@@ -93,7 +93,7 @@ export function PersonalInfoPanel({
       try {
         // The enable reply already confirmed the permission. record.get always
         // checks it independently, including expiry and withdrawal.
-        const enabled = justApproved || await personProfileEnabled(reservedAgent);
+        const enabled = justApproved || await ensurePersonProfile(reserved);
         if (!current()) return;
         if (!enabled) {
           setApprovalNeeded(true);
@@ -132,15 +132,15 @@ export function PersonalInfoPanel({
         }
       } else { setLoadError('Could not load your profile from your encrypted vault.'); }
     } finally { setLoading(false); }
-  }, [agentAddress, reservedAgent, invalidSession, homeProfile?.credential, session?.via, session?.token, onNeedsVaultKey, enableInteractions]);
+  }, [agentAddress, reserved, reservedAgent, invalidSession, homeProfile?.credential, session?.via, session?.token, onNeedsVaultKey, enableInteractions]);
 
   useEffect(() => {
     void load(true);
     return () => { ++readGeneration.current; };
   }, [load]);
 
-  // Reserved owners make one explicit decision per session. A failure
-  // never switches transport or starts a normal enrollment ceremony.
+  // Device signatures and re-enabling after withdrawal need a user action.
+  // Never switch transport or start enrollment when a check fails.
   async function approve() {
     if (!reserved || invalidSession || enabling) return;
     setEnabling(true);
@@ -259,7 +259,6 @@ export function PersonalInfoPanel({
   }
 
   if (loading) {
-    if (reserved) return <><p role="status">Checking profile access…</p><SkeletonRows rows={4} /></>;
     // STRUCTURE FIRST (owner, 2026-10-02): say WHY the wait (the encrypted-vault read) and skeleton the fields, so
     // the form reads as loading rather than a bare line.
     return (
@@ -283,16 +282,16 @@ export function PersonalInfoPanel({
   if (reserved && revision === null) {
     return <div className="settings-banner settings-banner--info"><div>
       {approvalNeeded && <>
-        <strong>Allow Home to read and update your profile?</strong>
-        <p>For up to 15 minutes during this session, Home can read and save your photo, description, name,
-          contact information, location and organization in your vault. Your agent uses its A2A connection and
-          account setup details to verify this permission.</p>
-        <p>After deployment, apps with existing Home grants may read the fields those grants cover.
-          This approval shares no information with other apps and does not deploy the account.</p>
+        <strong>Enable profile access</strong>
+        <p>{reserved.method === 'siwe-eoa'
+          ? 'Sign a message with your wallet to open your profile in Home.'
+          : reserved.method === 'passkey'
+          ? 'Use your passkey to open your profile in Home.'
+          : 'Profile access is off for this session. You can turn it back on here.'}</p>
       </>}
       {loadError && <p role="alert">{loadError}</p>}
       <button type="button" className="btn-primary" disabled={enabling || turningOff || confirmOff} onClick={()=>void (approvalNeeded ? approve() : load(false))}>
-        {enabling ? 'Requesting access…' : approvalNeeded ? 'Allow for this session' : 'Retry'}
+        {enabling ? 'Enabling…' : approvalNeeded ? 'Enable' : 'Retry'}
       </button>
       {stopAccess}
     </div></div>;

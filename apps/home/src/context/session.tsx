@@ -7,7 +7,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { Address } from '@agenticprimitives/types';
 import { AUD, cacheConnectionCustodian, fetchProfile, type BasicProfile, declareEstate, listManagedAgents } from '../connect-client';
 import type { ReservedSession } from '../home/private-sign-in';
-import { personProfileEnabled } from '../home/person-interactions';
+import { ensurePersonProfile, personProfileEnabled } from '../home/person-interactions';
 import { loadReservedImpactProfile, loadImpactProfile, isProfilePhoto, type ImpactContactProfile } from '../profile-store';
 import { setPersonAvatar } from '../lib/avatar-store';
 import { exchangeCode } from '../server-client';
@@ -129,7 +129,7 @@ export function hasSessionHandoff(): boolean {
 }
 
 // Mounted only after the broker verified the cookie. No bearer restoration,
-// onboarding, automatic approvals or deployment side effects in this mode.
+// onboarding, third-party approvals or deployment side effects in this mode.
 export function ReservedSessionProvider({ reserved, signOut, children }: {
   reserved: ReservedSession; signOut(): void; children: React.ReactNode;
 }) {
@@ -140,14 +140,16 @@ export function ReservedSessionProvider({ reserved, signOut, children }: {
     let contact = confirmed;
     if (confirmed === undefined) {
       try {
-        if (await personProfileEnabled(reserved.agent)) {
+        // Only a direct Home visit may restore access for the owner's name here.
+        const direct = window.location.href === window.location.origin + '/';
+        if (await (direct ? ensurePersonProfile(reserved) : personProfileEnabled(reserved.agent))) {
           contact = (await loadReservedImpactProfile(reserved.agent)).profile.contact;
         }
       } catch { /* The name is optional. Never fall back to a different record. */ }
     }
     const name = [contact?.firstName, contact?.lastName].map(s => s?.trim()).filter(Boolean).join(' ');
     if (current === generation.current) setPersonName(name || null);
-  }, [reserved.agent]);
+  }, [reserved]);
   useEffect(() => {
     // Direct Profile loads have an authoritative editor read already in flight.
     if (window.location.pathname !== '/profile') void refreshPersonName();

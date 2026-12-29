@@ -38,6 +38,7 @@ const archiveRequest = z.strictObject({ iss: z.string(), chainId: z.int().positi
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
 const method = 'agent.profile.displayName.read';
 const ttl = 900;
+const canOpenProfile = (method: PrivateMethod) => method === 'email' || method === 'google';
 
 export interface PrivateAgentReader {
   state(address: Hex): Promise<'deployed' | 'undeployed' | 'unavailable'>;
@@ -145,6 +146,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         if (!current()) return null;
         const expires = ledger.expiry(id);
         const { plan, method } = active;
+        if (cmd.op === 'profile.open' && !canOpenProfile(method)) return null;
         const controller = method === 'siwe-eoa' ?
           addr.parse(originalController(plan).custodians[0]?.toLowerCase()) : null;
         if (controller && digest({ ...scope, method, eoa: controller }) !== active.subject) return null;
@@ -157,21 +159,26 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           if (!ledger.prepareProfile(id, me, active.ref, grant.nonce, grant.created)) return null;
           return { op: cmd.op, grant, digest: personProfileDigest(grant) };
         }
-        if (cmd.op === 'profile.enable') {
-          const created = ledger.claimProfile(id, me, active.ref, cmd.nonce);
+        // A repeat open must revalidate the same proof below. Neither status
+        // nor record access can prepare, sign or replace a profile grant.
+        const saved = ledger.profile(id);
+        if (cmd.op === 'profile.enable' || (cmd.op === 'profile.open' && saved === undefined)) {
+          const nonce = cmd.op === 'profile.open' ? random() : cmd.nonce;
+          if (cmd.op === 'profile.open' && !ledger.prepareProfile(id, me, active.ref, nonce, now(), true)) return null;
+          const created = ledger.claimProfile(id, me, active.ref, nonce);
           if (created === null) return null;
-          const pending = () => current() && ledger.pendingProfile(id, cmd.nonce);
-          const grant = terms(cmd.nonce, created);
+          const pending = () => current() && ledger.pendingProfile(id, nonce);
+          const grant = terms(nonce, created);
           const signed = personProfileDigest(grant);
           let signature: Hex;
-          if (method === 'email' || method === 'google') {
-            if (cmd.signature !== undefined || !active.custody) return null;
+          if (canOpenProfile(method)) {
+            if ((cmd.op === 'profile.enable' && cmd.signature !== undefined) || !active.custody) return null;
             const { signer, ...identity } = active.custody;
             const key = await p.custodian(identity);
             if (key.cSub.toLowerCase() !== signer || !pending()) return null;
             signature = await key.sign(signed, { kind: 'profile', agent, grant });
           } else {
-            if (!cmd.signature) return null;
+            if (cmd.op !== 'profile.enable' || !cmd.signature) return null;
             signature = cmd.signature;
             if (method === 'passkey') {
               const init = originalController(plan);
@@ -186,11 +193,13 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           const proof = digest(access);
           if (!pending() || !await check(plan, signed, access.wrapper, 'delegation-grant') || !pending() ||
               !await vault.put(agent, proof, access) || await reader.state(agent) !== 'undeployed' ||
-              !ledger.enableProfile(id, me, active.ref, cmd.nonce, proof)) return null;
+              !ledger.enableProfile(id, me, active.ref, nonce, proof)) return null;
           return { op: cmd.op, enabled: true, expires };
         }
-        const saved = ledger.profile(id);
-        if (saved === undefined) return cmd.op === 'profile.status' ? { op: cmd.op, enabled: false, expires: null } : null;
+        if (saved === undefined) return cmd.op === 'profile.status' ? {
+          op: cmd.op, enabled: false, expires: null,
+          ...(canOpenProfile(method) && !ledger.canOpenProfile(id) && { manual: true as const }),
+        } : null;
         const ref = hash.parse(saved);
         const authorized = () => current() && ledger.profile(id) === ref;
         const authorization = personProfileAccess.parse(await vault.read(agent, ref));
@@ -202,7 +211,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         if (grant.created > now() || digest(authorization) !== ref || signed !== personProfileDigest(grant) ||
             wrap(plan, signature) !== wrapper || !authorized() ||
             !await check(plan, signed, wrapper, 'delegation-grant') || !authorized()) return null;
-        if (cmd.op === 'profile.status') return { op: cmd.op, enabled: true, expires };
+        if (cmd.op === 'profile.status' || cmd.op === 'profile.open') return { op: cmd.op, enabled: true, expires };
         const answer = await vault.profile({ owner: agent, enrollment: active.ref, expires, command: cmd, authorization });
         if (!answer || await reader.state(agent) !== 'undeployed' || !authorized()) return null;
         return checkedPersonReply(cmd, answer);
@@ -287,7 +296,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           return null;
         const session = random(), expires = start + ttl;
         if (await reader.state(agent) !== 'undeployed' || now() < start || now() >= start + 60 ||
-            !ledger.enroll(subject, id, ref, sessionId(agent, session), expires)) return null;
+            !ledger.enroll(subject, id, ref, sessionId(agent, session), expires, canOpenProfile(method))) return null;
         return { session, agent, method, expires };
       } catch { return null; }
     },

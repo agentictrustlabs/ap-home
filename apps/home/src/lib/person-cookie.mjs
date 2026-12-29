@@ -11,7 +11,7 @@ export function scopePersonCookie(request) {
       headers.get('x-home-setup') === 'deploy-v1' && /^\/connect\/(?:email\/(?:start|verify)|passkey(?:-challenge)?|siwe|nonce)$/.test(path)) {
     return request;
   }
-  if (request.method === 'POST' && /^\/a2a\/interactions\/0x[a-f0-9]{40}\/(?:profile\.(?:prepare|enable|disable|status)|record\.(?:get|put)|personal\.(?:record|grant))$/.test(path)
+  if (request.method === 'POST' && /^\/a2a\/interactions\/0x[a-f0-9]{40}\/(?:profile\.(?:prepare|open|enable|disable|status)|record\.(?:get|put)|personal\.(?:record|grant))$/.test(path)
       && headers.get('x-home-private') === 'reserved-v1') {
     // Preserve duplicates so the runtime rejects ambiguity.
     headers.set('cookie', person.join('; '));

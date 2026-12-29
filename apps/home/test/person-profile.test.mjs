@@ -1,5 +1,5 @@
 // Exercise the shared /profile screen, including the real profile store,
-// consent control, field editors, image conversion and record schemas.
+// session access, field editors, image conversion and record schemas.
 // The session, transport and ordinary activation services are local fakes.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -19,11 +19,15 @@ async function bundle(wire) {
     stdin:{resolveDir:fileURLToPath(home),loader:'tsx',contents:`
       import {createRoot} from 'react-dom/client';
       import Profile from './app/(portal)/profile/page';
+      import { ensurePersonProfile } from './src/home/person-interactions';
+      window.ensure=ensurePersonProfile;
       import { personProfileDigest, personProfileTerms } from '@ap-home/shared/person-access';
+      window.expiry=Math.floor(Date.now()/1000)+600;
       window.prepare=(method,override={})=>{
         const created=Math.floor(Date.now()/1000);
         const grant={...personProfileTerms,operations:['record.get','record.put'],owner:window.owner,
-          method,iss:location.origin,created,expires:created+600,chainId:34348,controller:null,
+          method,iss:location.origin,created,expires:window.expiry,chainId:34348,
+          controller:method==='siwe-eoa'?'0x'+'e'.repeat(40):null,
           kmsKeyRef:'akcs:vault-kek:'+window.owner,
           enrollment:'0x'+'b'.repeat(64),nonce:'0x'+'c'.repeat(64),sessionId:'0x'+'d'.repeat(64),...override};
         return {op:'profile.prepare',grant,digest:personProfileDigest(grant)};
@@ -32,9 +36,12 @@ async function bundle(wire) {
       window.owner='${agent}';
       window.trace=[];
       window.active=false;
+      let visit=0;
       window.view=mode=>{
         window.mode=mode;
-        root.render(<Profile key={mode}/>);
+        window.reserved=mode==='deployed'?undefined:{agent:window.owner,
+          method:['google','siwe-eoa','passkey'].includes(mode)?mode:'email',expires:window.expiry};
+        root.render(<Profile key={++visit}/>);
       };
     `},
     platform:'browser',bundle:true,write:false,jsx:'automatic',
@@ -48,22 +55,34 @@ async function bundle(wire) {
         const ordinary=()=>{trace('unexpected ordinary operation');throw Error('unexpected ordinary operation')};
         export const CHAIN_ID=34348, SESSION_KEY='ordinary', activateInteractionsIfNeeded=ordinary,
           resolveVia=ordinary, isKmsVia=ordinary, setOwnPhoto=ordinary, readSsoCookie=ordinary;
-        export const signWithPasskey=ordinary, remoteSignerActive=ordinary, isRemotePersonaSession=ordinary, personalSign=ordinary;
+        export const loadPasskey=()=>true, signWithDiscoverablePasskey=ordinary,
+          remoteSignerActive=()=>false, isRemotePersonaSession=()=>false;
+        const sign=(...args)=>{
+          trace('sign', ...args);
+          if (window.refuse) throw Error('cancelled');
+          return '0x'+'AB'.repeat(65);
+        };
+        export const signWithPasskey=async digest=>sign('passkey',digest);
+        export const personalSign=async (controller,digest)=>sign('siwe-eoa',digest,controller);
         export const GoogleSignInPanel=()=> <div>Google sign-in setup</div>;
         export const csrfHeaders=()=>({'x-csrf':'ordinary'});
         export const ensureCsrfToken=async()=>trace('ordinary csrf');
         export const saveProfileForm=async args=>trace('ordinary save',args);
         export const useSession=()=>({
           agentAddress:window.mode==='wrong'?'0x'+'b'.repeat(40):window.owner,
-          reserved:window.mode==='deployed'?undefined:{agent:window.owner,method:'email',expires:2300000000},
+          reserved:window.reserved,
           session:window.mode==='deployed'||window.mode==='mixed'?{token:'ordinary',via:'email'}:null,
           profile:null, refreshPersonName:()=>trace('refresh'),
         });
-        export const personProfileEnabled=async agent=>{trace('enabled',agent);return window.active};
+        export const ensurePersonProfile=async session=>{
+          trace('ensure',session.agent);
+          if(!window.manual && session.method==='email') window.active=true;
+          return window.active;
+        };
         export const disablePersonProfile=async agent=>{
           trace('disable',agent);
           if(window.refuse) throw Error('denied');
-          window.active=false;
+          window.active=false;window.manual=true;
         };
         export const enablePersonProfile=async session=>{
           trace('allow',session.agent);
@@ -121,19 +140,10 @@ async function surface(t,wire=false) {
     open:mode=>page.evaluate(m=>window.view(m),mode),trace:()=>page.evaluate(()=>window.trace)};
 }
 
-test('the current owner approves profile access before reading, edits the same fields and handles conflicts',async t=>{
+test('the owner opens Profile directly, edits the original fields and handles conflicts',async t=>{
   const {page,open,button,trace,requests}=await surface(t);
   await open('reserved');
-  const allow=button('Allow for this session');
-  await expect(allow).toBeVisible();
   await expect(page.getByText('Google sign-in setup')).toHaveCount(0);
-  assert.deepEqual(await trace(),[['enabled',agent]]);
-  await page.evaluate(()=>{window.refuse=true});
-  await allow.click();
-  await expect(page.getByRole('alert')).toContainText('not confirmed');
-  assert.equal((await trace()).length,2);
-  await page.evaluate(()=>{window.refuse=false});
-  await allow.click();
   await expect(page.getByLabel('First name')).toBeVisible();
   await expect(page.getByLabel(/display name|pronouns|time zone/i)).toHaveCount(0);
   assert.deepEqual(requests,[]);
@@ -154,7 +164,7 @@ test('the current owner approves profile access before reading, edits the same f
   const photo=await page.evaluate(()=>document.createElement('canvas').toDataURL().split(',')[1]);
   await page.getByTestId('profile-photo-input').setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from(photo,'base64')});
   await expect(button('Change photo')).toBeVisible();
-  assert.deepEqual((await trace()).map(a=>a[0]),['enabled','allow','allow','record.get','refresh']);
+  assert.deepEqual((await trace()).map(a=>a[0]),['ensure','record.get','refresh']);
   await button('Save').click();
   await expect(page.getByRole('status').filter({hasText:'Saved to your encrypted vault'})).toBeVisible();
   const saved=(await trace()).find(a=>a[0]==='record.put');
@@ -183,7 +193,7 @@ test('the current owner approves profile access before reading, edits the same f
   await expect(page.getByLabel('Last name')).toHaveValue('Sun');
   await button('Turn off profile access').click();
   await button('Confirm turn off').click();
-  await expect(allow).toBeVisible();
+  await expect(button('Enable')).toBeVisible();
   await expect(page.locator('form')).toHaveCount(0);
   assert.deepEqual((await trace()).slice(-2),[['disable',agent],['refresh']]);
   assert.equal(await page.evaluate(()=>localStorage.length),1);
@@ -201,7 +211,7 @@ test('ambiguous sessions and invalid records fail closed without offering a blan
   await open('reserved');
   await expect(page.getByRole('alert')).toContainText('could not read');
   await expect(page.locator('form')).toHaveCount(0);
-  assert.deepEqual((await trace()).map(a=>a[0]),['enabled','record.get']);
+  assert.deepEqual((await trace()).map(a=>a[0]),['ensure','record.get']);
 });
 
 test('deployed profile keeps its established save, stored attestations and Google panel',async t=>{
@@ -218,11 +228,15 @@ test('deployed profile keeps its established save, stored attestations and Googl
   assert.deepEqual(requests,[origin+'/a2a/interactions/'+agent+'/record.get']);
 });
 
-test('real personal A2A client rejects mismatched consent terms and sends exact review and revision commands',async t=>{
-  const {page,open,button}=await surface(t,true);
+// Serve only the owner-scoped personal endpoint. Exercise the production
+// browser client, grant validation and reply parsing for each sign-in method.
+async function wireProfile(t,method) {
+  const ui=await surface(t,true);
+  const {page}=ui;
   const path=origin+'/a2a/interactions/'+agent+'/';
   const calls=[];
-  let access=false,plan;
+  const expires=await page.evaluate(()=>window.expiry);
+  const model={access:false,manual:false,fail:null,plan:await page.evaluate(m=>window.prepare(m),method)};
   await page.route(path+'*',async route=>{
     const r=route.request(),headers=r.headers();
     assert.equal(r.method(),'POST');
@@ -231,35 +245,143 @@ test('real personal A2A client rejects mismatched consent terms and sends exact 
     assert.equal(headers.authorization,undefined);
     const op=r.url().slice(path.length),body=r.postDataJSON();
     calls.push({op,body});
-    if (op==='profile.prepare') return route.fulfill({json:plan});
-    if (op==='profile.enable') access=true;
-    if (op==='profile.disable') access=false;
-    if (op.startsWith('profile.'))
-      return route.fulfill({json:{op,enabled:access,expires:access?plan.grant.expires:null}});
-    assert.equal(access,true);
-    if (op==='record.get') return route.fulfill({json:{ok:true,revision:0,record:null}});
-    if (op==='record.put') return route.fulfill({json:{ok:true,revision:1}});
+    if (model.fail===op) return route.fulfill({status:403,json:{error:'refused'}});
+    const ok=json=>route.fulfill({json});
+    if (op==='profile.prepare') return ok(model.plan);
+    if (op==='profile.status') return ok({op,enabled:model.access,expires:model.access?(model.returnExpiry??expires):null,...(model.manual?{manual:true}:{})});
+    if (op==='profile.open' || op==='profile.enable') {
+      if (op==='profile.open' && (model.manual || !['email','google'].includes(method))) {
+        return route.fulfill({status:403,json:{error:'manual'}});
+      }
+      model.manual=false;
+      model.access=true;
+      return ok({op,enabled:true,expires:model.returnExpiry??expires});
+    }
+    if (op==='profile.disable') {
+      model.access=false;
+      model.manual=true;
+      return ok({op,enabled:false,expires:null});
+    }
+    assert.equal(model.access,true);
+    if (op==='record.get') return ok({ok:true,revision:0,record:null});
+    if (op==='record.put') return ok({ok:true,revision:1});
     throw Error('unexpected operation');
   });
-  await open('reserved');
-  const allow=button('Allow for this session');
-  await expect(allow).toBeVisible();
-  assert.deepEqual(calls,[{op:'profile.status',body:{}}]);
-  plan=await page.evaluate(()=>window.prepare('email',{chainId:9999}));
-  await allow.click();
-  await expect(page.getByRole('alert')).toContainText('not confirmed');
-  assert.deepEqual(calls.map(c=>c.op),['profile.status','profile.prepare']);
-  plan=await page.evaluate(()=>window.prepare('email'));
-  await allow.click();
-  await expect(page.getByLabel('First name')).toBeVisible();
-  assert.deepEqual(calls[3],{op:'profile.enable',body:{nonce:plan.grant.nonce,confirm:true}});
-  assert.deepEqual(calls[4],{op:'record.get',body:{recordType:'impact-profile'}});
-  await page.getByLabel('First name').fill('Ada');
-  await button('Save').click();
-  await expect(page.getByRole('status').filter({hasText:'Saved to your encrypted vault'})).toBeVisible();
-  assert.deepEqual(calls[5],{op:'record.put',body:{recordType:'impact-profile',revision:0,record:{v:1,contact:{firstName:'Ada'}}}});
-  await button('Turn off profile access').click();
-  await button('Confirm turn off').click();
-  await expect(allow).toBeVisible();
-  assert.deepEqual(calls.slice(6),[{op:'profile.disable',body:{}}]);
+  return {...ui,model,calls,ops:()=>calls.map(c=>c.op)};
+}
+
+for (const method of ['email','google']) {
+  test(method+' opens only the owner’s profile, keeps the editor, and respects Turn off across visits',async t=>{
+    const {page,open,button,calls,ops,trace,model}=await wireProfile(t,method);
+    await page.evaluate(()=>{
+      // Catch a transient approval screen as well as one that blocks the form.
+      const observer=new MutationObserver(()=>{
+        if (/Allow for this session|Allow Home to read|For up to 15 minutes|Enable profile access/.test(document.body.innerText)) {
+          window.approvalShown=true;
+        }
+      });
+      observer.observe(document.getElementById('root'),{subtree:true,childList:true,characterData:true});
+      window.stopObserver=()=>observer.disconnect();
+    });
+    await open(method);
+    const first=page.getByLabel('First name');
+    await expect(first).toBeVisible();
+    assert.equal(await page.evaluate(()=>{window.stopObserver();return !!window.approvalShown}),false);
+    await expect(button('Enable')).toHaveCount(0);
+    assert.deepEqual(calls,[{op:'profile.status',body:{}},{op:'profile.open',body:{}},
+      {op:'record.get',body:{recordType:'impact-profile'}}]);
+    await first.fill('Ada');
+    await button('Save').click();
+    await expect(page.getByRole('status').filter({hasText:'Saved to your encrypted vault'})).toBeVisible();
+    assert.deepEqual(calls[3],{op:'record.put',body:{recordType:'impact-profile',revision:0,record:{v:1,contact:{firstName:'Ada'}}}});
+    await button('Turn off profile access').click();
+    await button('Confirm turn off').click();
+    await expect(button('Enable')).toBeVisible();
+    assert.deepEqual(calls[4],{op:'profile.disable',body:{}});
+    await open(method);
+    await expect.poll(()=>calls.length).toBe(6);
+    await expect(button('Enable')).toBeVisible();
+    await expect(first).toHaveCount(0);
+    assert.deepEqual(calls[5],{op:'profile.status',body:{}});
+    await button('Enable').click();
+    await expect(first).toBeVisible();
+    assert.deepEqual(calls.slice(6),[{op:'profile.prepare',body:{}},
+      {op:'profile.enable',body:{nonce:model.plan.grant.nonce,confirm:true}},
+      {op:'record.get',body:{recordType:'impact-profile'}}]);
+    assert.deepEqual((await trace()).filter(([action])=>action!=='refresh'),[]);
+    assert.equal(ops().filter(op=>op==='profile.open').length,1);
+  });
+}
+
+for (const method of ['passkey','siwe-eoa']) {
+  test(method+' requires Enable and a signature, validates reviewed terms and respects cancellation',async t=>{
+    const {page,open,button,calls,ops,trace,model}=await wireProfile(t,method);
+    await open(method);
+    const enable=button('Enable');
+    await expect(enable).toBeVisible();
+    await expect(page.locator('form')).toHaveCount(0);
+    assert.deepEqual(calls,[{op:'profile.status',body:{}}]);
+    assert.deepEqual(await trace(),[]);
+    const plan=model.plan;
+    model.plan=await page.evaluate(m=>window.prepare(m,{chainId:9999}),method);
+    await enable.click();
+    await expect(page.getByRole('alert')).toBeVisible();
+    assert.deepEqual(ops(),['profile.status','profile.prepare']);
+    assert.deepEqual(await trace(),[]);
+    model.plan=plan;
+    await page.evaluate(()=>{window.refuse=true});
+    await enable.click();
+    await expect.poll(async()=>(await trace()).length).toBe(1);
+    await expect(page.getByRole('alert')).toBeVisible();
+    assert.deepEqual(ops(),['profile.status','profile.prepare','profile.prepare']);
+    await expect(page.locator('form')).toHaveCount(0);
+    await page.evaluate(()=>{window.refuse=false});
+    await enable.click();
+    await expect(page.getByLabel('First name')).toBeVisible();
+    const signature=['sign',method,plan.digest,...(method==='siwe-eoa'?[plan.grant.controller]:[])];
+    assert.deepEqual((await trace()).slice(0,2),[signature,signature]);
+    assert.deepEqual(calls.slice(3),[{op:'profile.prepare',body:{}},
+      {op:'profile.enable',body:{nonce:plan.grant.nonce,confirm:true,signature:'0x'+'ab'.repeat(65)}},
+      {op:'record.get',body:{recordType:'impact-profile'}}]);
+  });
+}
+
+test('unconfirmed profile access never falls back to a read, a blank editor, or another identity',async t=>{
+  const {page,open,model,ops,trace}=await wireProfile(t,'google');
+  model.fail='profile.status';
+  await open('google');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.locator('form')).toHaveCount(0);
+  assert.deepEqual(ops(),['profile.status']);
+  model.fail='profile.open';
+  await open('google');
+  await expect.poll(()=>ops()).toEqual(['profile.status','profile.status','profile.open']);
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.locator('form')).toHaveCount(0);
+  assert.deepEqual(ops(),['profile.status','profile.status','profile.open']);
+  model.fail=null;
+  model.returnExpiry=model.plan.grant.expires-1;
+  await open('google');
+  await expect.poll(()=>ops().length).toBe(5);
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.locator('form')).toHaveCount(0);
+  assert.deepEqual(ops().slice(3),['profile.status','profile.open']);
+  assert.deepEqual(await trace(),[]);
+});
+
+test('overlapping requests share only their active session check and never cache an earlier opening',async t=>{
+  const {page,ops,model}=await wireProfile(t,'email');
+  assert.deepEqual(await page.evaluate(()=>{
+    window.reserved={agent:window.owner,method:'email',expires:window.expiry};
+    return Promise.all([window.ensure(window.reserved),window.ensure(window.reserved)]);
+  }),[true,true]);
+  assert.deepEqual(ops(),['profile.status','profile.open']);
+  assert.equal(await page.evaluate(()=>window.ensure(window.reserved)),true);
+  assert.deepEqual(ops(),['profile.status','profile.open','profile.status']);
+  model.returnExpiry=model.plan.grant.expires-1;
+  assert.equal(await page.evaluate(()=>window.ensure(window.reserved).then(()=>false,()=>true)),true);
+  model.manual=true;
+  model.access=false;
+  assert.equal(await page.evaluate(()=>window.ensure(window.reserved)),false);
+  assert.deepEqual(ops().slice(3),['profile.status','profile.status']);
 });

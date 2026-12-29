@@ -12,7 +12,7 @@ interface PersonEnv {
 const origin = 'https://ap1.agenticprimitives.net';
 const cookie = '__Host-ap-private=';
 const limit = 320 * 1024;
-const ops = new Set(['profile.status', 'profile.prepare', 'profile.enable', 'profile.disable',
+const ops = new Set(['profile.status', 'profile.open', 'profile.prepare', 'profile.enable', 'profile.disable',
   'record.get', 'record.put', 'personal.record', 'personal.grant']);
 
 export const selectsPersonSession = (r: Request) => r.headers.has('x-home-private') || r.headers.has('x-home-agent');
