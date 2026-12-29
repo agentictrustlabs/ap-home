@@ -1695,7 +1695,7 @@ app.post('/session/federated-credentials', async (c) => {
     const validUntil = await live();
     const authority = { actor: actor.credential, validUntil };
     if (command?.action === 'grant-mailbox') {
-      if (Object.keys(command).sort().join(',') !== 'action,wire') return c.json({error:'invalid_action'},400);
+      if (!env.FEDERATED_HOLDER || Object.keys(command).sort().join(',') !== 'action,wire') return c.json({error:'invalid_action'},400);
       const out = await mailbox({action:'grant',wire:command.wire,...authority});
       if (out.granted !== true) throw new CredentialFailure('holder_mailbox_unavailable');
       return c.json({granted:true});
@@ -1750,7 +1750,9 @@ app.post('/session/federated-credentials', async (c) => {
     // a failed send. Status and cooldown replays still check the live grant.
     if (saved && view.connection === 'code' && ['send','resend','restart'].includes(command.action))
       return c.json(view);
-    if (view.email === 'none' || view.email === 'offered') {
+    // The names-only profile has no federated mailbox. Its estate-issued email
+    // credential and the Commons name enrolment have independent permissions.
+    if (env.FEDERATED_HOLDER && (view.email === 'none' || view.email === 'offered')) {
       const grant = await mailbox({action:'ready',actor:authority.actor,
         validUntil:authority.validUntil > Date.now() ? authority.validUntil : await live()});
       if (typeof grant.ready !== 'boolean') throw new CredentialFailure('holder_mailbox_unavailable');
