@@ -1139,6 +1139,14 @@
       .identity-chip-name { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .identity-chip-initial { display: none; }
       .identity-popover { position: absolute; right: 0; top: calc(100% + .4rem); min-width: 14rem; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-12); box-shadow: var(--shadow-modal); padding: .6rem; display: flex; flex-direction: column; gap: .35rem; z-index: 30; }
+      /* The person's account: amber outline = reserved, blue = deployed, green with a tick = deployed and named. */
+      .account-shield { display: inline-flex; flex: none; align-items: center; }
+      .account-shield--counterfactual { stroke: #b45309; fill: #fef3c7; }
+      .account-shield--counterfactual .account-shield__body { stroke-dasharray: 3 3; }
+      .account-shield--deployed { stroke: #1d4ed8; fill: #3b82f6; }
+      .account-shield--named { stroke: #166534; fill: #16a34a; }
+      .account-shield__mark { stroke: #fff; fill: none; }
+      .account-state-line { margin: .35rem 0; font-size: .8rem; line-height: 1.4; color: var(--color-text-body); }
       .identity-popover-name { font-weight: 700; color: var(--color-text-primary); font-size: .9rem; }
       .identity-popover-divider { height: 1px; background: var(--color-border); margin: .25rem 0; }
       .identity-popover-item { text-align: left; background: none; border: none; cursor: pointer; padding: .45rem .5rem; border-radius: var(--radius-8); color: var(--color-text-body); font-size: .875rem; text-decoration: none; }

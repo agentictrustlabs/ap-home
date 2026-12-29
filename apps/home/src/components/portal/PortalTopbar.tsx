@@ -8,6 +8,7 @@ import { unavailableReason } from './person-availability';
 import { WorkspaceTrigger } from './WorkspaceTrigger';
 import { BrandShield } from '../shared/BrandShield';
 import { IdentityChip } from './IdentityChip';
+import { AccountStateShield } from './AccountStateShield';
 import { AgentSwitcher } from './AgentSwitcher';
 import { WorkspaceAction } from './WorkspaceAction';
 import { BellIcon, ChatIcon, UserIcon } from '../shared/Icons';
@@ -67,6 +68,7 @@ export function PortalTopbar({ brandName, askOpen, onToggleAsk, askToggleRef, me
         )}
         {/* The person's menu ('connect') — top right beside Ask; the two never stand open together. */}
         <IdentityChip {...(menuOpen !== undefined ? { open: menuOpen } : {})} {...(onMenuOpenChange ? { onOpenChange: onMenuOpenChange } : {})} />
+        <AccountStateShield />
       </div>
     </header>
   );
