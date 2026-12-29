@@ -3,11 +3,12 @@
 // an estate there and back. Every plan is checked against the parser of the part that will read it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { joinRules, readWorkerSettings, rulesFileOf, splitRules } from '../lib/estate-rules.mts';
 import { spawnSync } from 'node:child_process';
 import {
   DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, SIGNER_SECRETS, jwkThumbprint, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState,
-  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerConfigText, signerNames, signerWorkerConfig, accountEmailBinding, withReleaseRow,
+  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, accountEmailBinding, withReleaseRow,
   type SignerFacts, type SignerKmsState,
 } from './estate-direct-signing.mts';
 import { defaultMailboxAudience, issuanceWorkerConfigs, parseIssuanceRecord, routeAuthorityConfig, stationAuthorityOf, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts } from './estate-issuance-steps.mts';
@@ -166,17 +167,28 @@ test('the signer’s settings: one configuration its Worker parses, on the share
   assert.deepEqual(estateSignerConfig(vars.SIGNER_CONFIG).publication.pins.keyId, keys.revision.akcsKeyId);
 });
 
-test('a configuration too big for one Worker variable states what its types share once, and reads back the same', () => {
-  const small = signerConfigOf(signerFacts());
-  assert.equal(signerConfigText(small), JSON.stringify(small));
-  const full = JSON.stringify(small), limit = Buffer.byteLength(full) - 1, text = signerConfigText(small, limit);
-  assert.ok(Buffer.byteLength(text) <= limit);
-  assert.throws(() => signerConfigText(small, 1000), /does not fit/);
-  assert.deepEqual(estateSignerConfig(text), estateSignerConfig(full));
-  // A type may not restate, and so override, a shared value.
-  const raw = JSON.parse(text);
-  raw.issue.types[0].badge.homeOrigin = 'https://other.example';
-  assert.throws(() => estateSignerConfig(JSON.stringify(raw)), /estate_signer_not_configured/);
+test('an estate with many credential types is written and read back whole: no size limit', () => {
+  const config = signerConfigOf(signerFacts()) as ReturnType<typeof signerConfigOf> & { issue: { types: { credentialType: string }[] } };
+  const [type] = config.issue.types;
+  config.issue.types = Array.from({ length: 40 }, (_, i) => ({ ...type!, credentialType: `urn:ap:EstateType${i}` }));
+  const file = signerNames(ESTATE).file, whole = `name = "x"\n\n[vars]\nSIGNER_CONFIG = '${JSON.stringify(config)}'\nTOWN_EPOCH = "e"\n`;
+  const { settings, rules } = splitRules(whole, file);
+  assert.ok(rules.length > 15_000 && !settings.includes('SIGNER_CONFIG') && settings.endsWith(`"#estate-rules" = "./estate-rules/${ESTATE}.signer.json"\n`));
+  assert.equal(joinRules(settings, rules), whole);
+  assert.throws(() => joinRules(whole, rules), /stated as a Worker variable/);
+  assert.throws(() => joinRules(whole.replace(/^SIGNER_CONFIG.*\n/m, ''), rules), /does not name a rules file/);
+  assert.throws(() => joinRules(settings, '{"OTHER":1}'), /unknown rule/);
+});
+
+test('every committed credential Worker names its own rules file, and no rule is a variable', () => {
+  const dir = 'apps/agent-runtime/', files = readdirSync(dir).filter((f) => /^wrangler\..+-issuance-(signer|authority|approver)\.toml$/.test(f));
+  assert.ok(files.length >= 9);
+  for (const f of files) {
+    const { alias } = rulesFileOf(dir + f);
+    assert.ok(readFileSync(dir + f, 'utf8').includes(`"#estate-rules" = "${alias}"`), f);
+    assert.ok(readWorkerSettings(dir + f).includes(f.includes('-signer') ? 'SIGNER_CONFIG' : 'AUTHORITY_CONFIG'), f);
+  }
+  assert.equal(readdirSync(dir + 'estate-rules').length, files.length);
 });
 
 test('the release signer’s record: public, one row per estate, and its process parses the configuration made from it', async () => {

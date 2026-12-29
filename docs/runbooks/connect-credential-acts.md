@@ -433,11 +433,12 @@ workload exchange, no private transport and no evidence token.
 | authority | `BROKER_VPC` | VPC service | The estate station authority, port 8791 |
 | authority | `BROKER_STATION` | var | `estate` |
 | authority | `AUTHORITY_LEDGER` | Durable Object | Mandate uses, spent orders and receipts |
-| authority | `AUTHORITY_CONFIG`, `UNIVERSAL_SIGNATURE_VALIDATOR`, `TOWN_EPOCH`, `MAILBOX_RECEIPT_*` | vars | Public pins |
+| signer, authority, approver | `SIGNER_CONFIG` / `AUTHORITY_CONFIG` / `ISSUANCE_STANDING` / `ISSUANCE_RESERVED_STANDING` | `apps/agent-runtime/estate-rules/<estate>.<role>.json`, bundled into the Worker | Public pins, one row for each credential type. No size limit; a change is a deploy |
+| authority | `UNIVERSAL_SIGNATURE_VALIDATOR`, `TOWN_EPOCH`, `MAILBOX_RECEIPT_*` | vars | Public pins |
 | authority | `RPC_URL`, `APPROVER_TOKEN`, `BROKER_CALLER` | secrets | Chain reader, caller token for the approver, caller token for the station (role `issue`) |
 | approver | `ESTATE_MEMBERSHIP_HOST`, `MEMBERSHIP_ACCREDITATION`, `TOWN_FINALITY` | services | The issuer host in the vault, the town's accreditation walk and finality |
 | approver | `APPROVER_STATE` | Durable Object | Kept children and the receipt ledger |
-| approver | `AUTHORITY_CONFIG`, `APPROVER_CALLER`, `ISSUANCE_STANDING`, `ISSUER`, `ACCREDITATION`, `UNIVERSAL_SIGNATURE_VALIDATOR`, `TOWN_EPOCH`, `AKCS_BASE_URL`, `AKCS_TENANT_ID`, `AKCS_APPROVER_KEY_ID`, `MAILBOX_RECEIPT_*` | vars | Public pins. `AKCS_BASE_URL` is the shared key service |
+| approver | `APPROVER_CALLER`, `ISSUER`, `ACCREDITATION`, `UNIVERSAL_SIGNATURE_VALIDATOR`, `TOWN_EPOCH`, `AKCS_BASE_URL`, `AKCS_TENANT_ID`, `AKCS_APPROVER_KEY_ID`, `MAILBOX_RECEIPT_*` | vars | Public pins. `AKCS_BASE_URL` is the shared key service |
 | approver | `RPC_URL`, `ESTATE_MEMBERSHIP_HOST_TOKEN`, `AKCS_APPROVER_TOKEN` | secrets | Chain reader, caller token for the issuer host, caller token for key A |
 | vault | `ESTATE_ISSUER_HOST`, `COMMONS_FINALITY_URL`, `ISSUER_OBSERVER_URL` | vars | The host's pins and two public origins |
 | vault | `ISSUER_CLOCK` | Durable Object | `IssuerPublicationClock` |

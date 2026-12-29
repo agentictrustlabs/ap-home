@@ -13,6 +13,7 @@ import { estateCredentialType } from '../apps/agent-runtime/src/estate-credentia
 import { authorityConfig } from '../apps/agent-runtime/src/evidence/authority.ts';
 import { reservedStanding } from '../apps/agent-runtime/src/evidence/estate-badge.ts';
 import { estateSignerConfig } from '../apps/agent-runtime/src/evidence/estate-signer.ts';
+import { readWorkerSettings } from './lib/estate-rules.mts';
 import { buildIssuanceStanding, parseIssuanceStanding, standingPinsOf } from '../apps/agent-runtime/src/evidence/issuance-standing.ts';
 import { parseIssuanceRecord } from './estate-oneclick/estate-issuance-steps.mts';
 import { validateReservedStanding } from './estate-oneclick/estate-reserved-standing.mts';
@@ -21,7 +22,7 @@ const root = realpathSync(resolve(import.meta.dirname, '..'));
 const need: (ok: unknown) => asserts ok = (ok) => { if (!ok) throw Error('issuance configuration mismatch'); };
 
 export function publicInputs(home: PersonHome = reservedTerms) {
-  const worker = (role: string) => readFileSync(join(root, 'apps/agent-runtime/wrangler.' + home.estate + '-issuance-' + role + '.toml'), 'utf8');
+  const worker = (role: string) => readWorkerSettings(join(root, 'apps/agent-runtime/wrangler.' + home.estate + '-issuance-' + role + '.toml'));
   const reserved = join(root, 'estates/' + home.estate + '.reserved-standing.json');
   return {
     estate: readFileSync(join(root, 'estates/' + home.estate + '.issuance.json'), 'utf8'),

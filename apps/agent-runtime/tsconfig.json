@@ -2,6 +2,8 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "outDir": "./dist",
+    // Named, so `#estate-rules` (package.json "imports") resolves: this app also compiles workspace sources outside src/.
+    "rootDir": "../..",
     // Workers runtime types + Node types (nodejs_compat). Order matters:
     // workers-types must be first so DurableObjectNamespace etc. resolve.
     "types": ["@cloudflare/workers-types", "node"],

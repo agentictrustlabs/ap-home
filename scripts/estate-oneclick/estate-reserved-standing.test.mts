@@ -10,10 +10,11 @@ import { buildIssuanceStanding, parseIssuanceStanding } from '../../apps/agent-r
 import { estateCredentialRowsAt } from '../../apps/agent-runtime/src/estate-credential-types.ts';
 import { reservedTerms as ap1 } from '../../apps/shared/src/person-access.ts';
 import { issuanceWorkerConfigs, parseIssuanceRecord, stationAuthorityOf, type IssuanceFacts } from './estate-issuance-steps.mts';
+import { readWorkerSettings } from '../lib/estate-rules.mts';
 import { signerConfigOf, signerWorkerConfig } from './estate-direct-signing.mts';
 import { withReservedStanding } from './estate-reserved-standing.mts';
 
-const worker = (role: string) => readFileSync('apps/agent-runtime/wrangler.ap1-estate-issuance-' + role + '.toml', 'utf8');
+const worker = (role: string) => readWorkerSettings('apps/agent-runtime/wrangler.ap1-estate-issuance-' + role + '.toml');
 const input = {
   approver: worker('approver'), authority: worker('authority'), signer: worker('signer'),
   estate: readFileSync('estates/ap1-estate.issuance.json', 'utf8'),

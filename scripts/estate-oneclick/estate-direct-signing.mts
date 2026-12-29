@@ -310,20 +310,6 @@ export function signerConfigOf(f: SignerFacts) {
     ...(f.accreditors ? { accreditors: { tenant: f.accreditors.tenant, maxPerHour: f.accreditors.maxPerHour, entries: f.accreditors.entries } } : {}),
   };
 }
-/** Cloudflare's limit for one Worker variable: 5 KB. AP1's approved setting is 5,112 bytes and stays as it was approved. */
-const VARIABLE_BYTES = 5120;
-/** `SIGNER_CONFIG` as text. One that would not fit a Worker variable states what its types share once
- *  (`issue.sharedBadge`, estate-signer.ts); one that fits is written exactly as before. */
-export function signerConfigText(config: ReturnType<typeof signerConfigOf>, limit = VARIABLE_BYTES): string {
-  const full = JSON.stringify(config);
-  if (Buffer.byteLength(full) <= limit) return full;
-  const issue = config.issue as Record<string, unknown>, types = issue.types as { badge: Record<string, unknown> }[];
-  const same = Object.entries(types[0]!.badge).filter(([k, v]) => types.every((t) => JSON.stringify(t.badge[k]) === JSON.stringify(v)));
-  const text = JSON.stringify({ ...config, issue: { ...issue, sharedBadge: Object.fromEntries(same),
-    types: types.map((t) => ({ ...t, badge: Object.fromEntries(Object.entries(t.badge).filter(([k]) => !same.some(([s]) => s === k))) })) } });
-  need(Buffer.byteLength(text) <= limit, 'the signer\'s configuration does not fit one Worker variable');
-  return text;
-}
 /** The estate's row at the release signer, from the same facts. `signedTypes` are the type names the facet signs. */
 export function releaseRowOf(f: SignerFacts, releaseTokenSha256: string, signedTypes: readonly string[]): ReleaseRow {
   const p = f.publication.pins as unknown as { issuer: string; keyId: string; publicationKeyId: string };
@@ -346,7 +332,7 @@ export function signerWorkerConfig(f: { estate: string; template: string; config
   need(SERVICE.test(f.townFinalityService) && UUID.test(f.releaseVpcServiceId) && n.worker !== f.townFinalityService && !!f.townEpoch && f.townEpoch.length <= 128, 'the signer\'s bindings are malformed');
   return header(`issuance-signer for ${f.estate}`, 'The estate\'s signer: src/evidence/estate-signer-worker.ts. Private: no route, no workers.dev host.') +
     fill(f.template, { 'replace-estate-signer': n.worker, 'replace-town-finality': f.townFinalityService, 'replace-release-vpc-service': f.releaseVpcServiceId },
-      { SIGNER_CONFIG: signerConfigText(f.config), TOWN_EPOCH: f.townEpoch }, f.publicFetch) + accountEmailBinding(f.accountEmailRuntime);
+      { SIGNER_CONFIG: JSON.stringify(f.config), TOWN_EPOCH: f.townEpoch }, f.publicFetch) + accountEmailBinding(f.accountEmailRuntime);
 }
 
 // ── the route ─────────────────────────────────────────────────────────────────────────────────────────────
