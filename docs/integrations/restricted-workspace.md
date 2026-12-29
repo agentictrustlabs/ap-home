@@ -1,6 +1,6 @@
 # Restricted workspace consent
 
-Spec 455 lets a signed-in person approve one workspace session while their account remains undeployed. A receiving workspace must independently verify its own grants and role checks before acting. Ordinary site login, deployment, invitations, membership issuance, transfers and publishing remain separate.
+Spec 455 lets a signed-in person approve one workspace session while their account remains undeployed. A receiving workspace must independently verify its own grants and role checks before acting. It can also accept a specific invitation when the governor and the private gate both enable that option. Ordinary site login, deployment, issuing invitations, transfers and publishing remain separate.
 
 ## Installation
 
@@ -14,6 +14,7 @@ For a reviewed client, supply a JSON array of objects satisfying [workspaceClien
 | `client_id`, `clientName`, `redirect_uri` | Use a unique client ID as the audience. The exact HTTPS callback has a distinct origin from Home and no query, credentials or fragment. |
 | `workspace`, `governor` | Use distinct lowercase deployed addresses for one workspace and its governing organization. |
 | `operations` | List only actions the client and receiver explicitly support. Every action appears in the Home review. Use concrete operation identifiers. |
+| `membership` (optional) | `profile-pair-v1` enables invitation review and the reciprocal profile read below. Omit it for clients that use an existing relationship. |
 
 Native Homes use their existing `PRIVATE_AGENT_GATE` binding. External Homes use the existing authenticated gateway and private server credentials. The account runtime, private vault, gate, any gateway and Home must all implement this protocol before configuration. A missing component refuses access. Do not put session tokens, callback codes or proof material in logs, storage visible to the browser, or URLs beyond the one-time authorization callback.
 
@@ -31,7 +32,16 @@ All endpoints below accept JSON POST at `/connect/workspace-session/`. Responses
 
 Only email and Google private sessions backed by existing Home custody can approve this profile. The gate seals a purpose-specific approval in the owner's vault. The session index retains commitments and an encrypted routing address. Logout, expiry, withdrawal, deployment, enrollment drift or an unavailable verifier prevent subsequent use.
 
-An Estate Member credential alone confers no organizational membership. People without both existing grants need a separately approved invitation and consent flow. This interface cannot issue a membership, assume stewardship or lift Salt's domain-specific disclosure and approval checks.
+## Accepting an invitation without deploying
+
+An Estate Member credential alone confers no organizational membership. A separately reviewed governor must opt in to `workspace.member.consent` for this issuer, chain, client and workspace in [the runtime registry](../../apps/agent-runtime/src/workspace-playbook-readers.json). This release adds no such registration. It supports only the pinned `demo-mcp` vault. An unavailable governor, missing grant, changed invitation or unsupported deployment refuses the request. The paired flow never falls back to the related-organizations index.
+
+1. The governor has already invited this exact reserved address. Home reads the live invitation and membership from the governor's vault. The deployed governor must have granted this address a valid, unrevoked read of `vault:org.profile`. Review changes no membership.
+2. Home presents **Join** for a pending invitation, or **Renew** for a current membership established by that invitation and client. Approval must echo the reviewed `membership` action (`join` or `renew`). Home signs both the reviewed consent and a zero-value, temporary read of `vault:member.profile:<governor>` for that organization with ERC-6492. Neither form supplies a delegation. The earlier of the invitation deadline and Home session expiry bounds both authorizations.
+3. The governor independently verifies both signatures and the addressed invitation. A join records an ordinary member in its vault. Renewal cannot create, reopen or overwrite a membership. A household, staff role, program link, generic credential or unrelated membership cannot substitute. The member's vault holds the workspace authorization. The session index holds no signatures.
+4. Code exchange, status and membership projection check the current governor records and the sealed proofs. A replacement or ended membership stops access. The workspace still checks its own playbook, service delegation, roles, entitlements, disclosure rules and live authority on every operation.
+
+Joining and authorizing a session have different lifetimes. A lost response after the governor records a join can leave membership in place without a session. Review again to check. Withdrawal blocks subsequent use of this workspace session. It does not resign membership or revoke a separately delivered signature on chain. The temporary read is bounded by its signed expiry. No transfer, delegation to staff or transaction is authorized.
 
 ## Review existing approvals
 

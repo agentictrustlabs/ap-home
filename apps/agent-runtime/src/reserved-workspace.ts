@@ -4,12 +4,13 @@
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
 import { addr, type descriptor, type enrolled, type PrivateAgentGate } from '@ap-home/shared/private-agent';
 import {
-  workspaceAuthorization, workspaceClients, workspaceDigest, workspaceProof, workspaceQuery,
-  workspaceStatus, type WorkspaceApprovals, type WorkspaceProof,
+  workspaceAuthorization, workspaceClients, workspaceDigest, workspaceMember, workspaceProof, workspaceQuery,
+  workspaceStatus, type WorkspaceApprovals, type WorkspaceClient, type WorkspaceProof,
 } from '@ap-home/shared/workspace-session';
 import { hexToBytes, sha256, stringToHex, toHex, type Hex } from 'viem';
 import type { z } from 'zod';
 import type { PrivateAgentPorts } from './private-agent-gate.js';
+import { membershipDigest, membershipWire } from './workspace-consent.js';
 import type { privateAgentLedger } from './private-agent-ledger.js';
 
 type Plan = z.infer<typeof descriptor>;
@@ -66,9 +67,25 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
   const live = (g: WorkspaceProof) => ledger.session(g.homeSession, account(g.owner), g.enrollment) &&
     g.created <= now() && now() < g.expires && ledger.expiry(g.homeSession) >= g.expires &&
     digest(policy(g.client.client_id)) === digest(g.client);
-  const verify = async (g: WorkspaceProof, plan: Plan, wrapper: Hex) => {
+  const invitationQuery = (owner: Hex, { workspace, governor, client_id }: WorkspaceClient) =>
+    ({ owner, governor, client_id, workspace });
+  async function invitation(owner: Hex, client: WorkspaceClient) {
+    if (!reader.workspaceAccept || !reader.workspaceInvitation) throw Error('membership_unavailable');
+    const offer = await reader.workspaceInvitation(invitationQuery(owner, client));
+    if (!offer || offer.memberAccessDelegation.delegate !== owner || offer.memberAccessDelegation.delegator !== client.governor ||
+        !Number.isSafeInteger(offer.expiresAt) || offer.expiresAt <= now()) throw Error('membership_unavailable');
+    return offer;
+  }
+  async function currentMember(g: WorkspaceProof, signature: Hex) {
+    const offer = await invitation(g.owner, g.client);
+    if (!offer.active || offer.digest !== g.membership?.invitation || offer.expiresAt < g.expires)
+      throw Error('membership_unavailable');
+    return workspaceMember.parse({ orgAgent: g.client.governor, relationship: 'member', status: 'active',
+      memberAccessDelegation: offer.memberAccessDelegation, membershipDelegation: membershipWire(g, signature) });
+  }
+  const verify = async (g: WorkspaceProof, plan: Plan, wrapper: Hex, hash = workspaceDigest(g)) => {
     if (!live(g)) return null;
-    const evidence = await reader.verifyAt?.({ plan, wrapper, digest: workspaceDigest(g), purpose: 'delegation-grant' });
+    const evidence = await reader.verifyAt?.({ plan, wrapper, digest: hash, purpose: 'delegation-grant' });
     return evidence && evidence.epoch === g.client.epoch && Number.isSafeInteger(evidence.checkedAt) &&
       evidence.checkedAt >= g.created && evidence.checkedAt <= now() && evidence.checkedAt > now() - 60 && Number.isSafeInteger(evidence.block) &&
       evidence.block > 0 && live(g) ? evidence : null;
@@ -108,7 +125,8 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
               if (digest(grant) === ref && owner === agent && client.client_id === client_id &&
                   client.issuer === iss && client.chainId === chainId) {
                 details = { clientName: client.clientName, workspace: client.workspace,
-                  origin: new URL(client.redirect_uri).origin, actions: client.operations };
+                  origin: new URL(client.redirect_uri).origin, actions: client.operations,
+                  ...(grant.proof.membership && { membership: grant.proof.membership.action, governor: client.governor }) };
               }
             } catch { /* Withdrawal stays available without vault metadata. */ }
             if (run('SELECT scope FROM workspace_sessions WHERE scope=? AND proof=? AND expires>?',
@@ -122,33 +140,57 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
         const active = await load(agent);
         if (!active?.custody || (active.method !== 'email' && active.method !== 'google') ||
             !ledger.session(homeSession, me, active.ref)) return null;
-        const expires = ledger.expiry(homeSession), requestDigest = digest(request);
-        const commitment = (review: Hex) => digest({ homeSession, enrollment: active.ref, client, review, requestDigest, expires });
+        const offer = client.membership ? await invitation(agent, client) : null;
+        const expires = Math.min(ledger.expiry(homeSession), offer?.expiresAt ?? Infinity), requestDigest = digest(request);
+        if (expires <= now() || !ledger.session(homeSession, me, active.ref)) return null;
+        const membership = offer && { invitation: offer.digest, action: offer.active ? 'renew' as const : 'join' as const, expires };
+        const commitment = (review: Hex) => digest({ homeSession, enrollment: active.ref, client, review, requestDigest, expires,
+          ...(membership && { membership }) });
         if (q.op === 'review') {
           const review = random();
           run('DELETE FROM workspace_reviews WHERE expires<=?', now());
           run('DELETE FROM workspace_sessions WHERE expires<=?', now());
           run('INSERT OR REPLACE INTO workspace_reviews VALUES (?,?,?,0)', scope, commitment(review), Math.min(now() + 120, expires));
           return { review, expires, clientName: client.clientName, workspace: client.workspace, governor: client.governor,
-            origin: new URL(client.redirect_uri).origin, owner: agent, actions: client.operations };
+            origin: new URL(client.redirect_uri).origin, owner: agent, actions: client.operations,
+            ...(membership && { membership: membership.action }) };
         }
+        if (q.membership !== membership?.action) return null;
         const approval = commitment(q.review);
         if (!run('UPDATE workspace_reviews SET claimed=1 WHERE scope=? AND approval=? AND expires>? AND claimed=0 RETURNING scope',
           scope, approval, now()).length) return null;
         const proof = workspaceProof.parse({ profile: 'ap-home-workspace-consent-v1', client, owner: agent,
           enrollment: active.ref, homeSession, session: random(), sessionKey: request.session_key,
           method: active.method, initializationDigest: active.plan.initializationDigest, chainId,
-          requestDigest, codeChallenge: request.code_challenge, created: now(), expires });
+          requestDigest, codeChallenge: request.code_challenge, created: now(), expires,
+          ...(membership && { membership: { ...membership, salt: random() } }) });
+        const authorized = () => live(proof) && run(
+          'SELECT scope FROM workspace_reviews WHERE scope=? AND approval=? AND claimed=1 AND expires>?',
+          scope, approval, now()).length > 0;
         const { signer, ...subject } = active.custody;
         const key = await p.custodian(subject);
-        if (key.cSub.toLowerCase() !== signer || !live(proof)) return null;
+        if (key.cSub.toLowerCase() !== signer || !authorized()) return null;
         const signature = await key.sign(workspaceDigest(proof), { kind: 'workspace', agent, proof });
         const wrapper = wrap(active.plan, signature);
-        if (!await verify(proof, active.plan, wrapper)) return null;
-        const grant = workspaceAuthorization.parse({ proof, plan: active.plan, wrapper });
+        if (!await verify(proof, active.plan, wrapper) || !authorized()) return null;
+        let memberSignature: Hex | undefined;
+        if (membership) {
+          const hash = membershipDigest(proof);
+          memberSignature = wrap(active.plan, await key.sign(hash, { kind: 'workspace-member', agent, proof }));
+          if (!await verify(proof, active.plan, memberSignature, hash) || !authorized()) return null;
+        }
+        const grant = workspaceAuthorization.parse({ proof, plan: active.plan, wrapper, ...(memberSignature && { memberSignature }) });
         const ref = digest(grant), code = random();
         if (!await vault.put(agent, ref, grant)) return null;
         const route = await sealOwner(code, agent, ref);
+        // Joining is a distinct, durable decision. Never send it on review or
+        // after local withdrawal. A lost response cannot issue an unchecked code.
+        if (membership && memberSignature) {
+          if (!authorized() || !await reader.workspaceAccept?.({ ...invitationQuery(agent, client),
+            digest: membership.invitation, authorization: grant, membershipDelegation: membershipWire(proof, memberSignature) }) ||
+            !authorized()) return null;
+          await currentMember(proof, memberSignature);
+        }
         const url = new URL(client.redirect_uri);
         url.searchParams.set('code', code);
         url.searchParams.set('state', request.state);
@@ -177,6 +219,12 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
       if (!active || active.ref !== g.enrollment || active.method !== g.method || digest(active.plan) !== digest(plan)) return null;
       const evidence = await verify(g, plan, wrapper);
       if (!evidence) return null;
+      let member;
+      if (g.membership) {
+        if (!grant.memberSignature || !await verify(g, plan, grant.memberSignature, membershipDigest(g))) return null;
+        member = await currentMember(g, grant.memberSignature);
+        if (evidence.checkedAt <= now() - 60) return null;
+      }
       const status = workspaceStatus.parse({ active: true, issuer: iss, origin: new URL(c.redirect_uri).origin,
         audience: c.client_id, town: c.town, chainId, epoch: c.epoch, workspace: c.workspace, owner,
         enrollment: digest({ scope: row.scope, enrollment: g.enrollment }), session: g.session, sessionKey: g.sessionKey,
@@ -192,7 +240,7 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
       }
       if (!live(g) || !run("SELECT scope FROM workspace_sessions WHERE credential=? AND proof=? AND kind='token' AND expires>?",
         key, ref, now()).length) return null;
-      return q.op === 'related-orgs' ? { owner, governor: c.governor, session: g.session } : status;
+      return q.op === 'related-orgs' ? { owner, governor: c.governor, session: g.session, ...(member && { member }) } : status;
     } catch { return null; }
   };
 }

@@ -16,10 +16,11 @@ const redirect = z.url({ protocol: /^https$/ }).max(512).refine(v => {
 const operations = z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9./:_-]{0,159}$/)).min(1).max(32)
   .refine(a => a.length === new Set(a).size);
 const challenge = z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
+const membershipAction = z.enum(['join', 'renew']);
 const deployment = { issuer: origin, town: id, chainId: time, epoch: z.string().regex(/^ep_[0-9a-f]{16}$/), factory: addr };
 export const workspaceClient = z.strictObject({
   ...deployment, client_id: id, clientName: z.string().trim().min(1).max(100), redirect_uri: redirect,
-  governor: addr, workspace: addr, operations,
+  governor: addr, workspace: addr, operations, membership: z.literal('profile-pair-v1').optional(),
 }).refine(c => c.governor !== c.workspace && new URL(c.redirect_uri).origin !== c.issuer);
 export const workspaceClients = z.array(workspaceClient).min(1).max(32)
   .refine(rows => new Set(rows.map(row => row.client_id)).size === rows.length);
@@ -34,7 +35,8 @@ const token = { sessionToken: hash };
 export const workspaceCommand = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('list'), ...browser }),
   z.strictObject({ op: z.literal('review'), ...browser, request: workspaceRequest }),
-  z.strictObject({ op: z.literal('approve'), ...browser, request: workspaceRequest, review: hash }),
+  z.strictObject({ op: z.literal('approve'), ...browser, request: workspaceRequest, review: hash,
+    membership: membershipAction.optional() }),
   z.strictObject({ op: z.literal('withdraw'), ...browser, client_id: id }),
   z.strictObject({ op: z.literal('token'), client_id: id, redirect_uri: redirect, code: hash,
     code_verifier: z.string().regex(/^[a-zA-Z0-9._~-]{43,128}$/) }),
@@ -45,6 +47,7 @@ export const workspaceQuery = z.strictObject({ iss: origin, chainId: time, comma
 export type WorkspaceQuery = z.infer<typeof workspaceQuery>;
 export const workspaceReview = z.strictObject({
   clientName: z.string(), workspace: addr, governor: addr, origin, owner: addr, actions: operations, expires: time, review: hash,
+  membership: membershipAction.optional(),
 });
 export type WorkspaceReview = z.infer<typeof workspaceReview>;
 const claims = { ...deployment, workspace: addr, origin, owner: addr, enrollment: hash, session: hash,
@@ -56,29 +59,31 @@ export type WorkspaceStatus = z.infer<typeof workspaceStatus>;
 export const workspaceApprovals = z.strictObject({
   owner: addr, grants: z.array(z.strictObject({
     client_id: id, expires: time,
-    details: z.strictObject({ clientName: z.string(), origin, workspace: addr, actions: operations }).nullable(),
+    details: z.strictObject({ clientName: z.string(), origin, workspace: addr, actions: operations,
+      governor: addr.optional(), membership: membershipAction.optional() }).nullable(),
   })).max(32),
 });
 export type WorkspaceApprovals = z.infer<typeof workspaceApprovals>;
-export const workspaceReply = z.union([workspaceApprovals, workspaceReview, workspaceStatus, workspaceToken,
-  z.strictObject({ redirect: z.url({ protocol: /^https$/ }) }),
-  z.strictObject({ withdrawn: z.literal(true) }),
-  z.strictObject({ governor: addr, owner: addr, session: hash }),
-]);
-export type WorkspaceReply = z.infer<typeof workspaceReply>;
 export const workspaceProof = z.strictObject({
   profile: z.literal('ap-home-workspace-consent-v1'), client: workspaceClient, owner: addr, enrollment: hash,
   homeSession: hash, session: hash, sessionKey: addr, method: z.enum(['email', 'google']), initializationDigest: hash,
+  membership: z.strictObject({ invitation: hash, action: membershipAction, expires: time, salt: hash }).optional(),
   chainId: time, requestDigest: hash, codeChallenge: challenge, created: time, expires: time,
-}).refine(g => g.chainId === g.client.chainId && g.expires > g.created && g.expires <= g.created + 900 &&
+}).refine(g => !!g.membership === !!g.client.membership &&
+  (!g.membership || g.membership.expires === g.expires) &&
+  g.chainId === g.client.chainId && g.expires > g.created && g.expires <= g.created + 900 &&
   new Set([g.owner, g.sessionKey, g.client.governor, g.client.workspace, g.client.factory]).size === 5);
 export type WorkspaceProof = z.infer<typeof workspaceProof>;
 export const workspaceDigest = (proof: WorkspaceProof) => accountDigest(workspaceProof.parse(proof));
+const signature = z.string().max(16386).regex(/^0x(?:[0-9a-f]{2})+$/).transform(v => v as Hex);
 export const workspaceAuthorization = z.strictObject({
   proof: workspaceProof, plan: descriptor,
-  wrapper: z.string().max(16386).regex(/^0x(?:[0-9a-f]{2})+$/).transform(v => v as Hex),
-}).refine(({ proof: g, plan }) => g.owner === plan.address && g.chainId === plan.chainId &&
+  wrapper: signature, memberSignature: signature.optional(),
+}).refine(({ proof: g, plan, memberSignature }) => !!g.membership === !!memberSignature &&
+  g.owner === plan.address && g.chainId === plan.chainId &&
   g.client.factory === plan.factory && g.initializationDigest === plan.initializationDigest);
+
+export type WorkspaceAuthorization = z.infer<typeof workspaceAuthorization>;
 
 // Only the registered governor's reciprocal profile grants may leave Home.
 // Other relationship metadata, stewardship, and operational wires stay private.
@@ -93,3 +98,9 @@ export const workspaceMember = z.object({
   orgAgent: wireAddress, relationship: z.literal('member'), status: z.literal('active').optional(),
   memberAccessDelegation: grant, membershipDelegation: grant,
 });
+export const workspaceReply = z.union([workspaceApprovals, workspaceReview, workspaceStatus, workspaceToken,
+  z.strictObject({ redirect: z.url({ protocol: /^https$/ }) }),
+  z.strictObject({ withdrawn: z.literal(true) }),
+  z.strictObject({ governor: addr, owner: addr, session: hash, member: workspaceMember.optional() }),
+]);
+export type WorkspaceReply = z.infer<typeof workspaceReply>;
