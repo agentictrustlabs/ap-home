@@ -105,6 +105,20 @@ describe('sign-in rate limits', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('starts all budget reads together and waits for the last refusal before counting', async () => {
+    const store = kv();
+    let finish!: (value: string) => void;
+    const late = new Promise<string>(resolve => { finish = resolve; });
+    const get = vi.spyOn(store, 'get').mockImplementation(async key => key.includes('Day') ? late : null);
+    const count = vi.spyOn(store, 'incr');
+    const pending = checkThenCount(store, {}, [['sendPerAddressDay', 'a'], ['sendPerAddressHour', 'a'], ['sendPerIpHour', 'b']]);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(count).not.toHaveBeenCalled();
+    finish('100');
+    expect(await pending).toMatchObject({ name: 'sendPerAddressDay' });
+    expect(count).not.toHaveBeenCalled();
+  });
+
   it('admits only one concurrent request for the last slot', async () => {
     const store = kv();
     const reserve = () => checkThenCount(store, { SIGNIN_LIMIT_SEND_PER_ADDRESS_DAY: '1' }, [['sendPerAddressDay', 'hash']]);

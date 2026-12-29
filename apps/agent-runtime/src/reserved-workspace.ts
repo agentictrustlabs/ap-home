@@ -18,7 +18,7 @@ interface Gate {
   ledger: ReturnType<typeof privateAgentLedger>;
   account(owner: Hex): Hex;
   sessionId(owner: Hex, credential: Hex): Hex;
-  load(owner: Hex): Promise<(z.infer<typeof enrolled> & { ref: Hex }) | null>;
+  load(owner: Hex, opened?: { enrollment: unknown }): Promise<(z.infer<typeof enrolled> & { ref: Hex }) | null>;
   wrap(plan: Plan, signature: Hex): Hex;
 }
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
@@ -83,13 +83,20 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
     return workspaceMember.parse({ orgAgent: g.client.governor, relationship: 'member', status: 'active',
       memberAccessDelegation: offer.memberAccessDelegation, membershipDelegation: membershipWire(g, signature) });
   }
-  const verify = async (g: WorkspaceProof, plan: Plan, wrapper: Hex, hash = workspaceDigest(g)) => {
-    if (!live(g)) return null;
-    const evidence = await reader.verifyAt?.({ plan, wrapper, digest: hash, purpose: 'delegation-grant' });
-    return evidence && evidence.epoch === g.client.epoch && Number.isSafeInteger(evidence.checkedAt) &&
-      evidence.checkedAt >= g.created && evidence.checkedAt <= now() && evidence.checkedAt > now() - 60 && Number.isSafeInteger(evidence.block) &&
-      evidence.block > 0 && live(g) ? evidence : null;
-  };
+  async function verify(g: WorkspaceProof, plan: Plan, wrapper: Hex, memberSignature?: Hex) {
+    if (!live(g) || !reader.verifyAt || !!g.membership !== !!memberSignature) return null;
+    const first = { plan, wrapper, digest: workspaceDigest(g), purpose: 'delegation-grant' as const };
+    const second = memberSignature && { ...first, wrapper: memberSignature, digest: membershipDigest(g) };
+    // A paired reader checks both signatures and revocation flags at one
+    // checkpoint. An unsuccessful joint check never falls back to singles.
+    const checks = !second ? [await reader.verifyAt(first)] :
+      reader.verifyPairAt ? [await reader.verifyPairAt(first, second)] :
+        await Promise.all([reader.verifyAt(first), reader.verifyAt(second)]);
+    const evidence = checks[0];
+    return evidence && checks.every(e => e && e.epoch === g.client.epoch && e.block === evidence.block &&
+      Number.isSafeInteger(e.checkedAt) && e.checkedAt >= g.created && e.checkedAt <= now() && e.checkedAt > now() - 60 &&
+      Number.isSafeInteger(e.block) && e.block > 0) && live(g) ? evidence : null;
+  }
   return async raw => {
     try {
       const { iss, chainId, command: q } = workspaceQuery.parse(raw);
@@ -170,15 +177,13 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
         const { signer, ...subject } = active.custody;
         const key = await p.custodian(subject);
         if (key.cSub.toLowerCase() !== signer || !authorized()) return null;
-        const signature = await key.sign(workspaceDigest(proof), { kind: 'workspace', agent, proof });
+        const [signature, member] = await Promise.all([
+          key.sign(workspaceDigest(proof), { kind: 'workspace', agent, proof }),
+          membership && key.sign(membershipDigest(proof), { kind: 'workspace-member', agent, proof }),
+        ]);
         const wrapper = wrap(active.plan, signature);
-        if (!await verify(proof, active.plan, wrapper) || !authorized()) return null;
-        let memberSignature: Hex | undefined;
-        if (membership) {
-          const hash = membershipDigest(proof);
-          memberSignature = wrap(active.plan, await key.sign(hash, { kind: 'workspace-member', agent, proof }));
-          if (!await verify(proof, active.plan, memberSignature, hash) || !authorized()) return null;
-        }
+        const memberSignature = member ? wrap(active.plan, member) : undefined;
+        if (!authorized() || !await verify(proof, active.plan, wrapper, memberSignature) || !authorized()) return null;
         const grant = workspaceAuthorization.parse({ proof, plan: active.plan, wrapper, ...(memberSignature && { memberSignature }) });
         const ref = digest(grant), code = random();
         if (!await vault.put(agent, ref, grant)) return null;
@@ -210,21 +215,27 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
         key, exchange ? 'code' : 'token', now())[0];
       if (!row) return null;
       const ref = row.proof as Hex, owner = await openOwner(secret, row.route as Hex, ref);
-      const grant = workspaceAuthorization.parse(await vault.read(owner, ref));
+      // Real Vault can authenticate both immutable rows in one call. Pin the
+      // request to this ledger's enrollment, then independently recheck it in load.
+      const pin = ledger.pin(account(owner));
+      if (!pin || pin.frozen !== 0) return null;
+      const opened = vault.readWorkspace ? await vault.readWorkspace(owner, ref, pin.plan as Hex) :
+        { authorization: await vault.read(owner, ref), enrollment: undefined };
+      if (!opened) return null;
+      const grant = workspaceAuthorization.parse(opened.authorization);
       const { proof: g, plan, wrapper } = grant, c = g.client;
       if (digest(grant) !== ref || g.owner !== owner || row.scope !== scopeOf(owner, c.client_id) || !live(g)) return null;
       if (exchange && (q.client_id !== c.client_id || q.redirect_uri !== c.redirect_uri ||
           g.codeChallenge !== challenge(q.code_verifier))) return null;
-      const active = await load(owner);
-      if (!active || active.ref !== g.enrollment || active.method !== g.method || digest(active.plan) !== digest(plan)) return null;
-      const evidence = await verify(g, plan, wrapper);
-      if (!evidence) return null;
-      let member;
-      if (g.membership) {
-        if (!grant.memberSignature || !await verify(g, plan, grant.memberSignature, membershipDigest(g))) return null;
-        member = await currentMember(g, grant.memberSignature);
-        if (evidence.checkedAt <= now() - 60) return null;
-      }
+      // Only a sealed proof for this live session reaches the verifier.
+      // Recheck the governor after both private reads and before any release.
+      const [active, evidence] = await Promise.all([
+        load(owner, vault.readWorkspace ? opened : undefined), verify(g, plan, wrapper, grant.memberSignature),
+      ]);
+      if (!active || !evidence || active.ref !== g.enrollment || active.method !== g.method || digest(active.plan) !== digest(plan))
+        return null;
+      const member = grant.memberSignature && await currentMember(g, grant.memberSignature);
+      if (evidence.checkedAt <= now() - 60) return null;
       const status = workspaceStatus.parse({ active: true, issuer: iss, origin: new URL(c.redirect_uri).origin,
         audience: c.client_id, town: c.town, chainId, epoch: c.epoch, workspace: c.workspace, owner,
         enrollment: digest({ scope: row.scope, enrollment: g.enrollment }), session: g.session, sessionKey: g.sessionKey,
