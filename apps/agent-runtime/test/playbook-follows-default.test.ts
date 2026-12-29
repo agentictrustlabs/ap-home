@@ -117,4 +117,19 @@ describe('the registry compiles slowly, so its last good answer is kept', () => 
     expect(toolsOf(await withCurrentDefault(old, AGENT, undefined, bad, 10 * MIN))).toContain('person.church.home.save');
     expect(c.held.size).toBe(1);
   });
+
+  it('a first answer slower than the reply will wait is still kept for the next ask', async () => {
+    vi.useFakeTimers();
+    try {
+      const c = colo(); vi.stubGlobal('caches', c);
+      const slow = (() => new Promise<Response>((done) => setTimeout(() => done(Response.json(compiled(NOW))), 6_000))) as unknown as typeof fetch;
+      const old = stored(OLD);
+      const first = withCurrentDefault(old, AGENT, undefined, slow, 0);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await first).toBe(old); // the snapshot stands, after three seconds and not six
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(c.held.size).toBe(1);
+      expect(toolsOf(await withCurrentDefault(old, AGENT, undefined, NEVER, 1))).toContain('person.church.home.save');
+    } finally { vi.useRealTimers(); }
+  });
 });

@@ -15,7 +15,9 @@ const REGISTRY = 'https://skills-a2a-production.richardpedersen3.workers.dev';
 const BASE = { context: 'agentic-trust', archetype: 'person-steward' };
 const TTL_MS = 5 * 60_000;
 const FAILED_TTL_MS = 60_000;
-const TIMEOUT_MS = 3_000;
+/** How long a reply waits for a registry that has never answered here, and how long the question itself may take. */
+const WAIT_MS = 3_000;
+const TIMEOUT_MS = 25_000;
 
 type Compiled = { definition: AgentHarnessDefinitionV1; digest: string };
 type Log = (line: string) => void;
@@ -25,7 +27,7 @@ interface Assignment { type?: string; definition?: AgentHarnessDefinitionV1; def
 const memo = new Map<string, { at: number; ttl: number; value: Compiled | null }>();
 
 // THE LAST GOOD ANSWER, KEPT FOR THE COLO. The registry compiles this definition on each request (2.5 to 4.5 s, measured
-// 2026-12-29), so an isolate's first ask waited out TIMEOUT_MS and then ran the snapshot anyway. A definition that was
+// 2026-12-29), so an isolate's first ask waited out WAIT_MS and then ran the snapshot anyway. A definition that was
 // checked here is kept a day; past TTL_MS it still answers, and the registry is asked again behind the reply. It decides
 // nothing more than before: the caller still requires a pinned digest, and the loader still checks the definition's hash.
 const KEPT_S = 24 * 60 * 60;
@@ -58,9 +60,16 @@ async function remembered(key: string, compile: () => Promise<Compiled | null>, 
     if (!fresh) defer(ask().then((value) => { if (value) memo.set(key, { at: now, ttl: TTL_MS, value }); }));
     return last.value;
   }
-  const value = await ask();
-  memo.set(key, { at: now, ttl: value ? TTL_MS : FAILED_TTL_MS, value });
-  return value;
+  // The reply stops waiting; the question goes on behind it, so a slow answer is there for the next ask.
+  const asked = ask().then((value) => { memo.set(key, { at: now, ttl: value ? TTL_MS : FAILED_TTL_MS, value }); return value; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<'late'>((done) => { timer = setTimeout(() => done('late'), WAIT_MS); });
+  const value = await Promise.race([asked, waited]);
+  clearTimeout(timer);
+  if (value !== 'late') return value;
+  if (!memo.has(key)) memo.set(key, { at: now, ttl: FAILED_TTL_MS, value: null });
+  defer(asked);
+  return null;
 }
 
 const currentBase = (f: typeof fetch, now: number) => remembered('base', async () => {
