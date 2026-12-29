@@ -2171,7 +2171,7 @@ const steps: Record<string, Step> = {
       releaseInstall(nextRelease);
       // 4. The signer Worker, with a chain reader of its own.
       writeOrShow(n.file, signerWorkerConfig({ estate: request.id, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: operator.townFinalityService, releaseVpcServiceId: nextRelease.vpcServiceId, townEpoch, publicFetch: !!TOWN.deployment,
-        ...(record.accountEmail ? { accountEmailRuntime: `${request.id}-runtime` } : {}) }));
+        ...(record.accountEmail ? { accountEmailRuntime: names.runtime } : {}) }));
       const all = { ...custody(), ...tokens, [DIRECT_CUSTODY.rpc]: readerAddress(n.worker, DIRECT_CUSTODY.rpc) } as Record<string, string | undefined>;
       const list = [...SIGNER_SECRETS, ...(acc ? [['AKCS_ACCREDITOR_TOKEN', DIRECT_CUSTODY.accreditor] as const] : [])];
       const values = Object.fromEntries(list.map(([secret, keptName]) => [secret, all[keptName] ?? (DRY ? 'dry' : '')]));

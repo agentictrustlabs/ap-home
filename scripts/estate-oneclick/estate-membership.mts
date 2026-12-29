@@ -104,6 +104,8 @@ export interface IssuerHostInput {
   accreditationService: string;
   /** The Worker that sends the issuer agent's own operation: `send({ sender, to, data, nonce })`. */
   senderService: string;
+  /** This estate's vault Worker by its real name; `<estate>-vault` where the estate was built by the one-click builder. */
+  vaultService?: string;
   /** Set when the sender is a named entrypoint of that Worker (the estate runtime's `IssuerSender`). */
   senderEntrypoint?: string;
   /**
@@ -180,7 +182,7 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
 
   sections = own(toml, estate);
   // ISSUER_PLACED is this vault Worker again, by its default fetch: the only handler its placement moves (466 L50).
-  for (const [binding, service] of [['ISSUER_PLACED', estate + '-vault'], ['TOWN_FINALITY', input.townFinalityService], ['MEMBERSHIP_ACCREDITATION', input.accreditationService], ['ISSUER_SENDER', input.senderService]] as const) {
+  for (const [binding, service] of [['ISSUER_PLACED', input.vaultService ?? estate + '-vault'], ['TOWN_FINALITY', input.townFinalityService], ['MEMBERSHIP_ACCREDITATION', input.accreditationService], ['ISSUER_SENDER', input.senderService]] as const) {
     const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\nservice = "' + service + '"' +
       (binding === 'ISSUER_SENDER' && input.senderEntrypoint ? '\nentrypoint = "' + input.senderEntrypoint + '"' : '');
     const had = bindingOf(sections, estate, 'binding', binding);

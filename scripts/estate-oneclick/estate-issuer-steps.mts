@@ -269,7 +269,7 @@ export function issuerHostPlan(f: IssuerHostFacts) {
     hostPins, senderPins, record,
     /** `stageIssuerHost` on the vault's generated settings. */
     vault: { estate: f.estate, pins: hostPins, townFinalityService: f.operator.townFinalityService, commonsFinalityUrl: f.operator.commonsFinalityUrl,
-      observerUrl: f.operator.observerUrl, accreditationService: f.operator.accreditationService, senderService: f.runtime, senderEntrypoint: 'IssuerSender',
+      observerUrl: f.operator.observerUrl, accreditationService: f.operator.accreditationService, senderService: f.runtime, vaultService: f.vault, senderEntrypoint: 'IssuerSender',
       publisher: { record, revision, ...publisherRoute } },
     /** `stageIssuerRuntime` and `stageMembershipBindings` on the runtime's generated settings. */
     runtime: { estate: f.estate, senderPins, townFinalityService: f.operator.townFinalityService, vault: f.vault, published: true },

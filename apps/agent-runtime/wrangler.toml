@@ -399,6 +399,8 @@ SESSION_PROVENANCE_CUTOVER = "1796243167"
 ESTATE_STAGE = "development"
 DEMO_APPROVAL_STEWARD = "0x83b2f1c9a5e8ba2507ac22eda30694d12620672b"
 LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
+ISSUER_SENDER = '{"issuer":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","chainId":34348,"resolver":"0xc86d67d5ef2ed185e26a5f97f63e506cda4e45c1","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x107060f796bdf2495c6ce9074ed49fe785bffe0b","townEpoch":"ep_63aeacc145f88b42","callerSha256":"c7e550f53a9f2c1eb54d7a4089bbc301294480efc2840acbdf981fd0a7905077"}'
+
 
 [env.faithnet.durable_objects]
 bindings = [
@@ -2156,3 +2158,21 @@ entrypoint = "IssuerPublicStatus"
 [[env.ap1-estate.services]]
 binding = "ESTATE_CREDENTIAL_EVIDENCE"
 service = "ap1-estate-issuance-authority"
+
+[[env.faithnet.services]]
+binding = "ESTATE_MEMBERSHIP_ISSUER"
+service = "demo-mcp-faithnet"
+entrypoint = "EstateMembershipHost"
+
+[[env.faithnet.services]]
+binding = "ESTATE_MEMBERSHIP_TRUST"
+service = "faithnet-membership-trust"
+
+[[env.faithnet.services]]
+binding = "TOWN_FINALITY"
+service = "faithchain-finality"
+
+[[env.faithnet.services]]
+binding = "ISSUER_PUBLISHED"
+service = "demo-mcp-faithnet"
+entrypoint = "IssuerPublicStatus"

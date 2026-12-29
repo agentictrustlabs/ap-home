@@ -117,6 +117,8 @@ test('no secret and no testing switch is ever staged, and a value already there 
   assert.throws(() => stageIssuerHost(vault, { ...host, observerUrl: 'http://observer.example' }), /invalid_issuer_host/);
   assert.throws(() => stageIssuerHost(vault, { ...host, commonsFinalityUrl: 'https://finality.commons.example/v1/head' }), /invalid_issuer_host/);
   assert.throws(() => stageIssuerHost(vault, { ...host, senderService: 'town-finality' }), /invalid_issuer_host/);
+  // An estate whose vault has another name binds that vault, never a guessed one.
+  assert.match(stageIssuerHost(vault, { ...host, vaultService: 'older-vault' }), /binding = "ISSUER_PLACED"\nservice = "older-vault"/);
   assert.throws(() => stageIssuerHost(vault, { ...host, pins: { ...pins, estate: 'blue' } }), /invalid_issuer_host/);
   assert.throws(() => stageIssuerHost(vault, { ...host, pins: { ...pins, publicKeyJwk: { ...pins.publicKeyJwk, d: 'private' } } }), /invalid_issuer_host/);
   assert.throws(() => stageIssuerHost(vault, { ...host, estate: 'green', pins: { ...pins, estate: 'green' } }), /ambiguous_runtime_config/);
