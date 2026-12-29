@@ -297,3 +297,83 @@ it.each(['dropped', 'revoked', 'replaced', 'expired', 'wrong-member', 'outage', 
       expect(f.get).not.toHaveBeenCalled();
     }
   });
+
+// Opt-in RTT experiment. Each remote boundary has one synthetic wait. SQL,
+// signatures and Home HTTP handlers execute locally. Timings are diagnostic,
+// never a substitute for checking live deployments, and never a CI threshold.
+it.runIf(process.env.AP_WORKSPACE_TIMINGS === '20')('measures reserved Home and workspace service waits', async () => {
+  const samples: Record<string, number[]> = {};
+  const measure = async <T>(name: string, action: () => Promise<T>) => {
+    const start = performance.now();
+    const result = await action();
+    (samples[name] ??= []).push(performance.now() - start);
+    return result;
+  };
+  const rtt = 12;
+  const delay = <A extends unknown[], T>(fn: (...args: A) => Promise<T>) => async (...args: A) => {
+    await new Promise(resolve => setTimeout(resolve, rtt));
+    return fn(...args);
+  };
+  for (let i = 0; i < 20; i++) {
+    const f = await invited();
+    const { service, vault } = f;
+    service.initialSigner = delay(service.initialSigner);
+    service.approve = delay(service.approve);
+    service.describe = delay(service.describe);
+    service.state = delay(service.state);
+    // The fixture calls verify from verifyAt, so count just the inner call.
+    service.verify = delay(service.verify);
+    service.workspaceInvitation = delay(service.workspaceInvitation!);
+    service.workspaceAccept = delay(service.workspaceAccept!);
+    vault.read = delay(vault.read);
+    vault.put = delay(vault.put);
+    const first = await measure('enroll', () => f.person(f.owner));
+    await measure('return', () => f.person(f.owner));
+    expect(await measure('summary', () => first.act({ action: 'summary' }))).toMatchObject({ action: 'summary' });
+    const grant = await measure('delegate', () => first.act({ action: 'delegate', delegate: f.actor, confirm: true, displayName: 'Maya' }));
+    if (grant?.action !== 'delegate') throw Error('delegate failed');
+    expect(await measure('read', () => f.login.act({ action: 'read', owner: f.owner, grant: grant.record.grant })))
+      .toEqual({ action: 'read', displayName: 'Maya' });
+    const review = await measure('review', f.review);
+    const response = await measure('approve', () => f.post('approve', { request, review: review.review, membership: 'join' }, f.browser));
+    const code = new URL((await response.json() as { redirect: string }).redirect).searchParams.get('code');
+    const exchanged = await measure('token', () => f.post('token', { client_id, code, redirect_uri, code_verifier }));
+    const { sessionToken } = workspaceToken.parse(await exchanged.json());
+    for (const op of ['status', 'related-orgs']) expect((await measure(op, () => f.post(op, { sessionToken }))).status).toBe(200);
+  }
+  process.stdout.write('Reserved RTT trial ' + JSON.stringify({ rtt, samples }) + '\n');
+}, 60_000);
+
+it('reuses the exact pinned workspace read and a joint signature check, with no weaker retry', async () => {
+  const f = await invited();
+  const { sessionToken } = await f.token();
+  const read = f.vault.read;
+  const pair = vi.fn(async (owner: Hex, id: Hex, ref: Hex) => ({
+    authorization: await read(owner, id), enrollment: await read(owner, ref),
+  }));
+  Object.assign(f.vault, { readWorkspace: pair });
+  f.vault.read = vi.fn(async () => { throw Error('unexpected second unwrap'); });
+  const verify = f.service.verifyAt!;
+  f.service.verifyAt = vi.fn(async () => { throw Error('no single-proof fallback'); });
+  f.service.verifyPairAt = vi.fn(async (first, second) => {
+    expect(first.plan).toEqual(second.plan);
+    expect(first.digest).not.toBe(second.digest);
+    const [a, b] = await Promise.all([verify(first), verify(second)]);
+    return a && b ? a : null;
+  });
+  const status = () => f.post('status', { sessionToken });
+  expect((await status()).status).toBe(200);
+  expect(pair).toHaveBeenCalledTimes(1);
+  expect(f.service.verifyPairAt).toHaveBeenCalledTimes(1);
+  const [owner, ref, enrollment] = pair.mock.calls[0]!;
+  const saved = await read(owner, ref);
+  expect(saved).toMatchObject({ proof: { owner: f.actor, enrollment } });
+  pair.mockResolvedValueOnce({ authorization: saved, enrollment: null });
+  expect((await status()).status).toBe(403);
+  vi.mocked(f.service.verifyPairAt).mockResolvedValueOnce(null);
+  expect((await status()).status).toBe(403);
+  Object.assign(f.vault, { readWorkspace: async () => null });
+  expect((await status()).status).toBe(403);
+  expect(f.vault.read).not.toHaveBeenCalled();
+  expect(f.service.verifyAt).not.toHaveBeenCalled();
+});

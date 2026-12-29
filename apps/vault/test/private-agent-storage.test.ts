@@ -1,5 +1,6 @@
 // Spec 470. Real vault encryption, audited key provider, migrated D1 schema and
 // guarded writes. Only the remote key-service transport is replaced in-process.
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { decodeFunctionData, keccak256, parseAbi, recoverMessageAddress, type Hex } from 'viem';
@@ -688,7 +689,7 @@ it('seals a pending proposal for the enrolled session and gates a single confirm
   expect(await confirm()).toBeNull();
 });
 
-it('keeps workspace consent sealed and invalidates it when its enrollment is removed', async t => {
+async function workspaceFixture(t: { onTestFinished(fn: () => void): void }) {
   const file = new URL('../../agent-runtime/test/private-agent-storage-fixture.ts', import.meta.url);
   const { settings, fixture } = await import(/* @vite-ignore */ file.href);
   const ledger = new DatabaseSync(':memory:');
@@ -701,20 +702,102 @@ it('keeps workspace consent sealed and invalidates it when its enrollment is rem
     operations: ['directory.search'] };
   const { gate, person, actor } = fixture(ledger, vault, { town, epoch, clients: JSON.stringify([client]) });
   const { input: { session } } = await person(actor);
+  const code_verifier = 's'.repeat(50);
   const request = { client_id: client.client_id, redirect_uri: client.redirect_uri, session_key: address(5),
-    state: 'x'.repeat(32), code_challenge: 'a'.repeat(43), code_challenge_method: 'S256' };
+    state: 'x'.repeat(32), code_challenge: createHash('sha256').update(code_verifier).digest('base64url'), code_challenge_method: 'S256' };
   const post = (op: string, data: object) => gate.workspace({ iss, chainId, command: { op, agent: actor, session, request, ...data } });
   const { review } = await post('review', {});
   const { redirect } = await post('approve', { review });
   const row = ledger.prepare('SELECT proof FROM workspace_sessions').get()!;
   const ref = row.proof as Hex;
-  const record = await vault.read(actor, ref) as { proof: { enrollment: string; requestDigest: string }; wrapper: string };
+  const record = await vault.read(actor, ref) as { proof: { enrollment: Hex; requestDigest: string; expires: number }; wrapper: string };
+  const { sessionToken } = await gate.workspace({ iss, chainId, command: { op: 'token', client_id: client.client_id,
+    redirect_uri: client.redirect_uri, code: new URL(redirect).searchParams.get('code'), code_verifier } });
+  const status = () => gate.workspace({ iss, chainId, command: { op: 'status', sessionToken } });
+  const read = () => vault.readWorkspace(actor, ref, record.proof.enrollment);
+  return { ...f, vault, actor, ref, record, client, session, review, redirect, sessionToken, read, status };
+}
+
+it('keeps workspace consent sealed and invalidates it when its enrollment is removed', async t => {
+  const f = await workspaceFixture(t);
+  const { vault, actor, ref, record, client, session, review, redirect } = f;
   expect(record.proof).toMatchObject({ owner: actor, client, profile: 'ap-home-workspace-consent-v1' });
   const persisted = JSON.stringify([f.rows(), f.audit(), f.calls]);
-  for (const secret of [session, review, redirect, record.wrapper, record.proof.requestDigest, client.redirect_uri])
+  for (const secret of [session, review, redirect, f.sessionToken, record.wrapper, record.proof.requestDigest, client.redirect_uri])
     expect(persisted).not.toContain(secret);
   expect(await vault.read(owner, ref)).toBeNull();
   f.sqlite.prepare('UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource=?')
     .run('private-agent:' + record.proof.enrollment);
   expect(await vault.read(actor, ref)).toBeNull();
+  expect(await f.read()).toBeNull();
+  expect(await f.status()).toBeNull();
+});
+
+it('opens the two pinned records concurrently and audits two unwraps for a complete status lookup', async t => {
+  const f = await workspaceFixture(t);
+  const unwrap = '/v1/data-keys/unwrap';
+  f.calls.length = 0;
+  const authorization = await f.vault.read(f.actor, f.ref);
+  const enrollment = await f.vault.read(f.actor, f.record.proof.enrollment);
+  expect(f.calls).toEqual([unwrap, unwrap, unwrap]);
+  expect(await f.read()).toEqual({ authorization, enrollment });
+  // Both independent key calls must have started before either can finish.
+  const kms = globalThis.fetch, both = Promise.withResolvers<void>();
+  const auditCount = () => f.audit().filter(e => e.action === 'key-custody.envelope.unwrap').length;
+  const before = auditCount();
+  f.calls.length = 0;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const answer = await kms(url, init);
+    if (f.calls.length === 2) both.resolve();
+    await both.promise;
+    return answer;
+  });
+  expect(await f.status()).toMatchObject({ owner: f.actor, active: true });
+  expect(f.calls).toEqual([unwrap, unwrap]);
+  expect(auditCount() - before).toBe(2);
+  f.calls.length = 0;
+  f.state.failure = true;
+  expect(await f.status()).toBeNull();
+  expect(f.calls).toEqual([unwrap, unwrap]); // no unpaired retry
+});
+
+it('refuses substituted workspace pins, another owner, wrong keys and an expired proof', async t => {
+  const f = await workspaceFixture(t);
+  const pin = f.record.proof.enrollment;
+  const original = await f.vault.read(f.actor, pin);
+  const other = { ...original, subject: hash(8) }, id = accountDigest(other);
+  expect(await f.vault.put(f.actor, id, other)).toBe(true);
+  expect(await f.vault.readWorkspace(f.actor, f.ref, id)).toBeNull();
+  expect(await f.vault.readWorkspace(owner, f.ref, pin)).toBeNull();
+  expect(await f.vault.readWorkspace(f.actor, id, pin)).toBeNull();
+  expect(await f.vault.readWorkspace(f.actor, pin, f.ref)).toBeNull();
+  f.calls.length = 0;
+  for (const invalid of [f.ref, hash(0), '0xab' as Hex])
+    expect(await f.vault.readWorkspace(f.actor, f.ref, invalid)).toBeNull();
+  expect(f.calls).toHaveLength(0);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(f.record.proof.expires * 1000);
+  try { expect(await f.read()).toBeNull(); } finally { clock.mockRestore(); }
+  expect(await f.read()).not.toBeNull();
+  f.sqlite.prepare('UPDATE vault_objects SET wrapped_dek_b64=(SELECT wrapped_dek_b64 FROM vault_objects WHERE resource=?) WHERE resource=?')
+    .run('private-agent:' + pin, 'private-agent:' + f.ref);
+  expect(await f.read()).toBeNull();
+  expect(await f.status()).toBeNull();
+});
+
+for (const which of ['authorization', 'enrollment']) it('rechecks the ' + which + ' tombstone that races both unwraps', async t => {
+  const f = await workspaceFixture(t);
+  const kms = globalThis.fetch;
+  const resource = 'private-agent:' + (which === 'authorization' ? f.ref : f.record.proof.enrollment);
+  let removed = false;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const result = await kms(url, init);
+    const req = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+    if (req.aadContext?.resource === resource) {
+      f.sqlite.prepare('UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource=?').run(resource);
+      removed = true;
+    }
+    return result;
+  });
+  expect(await f.read()).toBeNull();
+  expect(removed).toBe(true);
 });

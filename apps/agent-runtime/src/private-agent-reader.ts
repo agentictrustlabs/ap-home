@@ -94,8 +94,8 @@ type Batch = (queries: Question[]) => Promise<unknown[]>;
 type At = { blockHash: Hex; requireCanonical: true };
 const rpc = (url: string): Batch => async queries => {
   requireValid(queries.length > 0 && queries.length <= 50);
-  // Batches bypass the gateway's short cache of tag reads. The probe always
-  // has its own request and the RPC never receives a token from a proof.
+  // Batches bypass the gateway's short cache of tag reads. Probes have a
+  // separate batch and the RPC never receives a token from a proof.
   // AP1's runtime uses manual redirects like the shared verified-chain port.
   // A 3xx must be refused before reading a body or following a location.
   const r = await fetch(url, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json' },
@@ -158,10 +158,9 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
       catch { throw Error('finality_unavailable'); }
     },
   } }, fetch, { tries: 5, pauseMs: 450 });
-  // Only identical verified block hashes can share code checks. No session,
-  // subject, signature, address selection or answer survives an operation.
-  let rootsAt: Hex | undefined, grantsAt: Hex | undefined;
-  async function observe(agent: Hex, init?: ReturnType<typeof initialization>, grant?: Hex, simulation?: Hex) {
+  // One observation may prove a pair of grants. No positive answer, even
+  // for a code pin, is reused by another observation or on a retry.
+  async function observe(agent: Hex, init?: ReturnType<typeof initialization>, grants: Hex[] = [], simulations: Hex[] = []) {
     const point = await finality.verifiedHead();
     fresh(point, profile.epoch);
     return inspect(point, true);
@@ -194,13 +193,21 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
       }
       const at = { blockHash: point.hash, requireCanonical: true } as const;
       const block = (tag: string): Question => ({ method: 'eth_getBlockByNumber', params: [tag, false] });
-      const roots: CodePin[] = rootsAt === point.hash ? [] : [factory, bootstrap, custody, target];
-      if (grant && grantsAt !== point.hash) roots.push(manager, profile.timestamp, profile.allowedTargets, profile.allowedMethods);
+      const roots: CodePin[] = [factory, bootstrap, custody, target];
+      if (grants.length) roots.push(manager, profile.timestamp, profile.allowedTargets, profile.allowedMethods);
       const pins: CodePin[] = roots.flatMap(pin => pin.implementation ? [pin, pin.implementation] : [pin]);
+      // Only fixed release targets receive these unsigned reads. Pin every
+      // read to the same canonical block. No call to an agent or simulation
+      // is made until its code, dependencies and any revocations are checked.
+      const dependencies = ['accountBootstrap', 'custodyPolicy', 'accountImplementation'] as const;
+      const reads = dependencies.map(functionName => read(at, factory.address, encodeFunctionData({ abi, functionName })));
+      if (init) reads.push(read(at, factory.address, encodeFunctionData({ abi, functionName: 'getAddressForAgentAccount', args: init })));
+      for (const digest of grants)
+        reads.push(read(at, manager.address, encodeFunctionData({ abi, functionName: 'isRevoked', args: [digest] })));
       const [network, genesis, numbered, latest, runtime, word, ...answers] = await batch([
         { method: 'eth_chainId', params: [] }, block('0x0'), block(toHex(point.height)), block('latest'),
         code(at, agent), implementation(at, agent),
-        ...pins.flatMap(pin => [code(at, pin.address), implementation(at, pin.address)]),
+        ...pins.flatMap(pin => [code(at, pin.address), implementation(at, pin.address)]), ...reads,
       ]);
       requireValid(network === toHex(profile.chainId) && (genesis as { number: string }).number === '0x0' &&
         (genesis as { hash: string }).hash === profile.genesisHash);
@@ -211,23 +218,20 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
       if (deployed) requireValid(!init && codeHash(runtime) === profile.proxyCodeHash && word === expected(target.address));
       else requireValid(word === zeroHash);
       checkPins(pins, answers);
-      rootsAt = point.hash;
-      if (grant) grantsAt = point.hash;
-      const dependencies = ['accountBootstrap', 'custodyPolicy', 'accountImplementation'] as const;
-      const reads = dependencies.map(functionName => read(at, factory.address, encodeFunctionData({ abi, functionName })));
-      if (deployed) reads.push(read(at, agent, encodeFunctionData({ abi, functionName: 'custodyEpoch' })));
-      if (init) reads.push(read(at, factory.address, encodeFunctionData({ abi, functionName: 'getAddressForAgentAccount', args: init })));
-      if (grant) reads.push(read(at, manager.address, encodeFunctionData({ abi, functionName: 'isRevoked', args: [grant] })));
-      const [boot, policy, account, binding, revoked] = await batch(reads);
+      const [boot, policy, account, binding, ...revoked] = answers.slice(2 * pins.length);
       requireValid(boot === expected(bootstrap.address) && policy === expected(custody.address) && account === expected(target.address));
-      if (deployed) requireValid(typeof binding === 'string' && /^0x0{48}[0-9a-f]{16}$/.test(binding));
       if (init) requireValid(binding === expected(agent));
-      if (grant) requireValid(revoked === zeroHash);
-      if (simulation) {
+      requireValid(revoked.length === grants.length && revoked.every(v => v === zeroHash));
+      if (deployed) {
+        const [epoch] = await batch([read(at, agent, encodeFunctionData({ abi, functionName: 'custodyEpoch' }))]);
+        requireValid(typeof epoch === 'string' && /^0x0{48}[0-9a-f]{16}$/.test(epoch));
+      }
+      if (simulations.length) {
         fresh(point, profile.epoch);
-        const [result] = await batch([{ method: 'eth_call', params: [{ ...controls, data: simulation }, at] }]);
-        requireValid(result === encodeAbiParameters(observation, [agent, profile.proxyCodeHash, target.address,
-          target.codeHash, 0n, '0x1626ba7e']));
+        const results = await batch(simulations.map(data => ({ method: 'eth_call', params: [{ ...controls, data }, at] })));
+        const expectedResult = encodeAbiParameters(observation, [agent, profile.proxyCodeHash, target.address,
+          target.codeHash, 0n, '0x1626ba7e']);
+        requireValid(results.every(v => v === expectedResult));
       }
       const [exit, [current]] = await Promise.all([finality.verifiedHead(), batch([block('latest')])]);
       fresh(exit, profile.epoch);
@@ -252,19 +256,33 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
     finally { clearTimeout(timer); }
   }
   // Return only the very checkpoint on which the factory, code, signature and revocation checks agreed.
-  async function verifyAt(input: Parameters<PrivateAgentReader['verify']>[0]) {
+  type Input = Parameters<PrivateAgentReader['verify']>[0];
+  function verifyProofs(inputs: [Input] | [Input, Input]) {
     return bounded(async () => {
-      const q = verify.parse(input);
-      const { args, signature } = unpack(q, profile);
-      const simulation = concatHex([probe, encodeAbiParameters(constructorArgs,
-        [factory.address, q.plan.address, ...args, q.digest, signature])]);
-      const grant = q.purpose === 'delegation-grant' ? q.digest : undefined;
-      const { state, point } = await observe(q.plan.address, args, grant, simulation);
+      const first = verify.parse(inputs[0]);
+      const { plan } = first;
+      const proofs = [first];
+      if (inputs.length === 2) {
+        const second = verify.parse(inputs[1]);
+        requireValid(first.purpose === 'delegation-grant' && second.purpose === 'delegation-grant' &&
+          first.digest !== second.digest && second.plan.address === plan.address &&
+          second.plan.factoryCalldata === plan.factoryCalldata);
+        proofs.push(second);
+      }
+      // unpack checks the complete plan, including chain, factory and
+      // initialization digest, for each wrapper before making any RPC.
+      const decoded = proofs.map(q => unpack(q, profile));
+      const simulations = proofs.map((q, i) => concatHex([probe, encodeAbiParameters(constructorArgs,
+        [factory.address, plan.address, ...decoded[i]!.args, q.digest, decoded[i]!.signature])]));
+      const grants = proofs.filter(q => q.purpose === 'delegation-grant').map(q => q.digest);
+      const { state, point } = await observe(plan.address, decoded[0]!.args, grants, simulations);
       return state === 'undeployed' ? { block: point.height, epoch: point.epoch, checkedAt: Math.floor(Date.now() / 1000) } : null;
     }, null);
   }
+  const verifyAt = (input: Input) => verifyProofs([input]);
   return {
     verifyAt,
+    verifyPairAt: (first, second) => verifyProofs([first, second]),
     state(agent) {
       return bounded(async () => (await observe(addr.parse(agent))).state, 'unavailable' as const);
     },
