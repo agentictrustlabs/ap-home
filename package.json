@@ -65,6 +65,7 @@
     "@agenticprimitives/runtime-member": "0.0.0-alpha.39",
     "@agenticprimitives/types": "1.0.0-alpha.58",
     "@agenticprimitives/verifiable-credentials": "0.0.0-alpha.55",
+    "@ap-town/town-client": "git+https://github.com/agentictrustlabs/ap-town.git#de6ed7aa1db64c719f8cb81a9fe1a145d517ad85&path:/packages/town-client",
     "@playwright/test": "1.63.0",
     "did-resolver": "6.0.0",
     "tsx": "^4.22.4",
