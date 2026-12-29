@@ -11,7 +11,8 @@ import { buildMessage } from '@agenticprimitives/connect-auth/siwe';
 import { LocalAesProvider } from '@agenticprimitives/key-custody';
 import type { SealedEnvelope } from '@agenticprimitives/vault';
 import { personProfileDigest, type PersonCommand } from '@ap-home/shared/person-access';
-import type { PrivateAgentAction, PrivateAgentLogin } from '@ap-home/shared/private-agent';
+import { issueVcJwt, verifyVcJwt } from '@agenticprimitives/verifiable-credentials';
+import { privateRecord, type PrivateAgentAction, type PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import { createPrivateAgentGate, type PrivateAgentPorts } from '../src/private-agent-gate.js';
 import { privateAgentVault } from '../src/private-agent-vault.js';
 import { privateAgentCustodian } from '../src/private-agent-custodian.js';
@@ -25,7 +26,25 @@ const lower = (v: string) => v.toLowerCase() as Hex;
 const random = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
 const address = () => lower(privateKeyToAccount(generatePrivateKey()).address);
 
-it.runIf(core)('reconnects reserved people, honors private withdrawal and ends access on deployment', async () => {
+// The issuer is synthetic. This checks exact VC preservation across deployment,
+// independently of any estate eligibility, status or trust policy.
+async function eventCredential(subject: string, now: number) {
+  const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const type = 'https://event.example/Registration', subjectAgent = address();
+  const issuer = 'did:web:event.example:a:' + subjectAgent;
+  const facet = { subjectAgent, keyId: 'issue', suite: 'es256-vc-jose',
+    publicKeyJwk: { ...await crypto.subtle.exportKey('jwk', keys.publicKey) }, credentialTypes: [type] };
+  const body = await issueVcJwt({
+    '@context': ['https://www.w3.org/ns/credentials/v2'], type: ['VerifiableCredential', type],
+    issuer, validFrom: new Date(now * 1000).toISOString(), credentialSubject: { id: subject },
+  }, { facet, signer: { alg: 'ES256', sign: async bytes => new Uint8Array(await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes as BufferSource)) } });
+  return { body, verify: (jwt: string, at: number) => verifyVcJwt(jwt, {
+    expectedIssuerDid: issuer, resolveFacet: async () => ({ ok: true, facet }), nowMs: at * 1000,
+  }) };
+}
+
+it.runIf(core)('reconnects reserved people, honors withdrawal and preserves sealed records when deployment ends private access', async () => {
   const { startLocalChain, softPasskey } = await load('packages/chain-state-viem/test/integration/local-chain.ts');
   const { guardNetwork } = await load('packages/chain-state-viem/test/integration/network-guard.ts');
   const { holderPolicy } = await load('packages/chain-state-viem/test/integration/holder-policy.ts');
@@ -61,14 +80,29 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
         return rows.get(key)!;
       },
     }, new LocalAesProvider({ sessionSecretHex: random().slice(2) }));
-    // The Vault suite tests real encrypted data operations. This assertion
-    // isolates session admission for each actual controller and deployment state.
+    // Minimal create-only adapter over the actual sealed owner vault. Only
+    // record IDs are indexed here. The Vault suite covers edits and deletion.
     const listNotes = { action: 'list', kind: 'note' } as const;
     const emptyNotes = { ...listNotes, records: [] };
+    const ids = new Map<Hex, string[]>();
     vault.personal = async (owner, ref, expires, cmd) => {
+      const { action, kind } = cmd;
       if (expires <= chain.clock.now || !rows.has('eip155:' + chainId + ':' + owner + '/private-agent:' + ref) ||
-          cmd.action !== 'list' || cmd.kind !== 'note') return null;
-      return emptyNotes;
+          (kind !== 'note' && kind !== 'credential')) return null;
+      const scope = sha256(stringToHex(JSON.stringify([chainId, owner, ref, kind])));
+      const key = (id: string) => sha256(stringToHex(scope + '/' + id));
+      const known = ids.get(scope) ?? [];
+      const read = async (id: string) => privateRecord.parse(await vault.read(owner, key(id)));
+      if (action === 'list') {
+        const records = (await Promise.all(known.map(read))).map(({ id, title, revision }) => ({ id, title, revision }));
+        return { action, kind, records };
+      }
+      if (cmd.action === 'get') return known.includes(cmd.id) ? { action: 'get', kind, record: await read(cmd.id) } : null;
+      if (cmd.action !== 'save' || cmd.record.revision !== 0 || known.includes(cmd.record.id)) return null;
+      const record = privateRecord.parse({ ...cmd.record, revision: 1 });
+      if (!await vault.put(owner, key(record.id), record)) return null;
+      ids.set(scope, [...known, record.id]);
+      return { action: 'save', kind, record };
     };
     vault.assignment = async ({ owner, enrollment, expires }) =>
       expires > chain.clock.now && rows.has('eip155:' + chainId + ':' + owner + '/private-agent:' + enrollment)
@@ -161,6 +195,7 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     const common = await email(1);
     expect((await Promise.all([gate.open(common), gate.open(common)])).filter(Boolean).length).toBe(1);
     for (const who of [maya, pk, siwe, google]) expect(await who.act(listNotes)).toEqual(emptyNotes);
+    const note = { id: crypto.randomUUID(), title: 'Chairs', body: 'Bring two extra chairs.', revision: 1 };
     const profile = { op: 'record.get', recordType: 'impact-profile' } as const;
     for (const who of [maya, pk, siwe, google]) {
       expect(await who.interact(profile)).toBeNull();
@@ -190,18 +225,41 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
       // Ask has its own request scope after explicit profile withdrawal. The
       // record is encrypted in the owner vault before it can be confirmed.
       const requestId = crypto.randomUUID(), proposalId = crypto.randomUUID(), playbookDigest = random();
-      const record = { kind: 'note', title: 'Chairs', body: 'Bring two extra chairs.' } as const;
+      const record = { kind: 'note', title: note.title, body: note.body } as const;
       expect(await who.interact({ op: 'ask.begin', requestId })).toMatchObject({ op: 'ask.begin', assignment: null });
       expect(await who.interact({ op: 'ask.stage', requestId, proposalId, playbookDigest, record }))
         .toEqual({ op: 'ask.stage', proposalId });
       expect(JSON.stringify([...rows.values()])).not.toContain(record.body);
       const take = { op: 'ask.consume', requestId: crypto.randomUUID(), proposalId } as const;
-      expect(await who.interact(take)).toEqual({ op: 'ask.consume', record, assignment: null, playbookDigest });
+      const confirmed = await who.interact(take);
+      expect(confirmed).toEqual({ op: 'ask.consume', record, assignment: null, playbookDigest });
+      if (who === maya) {
+        if (!confirmed || !('op' in confirmed) || confirmed.op !== 'ask.consume') throw Error('No approved note');
+        const { kind, title, body } = confirmed.record;
+        expect(await who.interact({ op: 'personal.record', command: { action: 'save', kind,
+          record: { id: note.id, title, body, revision: 0 } } }))
+          .toEqual({ op: 'personal.record', result: { action: 'save', kind: 'note', record: note } });
+      }
       expect(await who.interact({ ...take, requestId: crypto.randomUUID() })).toBeNull();
       expect(await who.interact({ op: 'ask.current' })).toMatchObject({ op: 'ask.current' });
       expect(await who.interact(profile)).toBeNull();
     }
+    const subject = 'did:pkh:eip155:' + chainId + ':' + maya.agent;
+    const vc = await eventCredential(subject, chain.clock.now);
+    expect(await vc.verify(vc.body, chain.clock.now)).toMatchObject({ valid: true, credential: { credentialSubject: { id: subject } } });
+    const credential = { id: crypto.randomUUID(), title: 'Event registration', body: vc.body, revision: 1 };
+    expect(await maya.interact({ op: 'personal.record', command: { action: 'save', kind: 'credential',
+      record: { ...credential, revision: 0 } } })).toEqual({
+      op: 'personal.record', result: { action: 'save', kind: 'credential', record: credential },
+    });
+    const sealed = JSON.stringify([...rows.values()]);
+    expect(sealed).not.toContain(note.body);
+    expect(sealed).not.toContain(vc.body);
+    const getCredential = { action: 'get', kind: 'credential', id: credential.id } as const;
+    const readCredential = { op: 'personal.record', command: getCredential } as const;
+    expect(await pk.interact(readCredential)).toBeNull();
     const archive = { iss, chainId, agent: maya.agent, command: listNotes };
+    expect(await gate.archive!({ ...archive, command: getCredential })).toBeNull();
     expect(await gate.archive!(archive)).toBeNull();
     type Person = Awaited<ReturnType<typeof open>>;
     const give = (from: Person, to: Person) => from.act({ action: 'delegate', delegate: to.agent, displayName: 'Maya', confirm: true });
@@ -300,19 +358,37 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
     expect(await maya.act({ action: 'summary' })).toBeNull();
     expect(await maya.act(listNotes)).toBeNull();
     const again = await open(await email(1));
+    expect(again.agent).toBe(maya.agent);
+    expect(await again.interact(readCredential)).toEqual({
+      op: 'personal.record', result: { action: 'get', kind: 'credential', record: credential },
+    });
     if (original.proof.kind !== 'email') throw Error('Unexpected sign-in kind');
     const key = await custodian(original.proof);
     const plan = await account.describeAgentAccount({ salt: 0n, custodians: [key.cSub] }, again.agent);
     const wallet = createWalletClient({ chain: foundry, transport: http(rpcUrl) });
     const [payer] = await wallet.getAddresses();
     if (!payer || chainId !== foundry.id) throw Error('Requires local Anvil');
+    expect(writes).toBe(setupWrites);
     await wallet.sendTransaction({ account: payer, to: factory, data: plan.factoryCalldata });
     await chain.settle();
     expect(await state(again.agent)).toBe('deployed');
     expect(await again.act({ action: 'summary' })).toBeNull();
     expect(await again.act(listNotes)).toBeNull();
-    expect(await gate.archive!(archive)).toEqual(emptyNotes);
+    expect(await again.interact({ op: 'ask.current' })).toBeNull();
+    expect(await again.interact(readCredential)).toBeNull();
     expect(await gate.open(await email(1))).toBeNull();
+    // The private archive RPC runs only after deployed owner authentication
+    // in Home. The gate independently checks the enrollment and chain state.
+    expect(await gate.archive!(archive)).toEqual({ ...listNotes, records: [{ id: note.id, title: note.title, revision: 1 }] });
+    expect(await gate.archive!({ ...archive, command: { action: 'get', kind: 'note', id: note.id } }))
+      .toEqual({ action: 'get', kind: 'note', record: note });
+    const restored = await gate.archive!({ ...archive, command: getCredential });
+    if (restored?.action !== 'get') throw Error('Missing archived credential');
+    expect(restored.record).toEqual(credential);
+    expect(await vc.verify(restored.record.body, chain.clock.now)).toMatchObject({
+      valid: true, credential: { credentialSubject: { id: subject } },
+    });
+    expect(writes - setupWrites).toBe(1); // Only the deliberate factory deployment.
   } finally {
     vi.unstubAllEnvs();
     globalThis.fetch = fetchRpc;
