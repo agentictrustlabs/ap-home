@@ -48,6 +48,7 @@
   "agents": {
     "harness": "0x4d4E08989f779226A7cBdE5afc5E6Fc0b43E2069",
     "interactions": "0xAE7ABD2B536d4B7bC9A530CBB81470810492957C",
+    "estate": "0x8d1c1d5d4d8c95bd21b065c9a383a4d2bef7811e",
     "registry": "0xB3a7038efc6c4ED12cF9C633a59A215Ca0F82A2e"
   },
   "_extras": "PRODUCT and TOWN settings. Real, kept, and deliberately NOT part of being an estate — the 101st estate needs none of them to be an estate (spec 441 D1). Declared here so they stop reading as estate shape.",

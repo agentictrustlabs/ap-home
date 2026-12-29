@@ -38,8 +38,15 @@ export function estateTenantLabel(town: string, chain: number, request: {
 const REQUEST_LABEL = /^estate-[a-f0-9]{32}$/;
 /** A tenant made before labels were bound to the request: `<town>/<estate>`, the form the build then wrote. */
 const LEGACY_LABEL = /^[a-z][a-z0-9-]{1,40}\/[a-z][a-z0-9-]{1,30}$/;
+/** The one label of an estate that predates this builder, read from its own record by `--existing` (existing-estate.mts).
+ *  It names a tenant that is there; nothing is ever created under it. */
+let existingLabel: string | null = null;
+export function acceptExistingTenantLabel(label: string): void {
+  if (!LABEL_RE.test(label)) throw Error(`"${label}" is not a tenant label`);
+  existingLabel = label;
+}
 function requireOwner(st: KmsState, label: string) {
-  if (!(REQUEST_LABEL.test(label) || LEGACY_LABEL.test(label)) || !st.tenant || st.label !== label)
+  if (!(REQUEST_LABEL.test(label) || LEGACY_LABEL.test(label) || (existingLabel !== null && label === existingLabel)) || !st.tenant || st.label !== label)
     throw Error('Key custody did not confirm this estate request. Existing or legacy tenants require operator review.');
 }
 /**

@@ -42,6 +42,8 @@ import { sealForOwner, openSealedWith, keyFingerprint } from './custody.mts';
 import { reporter, type StepState } from './progress.mts';
 import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signedPost } from './checkpoint.mts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
+import { existingEstate } from './existing-estate.mts';
+import { acceptExistingTenantLabel } from './kms.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { accreditation } from './accredit.mts';
 import { loadTown, resolveTown } from './town.mts';
@@ -76,6 +78,8 @@ const ISSUING_READ_RPS = 100;
 const argv = process.argv.slice(2);
 const arg = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
 const DRY = argv.includes('--dry-run');
+/** The estate was made before this builder: only its credential steps, by its own names (existing-estate.mts). */
+const EXISTING = argv.includes('--existing');
 const ONLY = arg('only');
 const PART = (arg('part') ?? 'all') as Part;
 if (!['all', 'town', 'estate', 'finish'].includes(PART)) { console.error(`--part must be all, town, estate or finish (not "${PART}")`); process.exit(2); }
@@ -130,10 +134,10 @@ if (request.townRegistryToken && process.env.GITHUB_ACTIONS) console.log(`::add-
 // Checked BEFORE anything uses it: the id becomes file names, Worker and Vercel names, and words in a script run on the
 // KMS machine. A request that is not exactly this shape is not built.
 const die = (msg: string): never => { console.error(msg); process.exit(2); };
-if (typeof request.id !== 'string' || !ID_RE.test(request.id) || RESERVED_IDS.has(request.id)) die(`"${request.id}" is not a usable estate id`);
+if (typeof request.id !== 'string' || !ID_RE.test(request.id) || (RESERVED_IDS.has(request.id) && !EXISTING)) die(`"${request.id}" is not a usable estate id`);
 if (!/^0x[0-9a-f]{40}$/.test(String(request.requestedBy))) die('requestedBy must be a lowercased Smart Agent address');
 if (!/^req_[A-Za-z0-9]{6,40}$/.test(String(request.requestId))) die('requestId is malformed');
-if (request.ownerKey?.kty !== 'RSA' || !request.ownerKey.n || (request.ownerKey as { d?: string }).d) die('ownerKey must be an RSA public key');
+if (!EXISTING && (request.ownerKey?.kty !== 'RSA' || !request.ownerKey.n || (request.ownerKey as { d?: string }).d)) die('ownerKey must be an RSA public key');
 if (request.town) {
   if (!/^https:\/\/[^\s]+$/.test(String(request.town.descriptor))) die('town.descriptor must be an https URL');
   if (request.town.signer !== undefined && !/^0x[0-9a-fA-F]{40}$/.test(String(request.town.signer))) die('town.signer must be an address');
@@ -150,7 +154,15 @@ function useVaultGate(): boolean { return !OWN && namesAtCommons(); }
 // An estate built before the label was bound to its request holds a tenant named `<town>/<id>`. The operator who
 // reviewed it says so on the command; anything but that exact name is refused (kms.mts `reviewedLegacyTenantLabel`).
 const reviewedTenant = process.env.ESTATE_REVIEWED_LEGACY_TENANT;
-const tenantLabel = reviewedTenant ? reviewedLegacyTenantLabel(TOWN.town, request.id, reviewedTenant) : estateTenantLabel(TOWN.town, TOWN.chain.id, request);
+const TOML_OF = (app: App) => readFileSync(TOML_PATHS[app], 'utf8');
+const existing = !EXISTING ? null : (() => {
+  try {
+    return existingEstate({ id: request.id, town: TOWN.town, step: arg('only'), record: JSON.parse(readFileSync(`estates/${request.id}.estate.json`, 'utf8')),
+      tomls: { runtime: TOML_OF('runtime'), vault: TOML_OF('vault'), edge: TOML_OF('edge'), homeMcp: TOML_OF('homeMcp') }, workersSubdomain: process.env.WORKERS_SUBDOMAIN || TOWN.hosted.workersSubdomain });
+  } catch (e) { return die(e instanceof Error ? e.message : String(e)); }
+})();
+if (existing) { process.env.DEPLOYMENT = existing.deployment; acceptExistingTenantLabel(existing.tenant); }
+const tenantLabel = existing ? existing.tenant : reviewedTenant ? reviewedLegacyTenantLabel(TOWN.town, request.id, reviewedTenant) : estateTenantLabel(TOWN.town, TOWN.chain.id, request);
 if (reviewedTenant) console.log(`key service tenant: the operator-reviewed legacy label ${tenantLabel}; no tenant is created under it`);
 if (!['town', 'own'].includes(request.hosting)) die(`hosting must be town or own, not ${request.hosting}`);
 if (OWN && PART === 'all') die('this estate is on its owner\'s own accounts: run --part town, estate or finish');
@@ -279,7 +291,12 @@ const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE
 const save = () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
 
 const DECL = `estates/${request.id}.estate.json`;
-const decl = (): any => JSON.parse(readFileSync(DECL, 'utf8'));
+const decl = (): any => {
+  const d = JSON.parse(readFileSync(DECL, 'utf8'));
+  // Where an existing estate's Workers answer, readable but never written into its record.
+  if (existing && !d.hosts) Object.defineProperty(d, 'hosts', { value: existing.hosts, enumerable: false });
+  return d;
+};
 const writeDecl = (d: unknown) => writeFileSync(DECL, `${JSON.stringify(d, null, 2)}\n`);
 /** This estate's own sections of every Worker's wrangler.toml, hashed: what a deploy puts live. */
 function deployedDigest(): string {
@@ -293,7 +310,7 @@ function deployedDigest(): string {
   }
   return h.digest('hex');
 }
-const names = workerNames(request.id);
+const names = existing ? existing.names : workerNames(request.id);
 // The operator has reserved the exact hostname and a fresh D1 store for this series.
 // A saved Vercel project always retains its original origin.
 const cloudHome = !OWN && !state.vercelProjectId && /^ap[1-9][0-9]*-estate$/.test(request.id);
@@ -382,7 +399,9 @@ const deployWorker = (app: App) => {
     const lacking = releaseBindingsMissing(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, releaseBindings());
     if (lacking.length) throw new Error(`${TOML_PATHS.runtime} [env.${request.id}] lacks the declared release bindings ${lacking.join(', ')}: a deploy would remove them from ${names.runtime}. Run --only release-bindings first`);
   }
-  return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd: dirname(TOML_PATHS[app]) });
+  // An existing estate's container images stay as they are: a credential step changes settings and bindings, not them.
+  const containers = existing && readFileSync(TOML_PATHS[app], 'utf8').includes(`[[env.${request.id}.containers]]`) ? ['--containers-rollout', 'none'] : [];
+  return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml', ...containers], { cwd: dirname(TOML_PATHS[app]) });
 };
 /** One script on the town's key-custody CVM. */
 const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
