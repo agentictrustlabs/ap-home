@@ -1,13 +1,17 @@
 // Spec 455. Disposable controllers and checkpoint, real Home login, typed
 // approval signatures, sealed-record interface, SQL and HTTP protocol.
+import { buildVaultRecordScopeCaveat, encodeTimestampTerms, encodeValueTerms, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { workspaceToken, workspaceReview, workspaceAuthorization } from '@ap-home/shared/workspace-session';
 import { fixture, settings } from './private-agent-storage-fixture.js';
+import { VAULT_SERVER_ID } from '../../home/src/lib/domain.js';
 import { workspaceSession } from '../../home/server/connect/workspace-session.js';
 
-vi.mock('../../home/src/lib/chain', () => ({ CHAIN_ID: 3432073, PERMISSIONLESS_SUBREGISTRIES: {}, CONTRACTS: {} }));
+vi.mock('../../home/src/lib/chain', () => ({ CHAIN_ID: 3432073, PERMISSIONLESS_SUBREGISTRIES: {}, CONTRACTS: {
+  timestampEnforcer: '0x' + 'a'.repeat(40), valueEnforcer: '0x' + 'b'.repeat(40),
+} }));
 const { issuer, factory, chainId, town } = settings, epoch = 'ep_c7b8e40c8ce63342';
 const address = (d: string) => '0x' + d.repeat(40);
 const client = { issuer, chainId, town, factory, epoch, client_id: 'saltexchange', clientName: 'Salt',
@@ -140,16 +144,22 @@ it.each(['deployed', 'missing-epoch', 'stale', 'logout', 'altered-proof', 'expir
 
 it('releases only reciprocal evidence for one approved governor, rechecking withdrawal after lookup', async () => {
   const f = await setup(), { sessionToken } = await f.token();
-  const wire = (delegator: string, delegate: string) => ({ delegator, delegate,
-    authority: '0x' + 'f'.repeat(64), salt: '1', signature: '0x1234',
-    caveats: ['a', 'b', 'c'].map(d => ({ enforcer: address(d), terms: '0x1234' })) });
+  const wire = (delegator: string, delegate: string, resource = delegator === governor ? 'vault:org.profile' :
+    'vault:member.profile:' + governor, until = Math.floor(Date.now() / 1000) + 300) => ({ delegator, delegate,
+    authority: ROOT_AUTHORITY, salt: '1', signature: '0x1234',
+    caveats: [buildVaultRecordScopeCaveat([{ server: VAULT_SERVER_ID, resources: [resource], ops: ['read'] }]),
+      { enforcer: address('a'), terms: encodeTimestampTerms(0, until) },
+      { enforcer: address('b'), terms: encodeValueTerms(0n) }] });
   const row = { relationship: 'member', orgAgent: governor, status: 'active',
     memberAccessDelegation: wire(governor, f.actor), membershipDelegation: wire(f.actor, governor) };
   const read = () => f.post('related-orgs', { sessionToken });
   expect((await read()).status).toBe(403);
   expect(f.get).toHaveBeenCalledWith('related:' + f.actor + ':' + governor);
   for (const change of [{ relationship: 'steward' }, { status: 'suspended' }, { membershipDelegation: null },
-    { orgAgent: address('6') }, { memberAccessDelegation: wire(governor, f.owner) }]) {
+    { orgAgent: address('6') }, { memberAccessDelegation: wire(governor, f.owner) },
+    { memberAccessDelegation: wire(governor, f.actor, 'vault:org.profile', 1) },
+    { memberAccessDelegation: wire(governor, f.actor, 'vault:org.governance') },
+    { membershipDelegation: wire(f.actor, governor, 'vault:member.profile:*') }]) {
     f.get.mockResolvedValueOnce(JSON.stringify({ ...row, ...change }));
     expect((await read()).status).toBe(403);
   }
