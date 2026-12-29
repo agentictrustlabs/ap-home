@@ -60,3 +60,19 @@ test('only marked browser workspace approvals can reach the private credential',
     assert.doesNotMatch(inspect(path), /secret/);
   }
 });
+
+// Spec 471 step 2. A Home on Cloudflare passes every request through this filter: a route it does not name never sees
+// the session, and the person reads "Home could not prepare this". AP1 and AP3 shipped that way on 2026-12-29.
+test('the apps a person allows before deployment reach the private credential', () => {
+  const person = '__Host-ap-private=secret';
+  const inspect = (path, method = 'POST', marker = 'reserved-v1') => scopePersonCookie(new Request('https://home.example' + path, {
+    method, headers: { cookie: 'ordinary=one; ' + person, 'x-home-private': marker },
+  })).headers.get('cookie');
+  for (const op of ['prepare', 'approve', 'list', 'withdraw']) {
+    assert.equal(inspect('/connect/app-access/' + op), person);
+    assert.doesNotMatch(inspect('/connect/app-access/' + op, 'GET'), /secret/);
+    assert.doesNotMatch(inspect('/connect/app-access/' + op, 'POST', 'other'), /secret/);
+  }
+  for (const path of ['/connect/app-access', '/connect/app-access/other', '/connect/app-access/list/other'])
+    assert.doesNotMatch(inspect(path), /secret/);
+});
