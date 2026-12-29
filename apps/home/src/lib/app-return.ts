@@ -58,6 +58,13 @@ export function setupFeature(path: string) {
   if (path === '/security/sign-in') return { path, label: 'Manage sign-in methods' };
   return null;
 }
+/** Spec 471 step 2 is on for this Home (`NEXT_PUBLIC_RESERVED_APPS=1`, set only once this estate's private gate has the
+ *  same feature), or for this browser alone while it is tried. This changes what is offered. The gate decides. */
+export function reservedAppsOn(): boolean {
+  if (process.env.NEXT_PUBLIC_RESERVED_APPS === '1') return true;
+  try { return localStorage.getItem('ap_try_reserved_apps') === '1'; } catch { return false; }
+}
+
 /** `reserved`: the app also works before deployment (spec 471), so setup is offered and never required. */
 export type SetupTarget = { path: string; label: string; app?: boolean; reserved?: boolean };
 
@@ -74,7 +81,7 @@ export async function setupApp(path: string): Promise<SetupTarget | null> {
         (q.has('delegate') && q.get('delegate')!.toLowerCase() !== client.delegate.toLowerCase()) ||
         (q.has('scope') && q.get('scope')!.split(' ').some(s => !client.allowed_scopes.includes(s)))) return null;
     return { path, label: client.name || new URL(redirect).host, app: true,
-      ...(client.reserved_records && templateOf(q) === 'ask-as-me' && client.ask_delegate && { reserved: true }) };
+      ...(reservedAppsOn() && client.reserved_records && templateOf(q) === 'ask-as-me' && client.ask_delegate && { reserved: true }) };
   } catch { return null; }
 }
 

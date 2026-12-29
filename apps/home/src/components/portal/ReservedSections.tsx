@@ -1,5 +1,6 @@
 'use client';
 // Keep the same page hierarchy without mounting deployed-only readers.
+import { reservedAppsOn } from '../../lib/app-return';
 import { ReservedApps } from '../ReservedAppConsent';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSession } from '../../context/session';
@@ -124,12 +125,15 @@ function ProfileAccess({ session: { agent, method, expires } }: Props) {
 }
 
 export function ReservedGrants({ session, personName }: Props & { personName?: string }) {
+  // Read after the first render: the server cannot know this browser's own switch.
+  const [appsOn, setAppsOn] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setAppsOn(reservedAppsOn()), 0); return () => clearTimeout(t); }, []);
   return <SectionShell title="Grants" description="Manage profile access, workspace sessions and one-time display name grants before deployment.">
     <Section title="Workspace access">
       <List><Row href="/workspace-access" title="Manage workspace access"
         meta="Review active workspace sessions and withdraw access. Completed actions stay in place." /></List>
     </Section>
-    <ReservedApps session={session} />
+    {appsOn && <ReservedApps session={session} />}
     <ProfileAccess key={session.agent + '/' + session.method + '/' + session.expires} session={session} />
     {session.method !== 'email' && <Unavailable>
       <Section title="Share your display name">
