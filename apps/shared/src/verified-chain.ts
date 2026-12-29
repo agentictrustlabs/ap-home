@@ -17,57 +17,9 @@
 import { timeCall } from './call-times.js';
 import { decodeFunctionResult, encodeFunctionData, type Abi, type Address, type Hex as ViemHex } from 'viem';
 
-// ── The finality service's call contract and its block-tag adapter ──────────────────────────────────────────────
-// COPIED, unchanged in behaviour, from ap-town `apps/town-finality/src/adapter.ts` (the town chain's verified
-// finality reader; that file imports nothing so that another repository can copy it). The federation's Commons
-// reader (ap-federation `apps/federated-email/src/commons-finality-worker.ts`) has the same `verifiedHead()`.
-//
-//   service binding   env.<BINDING>.verifiedHead(): Promise<Checkpoint | null>
-//   HTTP              GET /v1/head → 200 { head: Checkpoint } | 503 { head: null }
-//
-// A `Checkpoint` is the chain's head block, returned only when the service has itself checked the QBFT commit seals
-// from its pinned checkpoint to that block. A QBFT block is final when it is sealed, so the verified head is both the
-// latest and the finalized block.
-export type Hex = `0x${string}`;
-export interface Checkpoint {
-  /** The block number. */
-  height: number;
-  hash: Hex;
-  stateRoot: Hex;
-  /** The block time, unix seconds. */
-  timestamp: number;
-  /** The chain deployment the block belongs to. */
-  epoch: string;
-}
-export interface Finality { verifiedHead(): Promise<Checkpoint | null> }
-export interface FinalBlock { number: bigint; hash: Hex; stateRoot: Hex; timestamp: bigint }
-export interface NumberedBlockReader {
-  getBlock(input: { blockNumber: bigint }): Promise<{ number: bigint | null; hash: Hex | null; stateRoot?: Hex; timestamp: bigint }>;
-}
-
-/**
- * `getBlock({ blockTag: 'finalized' | 'latest' })` answered from `verifiedHead()`. Both tags give the verified head.
- * The caller's own reader must hold the same block at that height (hash, state root and time), so the caller's
- * contract reads and the verified block are one chain; `{ blockNumber }` goes to the caller's reader unchanged.
- * Throws `no_verified_head` or `reader_disagrees`.
- */
-export function verifiedBlockReader<R extends NumberedBlockReader>(finality: Finality, reader: R, expectedEpoch?: string) {
-  async function head(): Promise<FinalBlock> {
-    const point = await finality.verifiedHead();
-    if (!point || !Number.isSafeInteger(point.height) || point.height < 1 || (expectedEpoch !== undefined && point.epoch !== expectedEpoch)) throw Error('no_verified_head');
-    const number = BigInt(point.height);
-    const own = await reader.getBlock({ blockNumber: number });
-    if (own.number !== number || own.hash !== point.hash || own.timestamp !== BigInt(point.timestamp) ||
-        (own.stateRoot !== undefined && own.stateRoot !== point.stateRoot)) throw Error('reader_disagrees');
-    return { number, hash: point.hash, stateRoot: point.stateRoot, timestamp: BigInt(point.timestamp) };
-  }
-  return {
-    getBlock(input: { blockTag: 'finalized' | 'latest' } | { blockNumber: bigint }): Promise<FinalBlock | Awaited<ReturnType<R['getBlock']>>> {
-      return 'blockNumber' in input ? (reader.getBlock(input) as Promise<Awaited<ReturnType<R['getBlock']>>>) : head();
-    },
-  };
-}
-// ── end of the copied adapter ───────────────────────────────────────────────────────────────────────────────────
+// Town owns the block-tag adapter. Home checks service responses, retries and EIP-1898 pins here.
+import { verifiedBlockReader, type Checkpoint, type Finality, type FinalBlock, type Hex } from '@ap-town/town-client/finality';
+export { verifiedBlockReader, type Checkpoint, type Finality, type FinalBlock, type Hex, type NumberedBlockReader } from '@ap-town/town-client/finality';
 
 const hash32 = (v: unknown): v is Hex => typeof v === 'string' && /^0x(?!0{64}$)[0-9a-f]{64}$/.test(v);
 const checkpoint = (v: unknown): Checkpoint | null => {

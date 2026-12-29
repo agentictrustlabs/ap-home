@@ -93,6 +93,9 @@ importers:
       '@agenticprimitives/verifiable-credentials':
         specifier: 0.0.0-alpha.55
         version: 0.0.0-alpha.55(@agenticprimitives/ontology@1.0.0-alpha.58)(@agenticprimitives/types@1.0.0-alpha.58)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+      '@ap-town/town-client':
+        specifier: git+https://github.com/agentictrustlabs/ap-town.git#de6ed7aa1db64c719f8cb81a9fe1a145d517ad85&path:/packages/town-client
+        version: https://codeload.github.com/agentictrustlabs/ap-town/tar.gz/de6ed7aa1db64c719f8cb81a9fe1a145d517ad85#path:/packages/town-client
       '@playwright/test':
         specifier: 1.63.0
         version: 1.63.0
@@ -637,6 +640,9 @@ importers:
       '@agenticprimitives/verifiable-credentials':
         specifier: 0.0.0-alpha.55
         version: 0.0.0-alpha.55(@agenticprimitives/ontology@1.0.0-alpha.58)(@agenticprimitives/types@1.0.0-alpha.58)(viem@2.52.2(typescript@5.7.3)(zod@4.6.7))
+      '@ap-town/town-client':
+        specifier: git+https://github.com/agentictrustlabs/ap-town.git#de6ed7aa1db64c719f8cb81a9fe1a145d517ad85&path:/packages/town-client
+        version: https://codeload.github.com/agentictrustlabs/ap-town/tar.gz/de6ed7aa1db64c719f8cb81a9fe1a145d517ad85#path:/packages/town-client
       viem:
         specifier: 2.52.2
         version: 2.52.2(typescript@5.7.3)(zod@4.6.7)
@@ -1140,6 +1146,10 @@ packages:
   '@ap-federation/credential-request@file:vendor/ap-federation-credential-request-0.1.0.tgz':
     resolution: {integrity: sha512-+jYIMO0P5DiT75Qqq73iNqQXP5F+N7lFXOZLzXXRkKZ3LrOyO1E6HGB8bHiE+JoZ3xYzyS0MEbch10oYrrsiPw==, tarball: file:vendor/ap-federation-credential-request-0.1.0.tgz}
     version: 0.1.0
+
+  '@ap-town/town-client@https://codeload.github.com/agentictrustlabs/ap-town/tar.gz/de6ed7aa1db64c719f8cb81a9fe1a145d517ad85#path:/packages/town-client':
+    resolution: {path: /packages/town-client, tarball: https://codeload.github.com/agentictrustlabs/ap-town/tar.gz/de6ed7aa1db64c719f8cb81a9fe1a145d517ad85}
+    version: 0.0.1
 
   '@ast-grep/napi-darwin-arm64@0.45.3':
     resolution: {integrity: sha512-rMZJ6frSpR/xSbeV4hiA9WR5hHqk3rVYX8lOqEoUCaUnjEuFXvHdGN4WawJ8pVDq/IqM1UnTtsDSYgUdVmO5DA==}
@@ -6262,6 +6272,8 @@ snapshots:
     transitivePeerDependencies:
       - '@agenticprimitives/ontology'
       - viem
+
+  '@ap-town/town-client@https://codeload.github.com/agentictrustlabs/ap-town/tar.gz/de6ed7aa1db64c719f8cb81a9fe1a145d517ad85#path:/packages/town-client': {}
 
   '@ast-grep/napi-darwin-arm64@0.45.3':
     optional: true

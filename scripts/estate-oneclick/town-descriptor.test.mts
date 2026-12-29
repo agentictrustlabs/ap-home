@@ -25,6 +25,11 @@ const signer = privateKeyToAccount(key);
 const sign = async (d: ReturnType<typeof descriptor>) => ({ descriptor: d, signer: signer.address, signature: await signer.signMessage({ message: canonical(d) }) }) as never;
 const template = loadTown('faithchain');
 
+test('town canonical bytes include extension fields, preserve array order and omit undefined properties', () => {
+  assert.equal(canonical({ z: { second: [2, 1], first: 'town' }, skipped: undefined, a: false }),
+    '{"a":false,"z":{"first":"town","second":[2,1]}}');
+});
+
 test('a signed generation-5 descriptor becomes the town profile, with its own chain, services and token store', async () => {
   const p = await townFromDescriptor(await sign(descriptor()), { url: 'https://agent.example/.well-known/ap-town.json', template, expectSigner: signer.address });
   assert.equal(p.chain.id, 3432062);

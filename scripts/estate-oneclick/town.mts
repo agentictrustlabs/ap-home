@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifyMessage } from 'viem';
+import { canonical, DESCRIPTOR_TYPE } from '@ap-town/town-client/descriptor';
+export { canonical };
 import { parseFederationBlock, type FederationBlock } from './federation.mts';
 import { paymasterServiceForDeployment } from '../estate-shape.mts';
 
@@ -77,16 +79,6 @@ export function loadTown(town = process.env.TOWN || 'faithchain'): TownProfile {
 
 // ── a town from its descriptor ───────────────────────────────────────────────────────────────────────────────
 
-/** JSON with every object's keys sorted: the bytes a town descriptor's signature covers (AP Studio's `canonical`). */
-export function canonical(v: unknown): string {
-  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
-  if (v && typeof v === 'object') {
-    const o = v as Record<string, unknown>;
-    return '{' + Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => JSON.stringify(k) + ':' + canonical(o[k])).join(',') + '}';
-  }
-  return JSON.stringify(v);
-}
-
 /** agenticprimitives' deployment epoch for a generation-5 record (spec 311; contracts/deployment-epoch). */
 export function deploymentEpoch(d: Record<string, unknown>): string {
   if (Number(d.contractsGeneration) !== 5) throw new Error('the town\'s contracts are not generation 5');
@@ -117,7 +109,7 @@ interface SignedDescriptor {
  */
 export async function townFromDescriptor(signed: SignedDescriptor, o: { url: string; template: TownProfile; expectSigner?: string }): Promise<TownProfile> {
   const d = signed?.descriptor;
-  if (!d || d.type !== 'ap.town-descriptor.v1') throw new Error('not a town descriptor');
+  if (!d || d.type !== DESCRIPTOR_TYPE) throw new Error('not a town descriptor');
   if (!TOWN_RE.test(d.town)) throw new Error(`"${d.town}" is not a town name`);
   const ok = await verifyMessage({ address: signed.signer, message: canonical(d), signature: signed.signature }).catch(() => false);
   if (!ok) throw new Error(`the descriptor of ${d.town} is not signed by ${signed.signer}`);
