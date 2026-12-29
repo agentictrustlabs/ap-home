@@ -64,6 +64,15 @@ const bindingOf = (sections: string[], estate: string, key: 'binding' | 'name', 
   sections.filter((s) => s.trimStart().startsWith('[[env.' + estate + '.') &&
     new RegExp('^\\s*' + key + '\\s*=\\s*[\'"]' + value + '[\'"]', 'm').test(s));
 
+/** The initial direct route is only for a vault without a host or a publication route. */
+export function issuerHostConfigured(source: string, estate: string): boolean {
+  requireThat(ID.test(estate), 'invalid_estate');
+  const sections = own(source, estate);
+  const vars = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
+  return bindingOf(sections, estate, 'binding', ESTATE_PUBLICATION_BINDING).length > 0 ||
+    /^\s*(?:ESTATE_SIGNING|ESTATE_ISSUER_HOST|ESTATE_ISSUER_RECORD|ISSUER_REVISION)\s*=/m.test(vars);
+}
+
 /** Add the two bindings to this estate's runtime block. Idempotent; a binding that names another service (the retired
  *  `<estate>-membership-issuer` relay included) stops the build: the operator removes it, the builder never rewrites. */
 export function stageMembershipBindings(source: string, estate: string, vault?: string) {
