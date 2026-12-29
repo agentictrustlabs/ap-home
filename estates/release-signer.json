@@ -49,6 +49,26 @@
         "publicationKeyId": "issuer-publication:ap1-estate-connect-1",
         "issuer": "eip155:3432073:0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799"
       }
+    },
+    {
+      "estate": "faithnet",
+      "tokenHash": "8f3faa8b0a4a7dc1416ea42cb4d8111c12241ec5c172a6d3771141444d6d46cc",
+      "validFrom": 1798505321,
+      "expiresAt": 1806281621,
+      "issuance": {
+        "subject": "0xae7abd2b536d4b7bc9a530cbb81470810492957c",
+        "issuerKeyId": "issuer-key:vc-jose:faithnet-connect-1",
+        "credentialTypes": [
+          "OpenBadgeCredential",
+          "urn:ap:EstateEmailVerified"
+        ]
+      },
+      "revision": {
+        "tenantId": "faithnet-issuer-v1",
+        "keyId": "01a2bf2c-2096-7640-8b97-6ffb1239727e",
+        "publicationKeyId": "issuer-publication:faithnet-connect-1",
+        "issuer": "eip155:34348:0xae7abd2b536d4b7bc9a530cbb81470810492957c"
+      }
     }
   ]
 }

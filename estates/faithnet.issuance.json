@@ -81,5 +81,20 @@
     "standingHash": "0x86ad5c6d06a31a45cc63f49cda26731877945e9391feefd8ecc64ca94029aadc",
     "approver": "0xfcb0404940b155df20cb773005d0ca6046825f5a",
     "validUntil": 1801096930
+  },
+  "callers": {
+    "validFrom": 1798505321,
+    "expiresAt": 1806281621
+  },
+  "signer": {
+    "worker": "faithnet-issuance-signer",
+    "tenantId": "faithnet-issuer-v1",
+    "callers": {
+      "issue": "faithnet-signer-issue",
+      "status": "faithnet-signer-status",
+      "revision": "faithnet-signer-revision",
+      "accreditor": "faithnet-signer-accreditor"
+    },
+    "release": "01a2af80-f58d-7d00-8781-718a8da48276"
   }
 }
