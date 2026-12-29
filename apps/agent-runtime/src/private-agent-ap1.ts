@@ -1,19 +1,21 @@
-// AP1, AP3 and Faithnet are development estates. Both ends of the private account binding
+// AP1, AP3 and Faithnet are named here; every estate the builder makes is a compiled row (BUILT_ESTATES). Both ends of the private account binding
 // compile the same scope. No request can supply a chain, manager or domain.
 import { z } from 'zod';
 import { CONTRACTS } from '@ap-home/deployments/fr-town-2';
 import { CONTRACTS as HN } from '@ap-home/deployments/hn-town';
 import { CONTRACTS as FAITHCHAIN } from '@ap-home/deployments/faithchain-5';
-import { reservedRequest, reservedRequestDigest, personProfileDigest, personProfileGrant } from '@ap-home/shared/person-access';
+import { BUILT_ESTATES, reservedRequest, reservedRequestDigest, personProfileDigest, personProfileGrant } from '@ap-home/shared/person-access';
 import { addr, privateDisplayName } from '@ap-home/shared/private-agent';
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
 import type { Hex } from 'viem';
 import { principal, custodyDigest } from './private-agent-principal.js';
+import { chainPins } from './private-agent-reader.js';
 import type { PrivateAgentPorts, PrivateAgentReader } from './private-agent-gate.js';
 
 const lower = (address: string) => addr.parse(address.toLowerCase());
-function estateSettings(estate: 'ap1-estate' | 'ap3-estate' | 'faithnet', town: string, issuer: string, contracts: typeof CONTRACTS | typeof HN | typeof FAITHCHAIN) {
+type Contracts = Record<'agentAccountFactory' | 'delegationManager' | 'timestampEnforcer' | 'allowedTargetsEnforcer' | 'allowedMethodsEnforcer', string> & { chainId: number };
+function estateSettings(estate: string, town: string, issuer: string, contracts: Contracts) {
   const audience = 'demo-sso', chainId = contracts.chainId;
   return Object.freeze({
     issuer, audience, chainId,
@@ -30,7 +32,13 @@ export function privateSettings(id: string | undefined) {
   if (id === 'ap1-estate') return settings;
   if (id === 'ap3-estate') return ap3Settings;
   if (id === 'faithnet') return faithnetSettings;
-  throw Error('private_account_scope');
+  const row = BUILT_ESTATES.find(e => e.estate === id);
+  if (!row) throw Error('private_account_scope');
+  // The account contracts are the chain's pins themselves, so the settings and the reader cannot name different ones.
+  const pins = chainPins(row.chainId);
+  return estateSettings(row.estate, row.town, row.iss, { chainId: pins.chainId, agentAccountFactory: pins.factory.address,
+    delegationManager: pins.manager.address, timestampEnforcer: pins.timestamp.address,
+    allowedTargetsEnforcer: pins.allowedTargets.address, allowedMethodsEnforcer: pins.allowedMethods.address });
 }
 export { principal };
 const hash = z.string().regex(/^0x(?!0{64}$)[0-9a-f]{64}$/).transform(x => x as Hex);

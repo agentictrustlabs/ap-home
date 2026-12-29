@@ -12,11 +12,19 @@ import type { PrivateAgentPorts, PrivateAgentReader } from './private-agent-gate
 import { ap3 } from './private-agent-reader-ap3.js';
 import { faithnet } from './private-agent-reader-faithnet.js';
 import { ap1, type CodePin } from './private-agent-reader-ap1.js';
+import { BUILT_CHAINS, type ChainPins } from './private-chains.js';
 import { probe } from './private-agent-reader-probe.js';
 
 type Settings = Pick<PrivateAgentPorts, 'chainId' | 'factory' | 'agreementDigest' | 'manager' | 'enforcers'>;
-type Profile = typeof ap1 | typeof ap3 | typeof faithnet;
-const profiles: readonly Profile[] = [ap1, ap3, faithnet];
+type Profile = ChainPins;
+const profiles: readonly Profile[] = [ap1, ap3, faithnet, ...BUILT_CHAINS];
+if (new Set(profiles.map(p => p.chainId)).size !== profiles.length) throw Error('private_chain_repeated');
+/** The pins of a chain this program knows. Throws for any other. */
+export function chainPins(chainId: number): Profile {
+  const pins = profiles.find(p => p.chainId === chainId);
+  if (!pins) throw Error('private_account_scope');
+  return pins;
+}
 /** The deployment epoch this program pins for a chain; undefined for a chain it does not know. */
 export const pinnedEpoch = (chainId: number): string | undefined => profiles.find(p => p.chainId === chainId)?.epoch;
 type Env = { RPC_URL?: string; TOWN_FINALITY?: Finality };

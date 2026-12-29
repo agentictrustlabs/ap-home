@@ -16,7 +16,7 @@ const sectionsOf = (source: string) => source.split(/(?=^\s*\[)/m);
 const tomlLine = (key: string, value: string) => `${key} = ${value.includes('"') ? `'${value}'` : `"${value}"`}`;
 
 /** The declaration's release bindings, checked. Throws on the first thing wrong: nothing is staged from a bad one. */
-export function declaredReleaseBindings(d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): Required<NonNullable<ReleaseBindings['runtime']>> & { home: Record<string, string>; homeServices: { binding: string; service: string }[] } {
+export function declaredReleaseBindings(d: Pick<EstateDeclaration, 'id' | 'town' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): Required<NonNullable<ReleaseBindings['runtime']>> & { home: Record<string, string>; homeServices: { binding: string; service: string }[] } {
   const wrong = releaseBindingFindings(d);
   need(!wrong.length, `estates/${d.id}.estate.json: ${wrong.map((f) => `${f.what} ${f.detail}`).join('; ')}`);
   const { runtime, home } = d.releaseBindings ?? {};

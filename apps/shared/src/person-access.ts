@@ -6,6 +6,7 @@ import { accountDigest } from '@agenticprimitives/verifiable-credentials/account
 import {
   addr, descriptor, privateRecord, privateRecordId, checkedPrivateRecordReply, command, privateRecordCommand, privateRecordReply, reply, summary,
 } from './private-agent.js';
+import built from './private-estates.json' with { type: 'json' };
 import { checkedPersonProfileReply, personProfileCommand, personProfileReply } from './person-profile.js';
 
 const hash = z.string().regex(/^0x(?!0{64}$)[a-f0-9]{64}$/).transform(x => x as Hex);
@@ -30,7 +31,18 @@ export const faithnetTerms = Object.freeze({
   definitionDigest: '0x175599dad6b474376fbdfefa3d91d6b58feef1d50a197158572895ef26950d1e',
   policyDigest: '0x5dca6930ff148659bed2a68280a34c5a53a0117f0fe842d4ddc986c07af997da',
 } as const satisfies PersonHome);
-export const PERSON_HOMES: readonly PersonHome[] = Object.freeze([reservedTerms, faithnetTerms]);
+/** The estates the builder made (scripts/estate-oneclick/private-sign-in.mts): one row each, written at build time from the
+ *  estate's own declaration. Compiled in like the two above; nothing a request says can add or change one. */
+export const builtEstate = z.strictObject({
+  estate: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/), town: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/), chainId: time,
+  iss: z.url({ protocol: /^https$/ }).refine(s => new URL(s).origin === s), issuer: addr, definitionDigest: hash, policyDigest: hash,
+});
+export type BuiltEstate = z.infer<typeof builtEstate>;
+export const BUILT_ESTATES: readonly BuiltEstate[] = Object.freeze(builtEstate.array().parse(built));
+export const personHomeFrom = ({ town: _town, ...row }: BuiltEstate): PersonHome =>
+  Object.freeze({ profile: row.estate + '-estate-membership-request-v2', ...row });
+export const PERSON_HOMES: readonly PersonHome[] = Object.freeze([reservedTerms, faithnetTerms, ...BUILT_ESTATES.map(personHomeFrom)]);
+if (new Set(PERSON_HOMES.flatMap(h => [h.estate, h.iss])).size !== PERSON_HOMES.length * 2) throw Error('person_homes_repeated');
 /** The row for a Home's own address on its own chain. */
 export const personHomeAt = (iss: string | undefined, chainId: number): PersonHome | null =>
   PERSON_HOMES.find(h => h.iss === iss && h.chainId === chainId) ?? null;

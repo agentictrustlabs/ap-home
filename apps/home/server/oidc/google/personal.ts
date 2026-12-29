@@ -1,6 +1,6 @@
 // Spec 470. Only the Home's own button can opt into the Google private ceremony.
 // The popup, organization review, account-link and connector paths cannot.
-import { PERSON_HOMES } from '@ap-home/shared/person-access';
+import { personHomeAt } from '@ap-home/shared/person-access';
 import { addr, googleSubject } from '@ap-home/shared/private-agent';
 import { sha256, stringToHex } from 'viem';
 import { CHAIN_ID } from '../../../src/lib/chain';
@@ -11,7 +11,7 @@ import { privateChoice, privateFailure, privateNonce, privateScope, reservationS
 import type { FnContext } from '../../_lib/server-broker';
 
 /** This Home's own address, where a person can work before deployment; elsewhere this path refuses. */
-const home = PERSON_HOMES.find(h => h.chainId === CHAIN_ID)?.iss ?? '';
+const home = personHomeAt(process.env.NEXT_PUBLIC_HOME_ORIGIN, CHAIN_ID)?.iss ?? '';
 const callback = home + '/oidc/google/callback';
 const audience = 'demo-sso';
 const provider = 'https://accounts.google.com';

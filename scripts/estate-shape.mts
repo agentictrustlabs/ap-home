@@ -118,7 +118,7 @@ export const RELEASE_RUNTIME_SERVICE = /^(FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRU
 export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL|ESTATE_ACCOUNT_EMAIL|AP_PRIVATE_AGENT_REQUIRED)$/;
 const secretShaped = (text: string) => /"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
 /** What is wrong with a declaration's release bindings. Empty when it declares none. */
-export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): { what: string; detail: string }[] => {
+export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'town' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): { what: string; detail: string }[] => {
   const out: { what: string; detail: string }[] = [];
   const r = d.releaseBindings;
   if (r === undefined) return out;
@@ -136,8 +136,7 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
   }
   for (const [k, v] of Object.entries(r.runtime?.services ?? {})) {
     if (k === 'TOWN_FINALITY') {
-      if (d.id !== 'ap3-estate' || d.homeHost !== 'ap3.agenticprimitives.net' || v !== 'hn-town-finality')
-        bad('runtime.services.TOWN_FINALITY', 'must match the pinned AP3 private account reader');
+      if (!d.town || v !== `${d.town}-finality`) bad('runtime.services.TOWN_FINALITY', 'must be the finality service of this estate\'s own town');
     } else if (!RELEASE_RUNTIME_SERVICE.test(k)) bad(`runtime.services.${k}`, 'is not a release service binding of the runtime');
     else if (typeof v !== 'string' || !/^[a-z0-9-]{1,63}$/.test(v) || v === `${d.id}-runtime`) bad(`runtime.services.${k}`, 'must name a Worker other than this estate\'s runtime');
   }
