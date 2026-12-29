@@ -148,10 +148,15 @@
   "releaseBindings": {
     "runtime": {
       "vars": {
-        "FEDERATED_HOME_ORIGIN": "https://ap3.agenticprimitives.net"
+        "FEDERATED_HOME_ORIGIN": "https://ap3.agenticprimitives.net",
+        "FEDERATED_CREDENTIALS_PROFILE": "{\"audience\":\"0x8a3d9b8d980030b37cdaddae487d184918d92990\",\"profiles\":{\"NameRegistered\":{\"account\":\"eip155:3431798:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20\",\"did\":\"did:web:names.agenticprimitives.net:a:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20\",\"keyId\":\"issuer-key:vc-jose:name-registered-v1\",\"publicKeyJwk\":{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"JsiZW7Oj_Hi1eI4Og4TDYH_quqTEytXVsIPk8NY-GCw\",\"y\":\"Hz0sxkPk9PxtHWcqasApXtBQxIrX67L0tXYBj53rS9Q\"},\"typeId\":\"https://names.agenticprimitives.net/credentials/NameRegistered/1\",\"context\":{\"holder\":\"https://names.agenticprimitives.net/credentials/terms/v1#holder\",\"credentialProfile\":\"https://names.agenticprimitives.net/credentials/terms/v1#credentialProfile\",\"definitionDigest\":\"https://names.agenticprimitives.net/credentials/terms/v1#definitionDigest\",\"policyDigest\":\"https://names.agenticprimitives.net/credentials/terms/v1#policyDigest\",\"name\":\"https://names.agenticprimitives.net/credentials/terms/v1#name\",\"epoch\":\"https://names.agenticprimitives.net/credentials/terms/v1#epoch\"},\"pins\":{\"definitionDigest\":\"0xd08a493eeaf355acbd09218e93a0ccecc3bbecd1ae76cfb2ea77d7760b41eaaa\",\"policyDigest\":\"0x74082b756da3fa36224dd8511e4783d2a82314b2360de15a67b47ada2d2d296a\"},\"rootDigest\":\"0x06cf3e67fd8d88993ec0f27bb4c590e06318823372b65fed96728cb39f3dffe3\",\"frameworkDigest\":\"0xee62165b965befdae102cf0f577c16ad0be3be3ff5687539decec81018883ec2\",\"lifetimeSeconds\":86400,\"revocationList\":\"https://names.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aname-registered-v1/revocation/0\",\"suspensionList\":\"https://names.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aname-registered-v1/suspension/0\"}}}"
       },
       "services": {
-        "TOWN_FINALITY": "hn-town-finality"
+        "TOWN_FINALITY": "hn-town-finality",
+        "HOLDER_HOME_AUTH": "ap3-estate-home",
+        "FEDERATED_NAME_HOLDER": "ap3-estate-name-holder",
+        "FEDERATED_NAME_ISSUERS": "ap3-federation-names-issuer",
+        "FEDERATED_TRUST": "ap3-estate-name-trust"
       }
     },
     "home": {
