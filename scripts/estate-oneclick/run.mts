@@ -1851,10 +1851,10 @@ const steps: Record<string, Step> = {
       const issuer = String(d.issuer?.agent ?? issuerAgentOf(d).agent).toLowerCase() as `0x${string}`;
       if (!d.issuer) console.log('  the issuer is not declared yet: the wire can be approved now, and is used once the issuer step has run');
       const homeOrigin = `https://${d.homeHost}`;
-      const { buildIssuanceStanding, parseIssuanceStanding } = await import('../../apps/agent-runtime/src/evidence/issuance-standing.ts');
+      const { buildIssuanceStanding, estateIssuanceScope, parseIssuanceStanding } = await import('../../apps/agent-runtime/src/evidence/issuance-standing.ts');
       const { estateIssuerKeyId } = await import('../../apps/shared/src/estate-issuer-names.ts');
       const now = Math.floor(Date.now() / 1000);
-      const work = standingWork(record, now, { approver, issuer });
+      const work = standingWork(record, now, { approver, issuer, types: estateIssuanceScope(homeOrigin).types });
       console.log(`  ${work.why}`);
       // The call that approves hash(S): the same bytes whether S is new or kept.
       let approve: { to: `0x${string}`; value: bigint; data: `0x${string}` };

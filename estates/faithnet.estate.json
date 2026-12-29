@@ -130,14 +130,15 @@
             "credentialTypes": [
               "OpenBadgeCredential",
               "urn:ap:EstateMembership",
-              "urn:ap:EstateEmailVerified"
+              "urn:ap:EstateEmailVerified",
+              "urn:ap:EstateNameRegistered"
             ],
             "validFrom": "2026-12-29T00:39:05.739Z"
           },
-          "facetHash": "sha256:f6189556a918815adf55c524d490c401f6fa8af7c93577fc04f03c3e44ffbc1c",
-          "signature": "0xef15146a086b6d9919620135900a065da2b987471577f91f1dde7d82ffa91b2e7a9953c0570a1b8cc30c8a941e9c7ddedcd874eab2d77cf7f0e2fcc4b326cfa11b"
+          "facetHash": "sha256:65344dc2de3963c0d96c8446f74b674fdff3a16bc95711d3603ff1859290fb92",
+          "signature": "0xb09b63ea74f842e48f269b9267a3288d0e265ff33f99fa34b254d11c0b0029ce080581afac4bb6c7a658665fd9bed483927e8214f70b52a17a15c6f051beb6331b"
         },
-        "attestation": "0xc0d2417ab6711418c03f2a605a874465f502dbe53af447d78186828367ab513a"
+        "attestation": "0xfd25f15aa9f6cdef38d407f6b048afd872d18ede2d8f2d13fd34b5d1fb4a4114"
       },
       {
         "suite": "es256-sd-jwt",

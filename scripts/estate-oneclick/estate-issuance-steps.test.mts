@@ -147,6 +147,11 @@ test('issuance-standing keeps a wire with more than 7 days left and replaces one
   assert.equal(standingWork(record, until - STANDING_RENEW_SECONDS - 1, want).act, 'keep');
   assert.equal(standingWork(record, until - STANDING_RENEW_SECONDS, want).act, 'issue');
   assert.equal(standingWork(record, until + 1, want).act, 'issue');
+  // A wire is kept only while it covers exactly the types the estate issues: a new type is a new wire.
+  const covered = types.map((t) => ({ credentialTypeDigest: t.definitionDigest, policyDigest: t.policyDigest }));
+  assert.equal(standingWork(record, NOW, { ...want, types: covered }).act, 'keep');
+  assert.equal(standingWork(record, NOW, { ...want, types: [...covered, { credentialTypeDigest: sha('1'), policyDigest: sha('2') }] }).act, 'issue');
+  assert.equal(standingWork(record, NOW, { ...want, types: covered.slice(1) }).act, 'issue');
   assert.equal(standingWork(record, NOW, { approver: hex('c'), issuer: agent }).act, 'issue');
   assert.equal(standingWork(record, NOW, { approver: keyA, issuer: hex('c') }).act, 'issue');
   // What the record keeps is what the approver Worker parses, and its pins are the ones every party is given.

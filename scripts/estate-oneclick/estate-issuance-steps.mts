@@ -131,12 +131,18 @@ export function listenerIssuerKeys(operator: Pick<OperatorIssuerPins, 'publicati
 
 export const STANDING_RENEW_SECONDS = 7 * 24 * 60 * 60;
 /** Keep the wire, or make a new one. A kept wire for another approver key or issuer is replaced and said. */
-export function standingWork(record: EstateIssuanceRecord, now: number, want: { approver: string; issuer: string }): { act: 'keep' | 'issue'; why: string } {
+export function standingWork(record: EstateIssuanceRecord, now: number, want: { approver: string; issuer: string;
+  /** The type pairs the wire must cover: the estate's own rows. A wire that covers other types is replaced. */
+  types?: readonly { credentialTypeDigest: string; policyDigest: string }[] }): { act: 'keep' | 'issue'; why: string } {
   const s = record.standing;
   if (!s) return { act: 'issue', why: 'no standing wire is recorded' };
   const delegator = String((s.wire as { wire?: { delegator?: string } }).wire?.delegator ?? '').toLowerCase();
   if (s.approver.toLowerCase() !== want.approver.toLowerCase()) return { act: 'issue', why: 'the recorded wire names another approver key' };
   if (delegator !== want.issuer.toLowerCase()) return { act: 'issue', why: 'the recorded wire is from another issuer agent' };
+  // The wire states its pairs as `definition:policy`, in one JSON list (`requirement.limits.types`).
+  const covered = (s.wire as { requirement?: { limits?: { types?: unknown } } }).requirement?.limits?.types;
+  if (want.types && JSON.stringify((JSON.parse(String(covered ?? '[]')) as string[]).sort()) !== JSON.stringify(want.types.map((t) => `${t.credentialTypeDigest}:${t.policyDigest}`).sort()))
+    return { act: 'issue', why: 'the recorded wire does not cover exactly the credential types this estate issues' };
   const left = s.validUntil - now;
   if (left <= STANDING_RENEW_SECONDS) return { act: 'issue', why: left <= 0 ? 'the recorded wire has expired' : `the recorded wire has ${Math.floor(left / 86_400)} days left` };
   return { act: 'keep', why: `the standing wire runs until ${new Date(s.validUntil * 1000).toISOString()} (${Math.floor(left / 86_400)} days left)` };
