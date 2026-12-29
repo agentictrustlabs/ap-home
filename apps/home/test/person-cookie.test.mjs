@@ -49,7 +49,7 @@ test('only marked browser workspace approvals can reach the private credential',
     });
     return scopePersonCookie(request).headers.get('cookie');
   }
-  for (const op of ['review', 'approve', 'withdraw']) {
+  for (const op of ['list', 'review', 'approve', 'withdraw']) {
     assert.equal(inspect(base + op), person);
     assert.equal(inspect(base + op, 'POST', 'reserved-v1', person + '; ' + person), person + '; ' + person);
     assert.doesNotMatch(inspect(base + op, 'GET'), /secret/);

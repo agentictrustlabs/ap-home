@@ -32,3 +32,7 @@ All endpoints below accept JSON POST at `/connect/workspace-session/`. Responses
 Only email and Google private sessions backed by existing Home custody can approve this profile. The gate seals a purpose-specific approval in the owner's vault. The session index retains commitments and an encrypted routing address. Logout, expiry, withdrawal, deployment, enrollment drift or an unavailable verifier prevent subsequent use.
 
 An Estate Member credential alone confers no organizational membership. People without both existing grants need a separately approved invitation and consent flow. This interface cannot issue a membership, assume stewardship or lift Salt's domain-specific disclosure and approval checks.
+
+## Review existing approvals
+
+Open `/workspace-access` at Home to see outstanding approvals for the current owner and configured clients. The same-origin `list` operation accepts an empty object with the private cookie and header. It shows the original approved scope from the encrypted vault, even if a registration subsequently changes. It never returns credentials, signatures or membership evidence. A pending code may also appear until its short expiry. The list alone cannot authorize an action. An incomplete metadata read still permits withdrawal by client ID. Withdrawing or signing out is an off-chain operation. A shared link cannot cancel access by itself.
