@@ -47,7 +47,7 @@ const guidance = [
 function available(env: PersonAskModelEnv) {
   // Match the provider disclosed by this Home. An incomplete gateway
   // configuration with a declared URL must not spill a note to a direct route.
-  if (llmAllowlist(env).join(',') !== 'gemini' || routePolicy(env) !== 'budget') return false;
+  if (!llmAllowlist(env).includes('gemini') || routePolicy(env) !== 'budget') return false;
   if (env.INFERENCE_URL) {
     const url = new URL(env.INFERENCE_URL);
     return gatewayOn(env) && url.protocol === 'https:' && url.origin === env.INFERENCE_URL.replace(/\/$/, '');
@@ -74,12 +74,16 @@ function checkedBudget(namespace: BudgetDoNamespace): BudgetDoNamespace {
 }
 
 export async function answerPersonQuestion(
-  env: PersonAskModelEnv, agent: Hex, playbook: PersonAskPlaybook, message: string,
+  estate: PersonAskModelEnv, agent: Hex, playbook: PersonAskPlaybook, message: string,
   note?: { title: string; text: string },
 ): Promise<{ kind: 'answer' | 'clarify'; text: string } | null> {
   try {
+    // The Home tells the person that Gemini may process the question. An estate may allow other providers for its other
+    // work; this turn is given Gemini alone, so no route can choose one the person was not told about.
+    if (!available(estate)) return null;
+    const env = { ...estate, ORCHESTRATION_LLM: 'gemini' };
     if (!personHomeOf(env) || !env.SA_BUDGET ||
-        !addr.safeParse(agent).success || !available(env)) return null;
+        !addr.safeParse(agent).success) return null;
     const question = text.max(2000).parse(message);
     const content = JSON.stringify({ question, ...(note === undefined ? {} : { selectedNote: selectedNote.parse(note) }) });
     const doctrine = plannerDoctrineOf(playbook.instructions).text;

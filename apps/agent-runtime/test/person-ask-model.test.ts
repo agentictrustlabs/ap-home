@@ -135,8 +135,18 @@ describe('person Ask advisory model', () => {
     expect(JSON.parse(String(init.body))).toMatchObject({ profile: 'answer-structured', context: { allowedProviders: ['gemini'] } });
   });
 
+  it.each(['openai,gemini', 'gemini,anthropic'])('asks Gemini alone where the estate also allows others (%s)', async (allowed) => {
+    const { env, remote } = setup();
+    const keys = { OPENAI_API_KEY: 'test-other', ANTHROPIC_API_KEY: 'test-other' };
+    expect(await answerPersonQuestion({ ...env, ...keys, ORCHESTRATION_LLM: allowed }, agent, approved, 'A question?')).toEqual(answer);
+    expect(remote.mock.calls.map(([url]) => url)).toEqual([GEMINI_DEFAULTS.baseUrl + '/chat/completions']);
+    // With no Gemini key the turn is refused, never moved to another provider.
+    expect(await answerPersonQuestion({ ...env, ...keys, GEMINI_API_KEY: undefined, ORCHESTRATION_LLM: allowed }, agent, approved, 'A question?')).toBeNull();
+    expect(remote).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
-    { ESTATE_ID: 'other' }, { CHAIN_ID: '1' }, { GEMINI_API_KEY: undefined }, { ORCHESTRATION_LLM: 'gemini,openai' },
+    { ESTATE_ID: 'other' }, { CHAIN_ID: '1' }, { GEMINI_API_KEY: undefined }, { ORCHESTRATION_LLM: 'openai' }, { ORCHESTRATION_LLM: '' },
     { ORCHESTRATION_ROUTE: 'first' }, { SA_BUDGET: undefined }, { SA_BUDGET_LIMIT_UNITS: '0' },
     { INFERENCE_URL: 'https://gateway.example', INFERENCE_APP_KEY: '' },
     { ORCHESTRATION_GEMINI_BASE_URL: 'https://different.example' }, { ORCHESTRATION_GEMINI_PROMPT_BUDGET: '10' },
