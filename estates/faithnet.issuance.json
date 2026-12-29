@@ -96,5 +96,6 @@
       "accreditor": "faithnet-signer-accreditor"
     },
     "release": "01a2af80-f58d-7d00-8781-718a8da48276"
-  }
+  },
+  "signing": "direct"
 }

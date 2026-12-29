@@ -60,7 +60,7 @@ import { homeFederationEnv } from './env-blocks.mts';
 import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTypesWork, foundedOutcome, issuerHostPlan, operatorRequest, parseOperatorIssuerPins, type EstateIssuerStep, type OperatorAct } from './estate-issuer-steps.mts';
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
-import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
+import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxGatewayConfig, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
 import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
 import { issuerHostConfigured, routeIssuerPublication } from './estate-membership.mts';
@@ -1833,11 +1833,13 @@ const steps: Record<string, Step> = {
   'mailbox-challenge': {
     title: 'Install the mailbox challenge Worker and pin its receipt key',
     run: async () => {
-      if (!cloudHome) return { state: 'waiting', detail: 'this estate\'s Home is not a Cloudflare Worker, so it cannot bind the mailbox challenge' };
+      // A Home outside Cloudflare holds no service binding: it reaches the same private Worker through its own gateway.
+      const viaGateway = !cloudHome;
+      if (viaGateway && !existing) return { state: 'waiting', detail: 'this estate\'s Home is not a Cloudflare Worker, so it cannot bind the mailbox challenge' };
       // The Home is last and is rebuilt from the custody file by the `home` step. Said before anything is deployed:
       // a custody file without the Home's signing key cannot rebuild it, and `ESTATE_MAILBOX_HOME=staged` leaves the
       // Home to the operator (its live settings plus the printed change).
-      const homeStaged = process.env.ESTATE_MAILBOX_HOME === 'staged';
+      const homeStaged = viaGateway || process.env.ESTATE_MAILBOX_HOME === 'staged';
       if (process.env.ESTATE_MAILBOX_HOME && !homeStaged) throw new Error('ESTATE_MAILBOX_HOME is `staged` or unset');
       if (!DRY && !homeStaged && (!localVars().BROKER_PRIVATE_JWK || !localVars().BROKER_KID))
         throw new Error('the custody file has no Home signing key, so this step cannot rebuild the Home: nothing was changed. Run it with the estate\'s full custody file, or with ESTATE_MAILBOX_HOME=staged and install the printed change on the Home yourself');
@@ -1886,6 +1888,16 @@ const steps: Record<string, Step> = {
       if (emailSwitch.changed) {
         if (DRY) would(`declare the Home release variable ESTATE_EMAIL_CREDENTIAL = true in ${DECL}`);
         else { const now = decl(); writeDecl({ ...now, releaseBindings: { ...(now.releaseBindings ?? {}), home: { ...(now.releaseBindings?.home ?? {}), vars: emailSwitch.vars } } }); }
+      }
+      if (viaGateway) {
+        const gateway = issuanceWorkerNames(request.id).mailboxGateway, gatewayFile = issuanceWorkerFiles(request.id).mailboxGateway;
+        let token = DRY ? 'x'.repeat(43) : custody()[ISSUANCE_CUSTODY.mailboxGateway];
+        if (!token) { token = randomBytes(32).toString('base64url'); keepInCustody(ISSUANCE_CUSTODY.mailboxGateway, token, 'the Home\'s token at its mailbox gateway'); }
+        writeOrShow(gatewayFile, mailboxGatewayConfig(request.id, sha256Hex(token)));
+        deployPrivateWorker(gatewayFile, {});
+        const { addVars } = mailboxHomeDelta(request.id, homeOrigin, record, emailSwitch.vars);
+        console.log(`\n--- the Home's settings, for the operator to set where ${names.home} is hosted, then deploy it ---\n${JSON.stringify({ ...addVars, MAILBOX_CHALLENGE_URL: `https://${gateway}.${WORKERS_SUBDOMAIN}.workers.dev` }, null, 2)}\nand the secret MAILBOX_CHALLENGE_TOKEN from the custody file\n---`);
+        return { state: 'done', detail: DRY ? 'dry run: nothing was written, made or deployed; the Home is the operator\'s to change' : `${name} and its gateway ${gateway} are deployed; the vault and the runtime pin its receipt key for audience ${audience}. The Home was NOT changed` };
       }
       if (homeStaged) {
         console.log(`\n--- the Home's change, for the operator to upload onto ${names.home}'s live settings ---\n${JSON.stringify(mailboxHomeDelta(request.id, homeOrigin, record, emailSwitch.vars), null, 2)}\n---`);

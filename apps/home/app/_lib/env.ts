@@ -11,6 +11,7 @@ import { DEMO_EDGE_ORIGIN_DEFAULT } from '../../src/lib/domain';
 import { kv } from './kv';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { d1Broker, type BrokerDB } from './broker-d1';
+import { mailboxGatewayBinding } from './mailbox-gateway';
 
 function authStore() {
   if (process.env.AP_HOME_STORAGE === 'd1') {
@@ -64,9 +65,11 @@ export function makeEnv(): Env {
     ESTATE_BADGE_GATE: process.env.AP_HOME_STORAGE === 'd1'
       ? (getCloudflareContext().env as unknown as Pick<Env, 'ESTATE_BADGE_GATE'>).ESTATE_BADGE_GATE : undefined,
     // Spec 465 §6.3 rule 2: the private mailbox challenge Worker and the pins its receipts are verified against.
-    // A binding exists only on the Worker runtime; where it is absent, sign-in's code stays in this server's store.
+    // A binding exists only on the Worker runtime. A Home elsewhere reaches the same service through its gateway
+    // (MAILBOX_CHALLENGE_URL and MAILBOX_CHALLENGE_TOKEN). With neither, sign-in's code stays in this server's store.
     MAILBOX_CHALLENGE: process.env.AP_HOME_STORAGE === 'd1'
-      ? (getCloudflareContext().env as unknown as Pick<Env, 'MAILBOX_CHALLENGE'>).MAILBOX_CHALLENGE : undefined,
+      ? (getCloudflareContext().env as unknown as Pick<Env, 'MAILBOX_CHALLENGE'>).MAILBOX_CHALLENGE
+      : mailboxGatewayBinding(t(process.env.MAILBOX_CHALLENGE_URL), t(process.env.MAILBOX_CHALLENGE_TOKEN)),
     MAILBOX_RECEIPT_JWK: t(process.env.MAILBOX_RECEIPT_JWK),
     MAILBOX_RECEIPT_ESTATE: t(process.env.MAILBOX_RECEIPT_ESTATE),
     MAILBOX_RECEIPT_ORIGIN: t(process.env.MAILBOX_RECEIPT_ORIGIN),

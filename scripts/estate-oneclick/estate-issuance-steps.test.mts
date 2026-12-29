@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, authorityConfigOf, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles,
-  issuanceWorkerNames, listenerIssuerKeys, mailboxHomeDelta, emailCredentialDeclared, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, typesExport,
+  issuanceWorkerNames, listenerIssuerKeys, mailboxGatewayConfig, mailboxHomeDelta, emailCredentialDeclared, mailboxReceiptVars, mailboxWorkerConfig, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, typesExport,
   STANDING_RENEW_SECONDS, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts,
 } from './estate-issuance-steps.mts';
 import { issuerHostPlan, parseOperatorIssuerPins } from './estate-issuer-steps.mts';
@@ -308,8 +308,15 @@ test('the issuance record is public: it holds key A’s address, the wire and th
   assert.throws(() => parseIssuanceRecord(JSON.stringify({ ...record, mailbox: { ...record.mailbox, publicKeyJwk: { ...jwk('m'), d: 'private' } } }), ESTATE));
   assert.throws(() => parseIssuanceRecord(JSON.stringify({ ...record, approver: { ...record.approver, address: 'x' } }), ESTATE), /approver is malformed/);
   // The files and the custody entries have one name each, by estate.
-  assert.deepEqual(issuanceWorkerFiles(ESTATE), { approver: 'apps/agent-runtime/wrangler.hope-issuance-approver.toml', authority: 'apps/agent-runtime/wrangler.hope-issuance-authority.toml', mailbox: 'apps/agent-runtime/wrangler.hope-mailbox-challenge.toml' });
+  assert.deepEqual(issuanceWorkerFiles(ESTATE), { approver: 'apps/agent-runtime/wrangler.hope-issuance-approver.toml', authority: 'apps/agent-runtime/wrangler.hope-issuance-authority.toml', mailbox: 'apps/agent-runtime/wrangler.hope-mailbox-challenge.toml', mailboxGateway: 'apps/agent-runtime/wrangler.hope-mailbox-gateway.toml' });
   assert.equal(new Set(Object.values(ISSUANCE_CUSTODY)).size, Object.keys(ISSUANCE_CUSTODY).length);
+});
+
+test('a Home outside Cloudflare reaches the mailbox challenge through a gateway that holds no key and no mail binding', () => {
+  const toml = mailboxGatewayConfig(ESTATE, 'a'.repeat(64));
+  assert.match(toml, /name = "hope-mailbox-gateway"[\s\S]*workers_dev = true[\s\S]*service = "hope-mailbox-challenge"/);
+  assert.doesNotMatch(toml, /send_email|durable_objects|MAILBOX_COMMITMENT_KEY|PRIVATE/);
+  assert.throws(() => mailboxGatewayConfig(ESTATE, 'token'), /digest/);
 });
 
 test('the Home’s part of the mailbox challenge is one declared change: the binding and the four pins, and nothing else', () => {
