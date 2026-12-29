@@ -4,12 +4,14 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { checkedPersonReply, personInteraction, type PersonAccessGate as PersonAccess, type PersonInteraction } from '@ap-home/shared/person-access';
 import type { PrivateAgentGate } from '@ap-home/shared/private-agent';
 import { createPrivateAgentGate } from './private-agent-gate.js';
+import { pinnedEpoch } from './private-agent-reader.js';
 import { privateAgentStorage, type PrivateAgentStorageEnv } from './private-agent-storage.js';
 import { privateSettings, privateCustodyPort, type AccountService } from './private-agent-ap1.js';
 import { membershipSql } from './organization-member-sql.js';
 
 type Env = PrivateAgentStorageEnv & {
   PRIVATE_AGENT_ESTATE: string;
+  PRIVATE_WORKSPACE_CLIENTS?: string;
   PRIVATE_AGENT_ACCOUNT: AccountService;
   PRIVATE_AGENTS: DurableObjectNamespace<PrivateAgentDO>;
 };
@@ -30,9 +32,12 @@ export class PrivateAgentDO extends DurableObject<Env> {
     this.#gate = createPrivateAgentGate({
       ...settings, now: () => Math.floor(Date.now() / 1000), sql, reader,
       custodian: privateCustodyPort(reader, settings),
+      ...(env.PRIVATE_WORKSPACE_CLIENTS && { workspace: { town: settings.town,
+        epoch: pinnedEpoch(settings.chainId) ?? '', clients: env.PRIVATE_WORKSPACE_CLIENTS } }),
       ...privateAgentStorage(env, sql, settings, reader),
     });
   }
+  workspace(q: Query<'workspace'>) { return this.#gate.workspace!(q); }
   interact(q: PersonInteraction) { return this.#gate.interact(q); }
   open(q: Query<'open'>) { return this.#gate.open(q); }
   state(q: Query<'state'>) { return this.#gate.state(q); }
@@ -41,6 +46,7 @@ export class PrivateAgentDO extends DurableObject<Env> {
 }
 export default class HomePrivateAgent extends WorkerEntrypoint<Env> implements PrivateAgentGate {
   get #station() { return this.env.PRIVATE_AGENTS.getByName(station); }
+  workspace(q: Query<'workspace'>) { return this.#station.workspace(q); }
   open(q: Query<'open'>) { return this.#station.open(q); }
   state(q: Query<'state'>) { return this.#station.state(q); }
   // Home may maintain a session. Only the person runtime binding may

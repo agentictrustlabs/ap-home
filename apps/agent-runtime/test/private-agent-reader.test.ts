@@ -162,10 +162,14 @@ it.runIf(core)('checks a real disposable key, passkey, revocation and transition
     const q = { plan: fresh!, wrapper, digest, purpose: 'account-signature' as const };
     expect(await reader.verify(q)).toBe(true);
     expect(await reader.verify({ ...q, digest: random() })).toBe(false);
+    expect(await reader.verifyAt!({ ...q, purpose: 'delegation-grant' })).toEqual({
+      block: Number(start.number), epoch: ap1.epoch, checkedAt: chain.clock.now,
+    });
     expect(await reader.verify({ ...q, purpose: 'delegation-grant' })).toBe(true);
     revoked = true;
     expect(await reader.verify({ ...q, purpose: 'delegation-grant' })).toBe(false);
     expect(substitutions).toBe(1);
+    expect(await reader.verifyAt!({ ...q, purpose: 'delegation-grant' })).toBeNull();
     revoked = false;
     const passkey = softPasskey();
     const pk = await account.describeAgentAccount({ salt: 0n, passkey });

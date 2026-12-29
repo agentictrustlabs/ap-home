@@ -12,7 +12,7 @@ import { createPrivateAgentReader } from './private-agent-reader.js';
 import { accountClient, bridgeEnvToProcessEnv, type Env } from './index.js';
 
 type Subject = Parameters<AccountService['initialSigner']>[0];
-type Query<K extends keyof AccountService> = Parameters<AccountService[K]>[0];
+type Query<K extends keyof AccountService> = Parameters<NonNullable<AccountService[K]>>[0];
 function bound(env: Env & AkcsEnv) {
   const s = privateSettings(env.ESTATE_ID);
   if (env.FEDERATED_HOME_ORIGIN !== s.issuer ||
@@ -52,6 +52,7 @@ export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements Ac
   state(input: Query<'state'>) { return this.#reader().state(input); }
   describe(input: Query<'describe'>) { return this.#reader().describe(input); }
   verify(input: Query<'verify'>) { return this.#reader().verify(input); }
+  verifyAt(input: Query<'verify'>) { return this.#reader().verifyAt!(input); }
   async initialSigner(subject: Subject) {
     try { return (await ap1Signer(this.env, subject)).cSub; }
     catch { throw Error('private_signer_unavailable'); }

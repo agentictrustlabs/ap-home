@@ -687,3 +687,34 @@ it('seals a pending proposal for the enrolled session and gates a single confirm
   expect(await confirm()).toEqual({ op: 'ask.consume', record, playbookDigest, assignment: null });
   expect(await confirm()).toBeNull();
 });
+
+it('keeps workspace consent sealed and invalidates it when its enrollment is removed', async t => {
+  const file = new URL('../../agent-runtime/test/private-agent-storage-fixture.ts', import.meta.url);
+  const { settings, fixture } = await import(/* @vite-ignore */ file.href);
+  const ledger = new DatabaseSync(':memory:');
+  const f = setup(settings.chainId);
+  t.onTestFinished(() => { ledger.close(); f.sqlite.close(); });
+  const vault = f.vault({ CHAIN_ID: String(settings.chainId) });
+  const { issuer: iss, chainId, factory, town } = settings, epoch = 'ep_c7b8e40c8ce63342';
+  const client = { issuer: iss, chainId, factory, town, epoch, client_id: 'directory', clientName: 'Directory',
+    redirect_uri: 'https://directory.example/callback', governor: address(3), workspace: address(4),
+    operations: ['directory.search'] };
+  const { gate, person, actor } = fixture(ledger, vault, { town, epoch, clients: JSON.stringify([client]) });
+  const { input: { session } } = await person(actor);
+  const request = { client_id: client.client_id, redirect_uri: client.redirect_uri, session_key: address(5),
+    state: 'x'.repeat(32), code_challenge: 'a'.repeat(43), code_challenge_method: 'S256' };
+  const post = (op: string, data: object) => gate.workspace({ iss, chainId, command: { op, agent: actor, session, request, ...data } });
+  const { review } = await post('review', {});
+  const { redirect } = await post('approve', { review });
+  const row = ledger.prepare('SELECT proof FROM workspace_sessions').get()!;
+  const ref = row.proof as Hex;
+  const record = await vault.read(actor, ref) as { proof: { enrollment: string; requestDigest: string }; wrapper: string };
+  expect(record.proof).toMatchObject({ owner: actor, client, profile: 'ap-home-workspace-consent-v1' });
+  const persisted = JSON.stringify([f.rows(), f.audit(), f.calls]);
+  for (const secret of [session, review, redirect, record.wrapper, record.proof.requestDigest, client.redirect_uri])
+    expect(persisted).not.toContain(secret);
+  expect(await vault.read(owner, ref)).toBeNull();
+  f.sqlite.prepare('UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource=?')
+    .run('private-agent:' + record.proof.enrollment);
+  expect(await vault.read(actor, ref)).toBeNull();
+});

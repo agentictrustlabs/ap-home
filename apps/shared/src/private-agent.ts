@@ -85,6 +85,7 @@ export type PrivateReply =
   | { action: 'delegate'; record: PrivateGrant }
   | { action: 'read'; displayName: string };
 export interface PrivateAgentGate {
+  workspace?(input: import('./workspace-session.js').WorkspaceQuery): Promise<import('./workspace-session.js').WorkspaceReply | null>;
   archive?(input: { iss: string; chainId: number; agent: Hex; command: PrivateRecordRead }): Promise<PrivateRecordReply | null>;
   open(input: PrivateAgentLogin): Promise<{ session: Hex; agent: Hex; expires: number; method: PrivateMethod } | null>;
   state(input: { iss: string; chainId: number; agent: Hex }): Promise<'absent' | 'reserved' | 'deployed' | 'unavailable'>;
