@@ -7,6 +7,7 @@ import { interactionsGrantScopes } from '@agenticprimitives/fabric/interactions'
 import { workspaceDigest, workspaceProof } from '@ap-home/shared/workspace-session';
 import { buildCaveat, buildVaultRecordScopeCaveat, encodeTimestampTerms, encodeValueTerms,
   hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
+import { relationshipOfferFor } from '../src/harness-run.js';
 import { InteractionsDO } from '../src/interactions-do.js';
 import { HomePrivateAgentAccount } from '../src/private-agent-account.js';
 import { membershipDigest, membershipWire } from '../src/workspace-consent.js';
@@ -62,8 +63,9 @@ function fixture(t: { onTestFinished(f: () => void): void }) {
   const invite = { organizationKind: 'org', status: 'pending', invitedBy: address('2'), createdAt: Date.now(), delegation: w2 };
   const records = new Map<string, unknown>([[offerKey, invite]]), reads: string[] = [], writes: string[] = [];
   const storage = { get: async (k: string) => k === 'state' ? state : undefined, put: async () => {} };
-  const live = { revoked: false, invalid: false };
+  const live = { revoked: false, invalid: false, approved: '' };
   const obj: InteractionsDO = new InteractionsDO({ storage } as unknown as DurableObjectState, env as never, {
+    erc1271: async (signer, digest, signature) => signer === governor && live.approved === digest && signature === '0x03',
     authorityReads: observedActReads({
       isValidSig: (signer, digest, signature) => !live.invalid && signer === governor &&
         digest === hashDelegation(admission, chainId, manager) && signature === w2.signature,
@@ -179,4 +181,40 @@ it('requires both signatures, a matching fresh receipt, live governor evidence a
   f.live.revoked = true; expect(await f.account.workspaceAccept(join)).toBe(false);
   f.live.revoked = false; f.d.down = true; expect(await f.account.workspaceAccept(join)).toBe(false);
   expect(f.writes).toEqual([]);
+});
+
+it('accepts a plain addressed harness invitation with optional governor evidence, without countersigning a credential', async t => {
+  const f = fixture(t);
+  const issue = (to: Hex, terms?: { role: string }) => {
+    const { body, digest, ...rest } = relationshipOfferFor(f.env as never, governor, to, now() - 10, terms);
+    return { ...body, digest, ...rest, signatures: { object: '0x03' } };
+  };
+  const attach = (relationshipOffer: object) => f.records.set(offerKey, { ...f.invite, relationshipOffer });
+  const plain = (await f.review())!;
+  const good = issue(owner);
+  attach(good);
+  expect(await f.review()).toBeNull();
+  f.live.approved = good.digest;
+  const offered = (await f.review())!;
+  expect(offered.digest).not.toBe(plain.digest);
+  expect(JSON.stringify(offered)).not.toContain(good.digest);
+  expect(await f.account.workspaceAccept(f.accept(plain.digest))).toBe(false);
+  for (const other of [issue(address('7')), issue(owner, { role: 'steward' }), { ...good, chainId: 1 },
+    { ...good, signatures: { ...good.signatures, subject: '0x03' } }, { ...good, digest: hash('8') }]) {
+    attach(other);
+    f.live.approved = other.digest;
+    expect(await f.review()).toBeNull();
+  }
+  attach(good);
+  f.live.approved = good.digest;
+  expect(await f.review()).toEqual(offered);
+  expect(await f.account.workspaceAccept(f.accept(offered.digest))).toBe(true);
+  expect(f.writes).toEqual([key]);
+  expect(JSON.stringify(f.records.get(key))).not.toContain(good.digest);
+  expect(await f.review()).toMatchObject({ active: true, digest: offered.digest });
+  f.records.set(offerKey, f.invite);
+  expect(await f.review()).toBeNull();
+  attach(good);
+  f.live.revoked = true;
+  expect(await f.review()).toBeNull();
 });

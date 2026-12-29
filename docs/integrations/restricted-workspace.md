@@ -41,6 +41,8 @@ An Estate Member credential alone confers no organizational membership. A separa
 3. The governor independently verifies both signatures and the addressed invitation. A join records an ordinary member in its vault. Renewal cannot create, reopen or overwrite a membership. A household, staff role, program link, generic credential or unrelated membership cannot substitute. The member's vault holds the workspace authorization. The session index holds no signatures.
 4. Code exchange, status and membership projection check the current governor records and the sealed proofs. A replacement or ended membership stops access. The workspace still checks its own playbook, service delegation, roles, entitlements, disclosure rules and live authority on every operation.
 
+Home's invitation tool may attach the governor's approved half of a separate `has-member` credential. The restricted flow accepts only a matching offer without extra terms. It verifies that approval in addition to the live invitation grant. Joining leaves the optional credential unsigned by the member. It cannot supply a portable credential or presentation. Changing the offer invalidates the review.
+
 Joining and authorizing a session have different lifetimes. A lost response after the governor records a join can leave membership in place without a session. Review again to check. Withdrawal blocks subsequent use of this workspace session. It does not resign membership or revoke a separately delivered signature on chain. The temporary read is bounded by its signed expiry. No transfer, delegation to staff or transaction is authorized.
 
 ## Review existing approvals

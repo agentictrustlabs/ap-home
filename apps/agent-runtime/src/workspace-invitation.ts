@@ -5,6 +5,7 @@ import { isErc6492Signature, type Hex } from 'viem';
 import { addr } from '@ap-home/shared/private-agent';
 import { workspaceAuthorization, workspaceDigest, workspaceMember } from '@ap-home/shared/workspace-session';
 import { buildVaultRecordScopeCaveat, decodeTimestampTerms, encodeValueTerms, hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
+import { relationshipCredentialDigest, termsDigestOf } from '@agenticprimitives/agent-relationships';
 import { delegationOfWire } from '@agenticprimitives/a2a';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { membershipConsent, workspacePermissions } from './workspace-registration.js';
@@ -51,11 +52,22 @@ type Governor = {
   invitation(key: string): Promise<unknown>;
   membership(key: string): Promise<unknown>;
   verify(w: Wire, owner: Hex): Promise<boolean>;
+  verifyOffer(digest: Hex, signature: Hex): Promise<boolean>;
 };
 const seconds = () => Math.floor(Date.now() / 1000);
+// The invitation harness can attach the governor's half of a separate
+// has-member credential. Never countersign it or infer authority from it.
+// Reject any extra terms, roles, household facets or a pre-signed subject.
+const relationshipOffer = z.strictObject({
+  type: z.literal('ap.relationship-credential.v1'), kind: z.literal('has-member'),
+  subject: addr, object: addr, chainId: z.int().positive(), issuedAt: z.iso.datetime(),
+  termsDigest: z.literal(termsDigestOf(undefined)), digest: hash,
+  signatures: z.strictObject({ object: z.literal('0x03') }),
+});
 const offer = z.strictObject({
   organizationKind: z.literal('org'), status: z.enum(['pending', 'accepted']), delegation: wire,
   createdAt: z.int().positive(), invitedBy: addr, expiresAt: z.int().positive().optional(),
+  relationshipOffer: relationshipOffer.optional(),
 });
 const record = z.object({
   type: z.literal('ap.org.membership.v1'), memberAgent: addr, organizationAgent: addr,
@@ -72,8 +84,10 @@ async function current(g: Governor, q: WorkspaceInvitationQuery) {
   if (q.governor !== principal || !registeredWorkspaceMembership(env, q) || settings.issuer !== env.BROKER_ISS ||
       settings.chainId !== Number(env.CHAIN_ID) || settings.manager !== env.DELEGATION_MANAGER?.toLowerCase() ||
       settings.enforcers.timestamp !== env.TIMESTAMP_ENFORCER?.toLowerCase()) return null;
-  const invite = offer.parse(await g.invitation('org.invite:agent:' + q.owner));
-  const raw = await g.membership(membershipRecordKey(q.owner));
+  const [addressed, raw] = await Promise.all([
+    g.invitation('org.invite:agent:' + q.owner), g.membership(membershipRecordKey(q.owner)),
+  ]);
+  const invite = offer.parse(addressed);
   const existing = raw === null ? null : record.parse(raw);
   if (existing ? existing.memberAgent !== q.owner || existing.organizationAgent !== principal ||
       existing.roleAssignment.materializedByDelegation.delegator !== q.owner ||
@@ -89,12 +103,19 @@ async function current(g: Governor, q: WorkspaceInvitationQuery) {
       terms(scope.enforcer) !== scope.terms.toLowerCase() || terms(env.VALUE_ENFORCER) !== encodeValueTerms(0n)) return null;
   const { validAfter, validUntil } = decodeTimestampTerms(time as Hex);
   const expiresAt = Math.min(Number(validUntil), invite.expiresAt ? Math.floor(invite.expiresAt / 1000) : Infinity);
-  if (validAfter > BigInt(seconds()) || !Number.isSafeInteger(expiresAt) || expiresAt <= seconds() ||
-      !await g.verify(w, q.owner) || expiresAt <= seconds()) return null;
+  if (validAfter > BigInt(seconds()) || !Number.isSafeInteger(expiresAt) || expiresAt <= seconds()) return null;
+  const extra = invite.relationshipOffer;
+  if (extra && (extra.subject !== q.owner || extra.object !== principal || extra.chainId !== settings.chainId ||
+      Date.parse(extra.issuedAt) > invite.createdAt || relationshipCredentialDigest(extra) !== extra.digest)) return null;
+  const [access, approved] = await Promise.all([
+    g.verify(w, q.owner), extra ? g.verifyOffer(extra.digest, extra.signatures.object) : true,
+  ]);
+  if (!access || !approved || expiresAt <= seconds()) return null;
   // Commit to the specific invitation and its issuance, independent of the
   // membership's pending → active transition. Replacing either record denies
   // renewal until the governor has resolved the conflicting evidence.
   const digest = accountDigest({ client: q.client_id, workspace: q.workspace, createdAt: invite.createdAt,
+    ...(extra && { relationshipOffer: extra.digest }),
     admission: hashDelegation(delegationOfWire(w), settings.chainId, settings.manager) });
   if (existing && existing.workspaceConsentDigest !== receipt(digest, existing.admittedAt,
     existing.roleAssignment.materializedByDelegation)) return null;
