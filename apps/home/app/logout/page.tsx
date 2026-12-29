@@ -13,44 +13,11 @@ import { useEffect, useState } from 'react';
 import { clearSsoCookie, readSsoCookie } from '../../src/lib/sso-cookie';
 import { endRecognition } from '../../src/lib/home-recognition';
 import { setFedcmLoginStatus, SESSION_KEY, forgetActingAsReturn } from '../../src/context/session';
-import { getClient, isAllowedRelyingOrigin } from '../../src/lib/oidc-clients';
+import { isAllowedRelyingOrigin } from '../../src/lib/oidc-clients';
 import { HOME_ORIGIN } from '../../src/lib/domain';
-import { whitelabel } from '../../src/whitelabel/config';
+import { frontChannelLogouts } from '../../src/lib/front-channel-logout';
+import { signalPrivateChange } from '../../src/lib/private-sign-in';
 import { disconnectWallet } from '../../src/lib/wallet';
-
-/** The apps that receive a front-channel sign-out at their `/sso-logout`: each clears its own origin and bounces back here. A Home with
- *  a verified list walks exactly that (spec 445 §16). Any other Home keeps the older env-driven walk, https from prod, loopback from local. */
-function rpFrontChannelLogouts(): string[] {
-  const verified = whitelabel.frontChannelLogout?.[window.location.origin];
-  if (verified) return [...verified];
-  const hereHttps = window.location.protocol === 'https:';
-  const outs: string[] = [];
-  const rpApps = (process.env.NEXT_PUBLIC_LOGOUT_RP_APPS ?? 'commons-app,field-app,bible-explorer')
-    .split(',').map((x) => x.trim()).filter(Boolean);
-  for (const id of rpApps) {
-    const client = getClient(id);
-    if (!client) continue;
-    for (const uri of client.redirect_uris) {
-      try {
-        const u = new URL(uri);
-        if (hereHttps && u.protocol !== 'https:') continue;
-        if (!hereHttps && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') continue;
-        outs.push(new URL('/sso-logout', u.origin).toString());
-        break;
-      } catch {
-        /* skip a malformed registered URI */
-      }
-    }
-  }
-  // bible.faithnet.io is a second origin of bible-explorer. The client's first redirect is
-  // explorer.faithnet.io, which does not answer /sso-logout, so the reader is named here and
-  // the chain still returns. A sign-out reaches the reader even when bible-explorer is not
-  // the client whose first origin we walk.
-  if (hereHttps && !outs.includes('https://bible.faithnet.io/sso-logout')) {
-    outs.push('https://bible.faithnet.io/sso-logout');
-  }
-  return outs;
-}
 
 export default function LogoutPage() {
   const [error, setError] = useState(false);
@@ -66,6 +33,13 @@ export default function LogoutPage() {
       }
       leaving ||= readSsoCookie()?.token;
       await endRecognition({ everywhere: true, token: leaving });
+      // An account that is not deployed has its own session (spec 471), which the call above does not end. Left open, the next
+      // person to sign in on this browser would be taken straight in as this one. Home clears it even when it answers with a
+      // refusal, which is also its answer when there was none. Only an unreachable Home leaves it: then the page offers a retry.
+      if (!new URL(window.location.href).searchParams.has('fc')) {
+        const { closePrivateSession } = await import('../../src/home/private-sign-in');
+        await closePrivateSession().then(signalPrivateChange, (e: unknown) => { if (e instanceof TypeError) throw e; });
+      }
       if (!active) return;
       try {
         localStorage.removeItem(SESSION_KEY); // this origin's persisted session
@@ -113,7 +87,7 @@ export default function LogoutPage() {
       // relying-app origin would strand the person. So every notify bounces back HERE (`fc` names
       // the next index; teardown above is idempotent), and this Home forwards along the list, then
       // finally to the original return.
-      const rps = rpFrontChannelLogouts();
+      const rps = frontChannelLogouts(window.location.origin);
       const index = Number(params.get('fc'));
       const idx = Number.isSafeInteger(index) && index >= 0 ? index : 0;
       for (let i = idx; i < rps.length; i++) {

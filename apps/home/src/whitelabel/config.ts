@@ -148,7 +148,7 @@ const faithImpact: WhiteLabelConfig = {
     // ONLY origins that ANSWER /sso-logout (clear their session, bounce to `return`). A listed origin that serves its
     // ordinary page instead strands the person mid-chain on that page — town.faithnet.io did exactly that on
     // 2026-11-11. Removed until they implement the route: town (ap-town), skills, coach (engage coach-web),
-    // workbench, seed-reader. An app missing here keeps its own session after a Home sign-out; add it back the day
+    // workbench. An app missing here keeps its own session after a Home sign-out; add it back the day
     // its /sso-logout exists.
     'https://www.faithnet.me': [
       'https://faithnet.estate/sso-logout',
@@ -160,7 +160,11 @@ const faithImpact: WhiteLabelConfig = {
       'https://reader.faithnet.io/sso-logout',
       'https://publishing.faithnet.io/sso-logout',
       'https://names.faithnet.io/sso-logout',   // ap-town naming implements it since 2026-11-11 (apps/naming/test/sso-logout.test.ts)
+      'https://seed-reader.faithnet.io/sso-logout',
     ],
+    // The other apps return only to Faithnet: a person signing out of these Homes was left at bible.faithnet.io (2026-12-29).
+    'https://ap1.agenticprimitives.net': ['https://seed-reader.faithnet.io/sso-logout'],
+    'https://ap3.agenticprimitives.net': ['https://seed-reader.faithnet.io/sso-logout'],
   },
   relyingApps: [
     ...(CONNECT_DOMAIN === 'ap3.agenticprimitives.net' ? [{
