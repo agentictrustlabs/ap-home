@@ -341,3 +341,11 @@ test('the Home’s part of the mailbox challenge is one declared change: the bin
   assert.ok(step.indexOf('the custody file has no Home signing key') < step.indexOf('deployPrivateWorker('));
   assert.ok(step.indexOf('if (homeStaged) {') > 0 && step.indexOf('if (homeStaged) {') < step.indexOf('await steps.home!.run()'));
 });
+
+test('a heading comment for the next estate is not read as part of this estate\'s last binding', () => {
+  const toml = '[env.hope]\nname = "hope-runtime"\n\n[env.hope.vars]\nESTATE_ID = "hope"\n';
+  const bound = stageServiceBinding(toml, 'hope', 'TOWN_FINALITY', 'town-finality');
+  const followed = bound + '\n# ── blue — stamped\n# another line\n[env.blue]\nname = "blue-runtime"\n';
+  assert.equal(stageServiceBinding(followed, 'hope', 'TOWN_FINALITY', 'town-finality'), followed);
+  assert.throws(() => stageServiceBinding(followed, 'hope', 'TOWN_FINALITY', 'other-finality'), /already binds/);
+});

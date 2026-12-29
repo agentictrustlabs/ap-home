@@ -7,6 +7,7 @@
 //
 // Pure: text in, text out. Idempotent. A declared variable replaces a different value (the declaration decides it); a
 // service binding that names another Worker stops the build, as every other staged binding does.
+import { bareBlock } from './estate-membership.mts';
 import { releaseBindingFindings, type EstateDeclaration, type ReleaseBindings } from '../estate-shape.mts';
 
 const ID = /^[a-z][a-z0-9-]{1,30}$/;
@@ -35,7 +36,7 @@ export function releaseBindingsMissing(source: string, estate: string, want: { v
   for (const [k, v] of Object.entries(want.vars)) if (!vars.split('\n').some((l) => l.trim() === tomlLine(k, v))) missing.push(k);
   for (const [k, v] of Object.entries(want.services)) {
     const exact = `[[env.${estate}.services]]\nbinding = "${k}"\nservice = "${v}"`;
-    if (!sections.some((s) => s.trim() === exact)) missing.push(k);
+    if (!sections.some((s) => bareBlock(s) === exact)) missing.push(k);
   }
   return missing;
 }
@@ -58,7 +59,7 @@ export function stageReleaseBindings(source: string, estate: string, want: { var
   for (const [binding, service] of Object.entries(want.services)) {
     const exact = `[[env.${estate}.services]]\nbinding = "${binding}"\nservice = "${service}"`;
     const bound = sectionsOf(toml).filter((s) => s.trimStart().startsWith(`[[env.${estate}.`) && new RegExp(`^\\s*binding\\s*=\\s*['"]${binding}['"]`, 'm').test(s));
-    need(bound.length === 0 || (bound.length === 1 && bound[0]!.trim() === exact), `the estate already binds ${binding} to something else: remove it, the builder never rewrites a binding`);
+    need(bound.length === 0 || (bound.length === 1 && bareBlock(bound[0]!) === exact), `the estate already binds ${binding} to something else: remove it, the builder never rewrites a binding`);
     if (!bound.length) toml = toml.trimEnd() + '\n\n' + exact + '\n';
   }
   return toml;

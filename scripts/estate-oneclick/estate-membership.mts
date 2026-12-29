@@ -54,6 +54,9 @@ export const membershipServices = (estate: string, vault = estate + '-vault') =>
   requireThat(ID.test(estate) && /^[a-z0-9-]{1,63}$/.test(vault), 'invalid_estate');
   return { ESTATE_MEMBERSHIP_ISSUER: vault, ESTATE_MEMBERSHIP_TRUST: estate + '-membership-trust' } as const;
 };
+/** One settings block without the comment lines that follow it: they head the NEXT estate's block, not this one. */
+export const bareBlock = (block: string): string => block.replace(/(?:\n[ \t]*(?:#[^\n]*)?)+$/, '').trim();
+
 const own = (source: string, estate: string) => {
   const sections = source.split(/(?=^\s*\[{1,2}env\.)/m);
   requireThat(sections.filter((s) => s.trimStart().startsWith('[env.' + estate + ']')).length === 1 &&
@@ -83,7 +86,7 @@ export function stageMembershipBindings(source: string, estate: string, vault?: 
     const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\nservice = "' + services[binding] + '"' +
       (binding === 'ESTATE_MEMBERSHIP_ISSUER' ? '\nentrypoint = "' + ISSUER_HOST_ENTRYPOINT + '"' : '');
     const bound = bindingOf(sections, estate, 'binding', binding);
-    requireThat(bound.length === 0 || (bound.length === 1 && bound[0]!.trim() === want), 'conflicting_membership_service');
+    requireThat(bound.length === 0 || (bound.length === 1 && bareBlock(bound[0]!) === want), 'conflicting_membership_service');
     if (bound.length === 0) toml = toml.trimEnd() + '\n\n' + want + '\n';
   }
   return toml;
@@ -170,7 +173,7 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
 
   const object = '[[env.' + estate + '.durable_objects.bindings]]\nname = "' + ISSUER_CLOCK.binding + '"\nclass_name = "' + ISSUER_CLOCK.className + '"';
   const bound = bindingOf(sections, estate, 'name', ISSUER_CLOCK.binding);
-  requireThat(bound.length === 0 || (bound.length === 1 && bound[0]!.trim() === object), 'conflicting_issuer_clock');
+  requireThat(bound.length === 0 || (bound.length === 1 && bareBlock(bound[0]!) === object), 'conflicting_issuer_clock');
   if (!bound.length) append(object);
 
   const migrations = sections.filter((s) => s.trimStart().startsWith('[[env.' + estate + '.migrations]]'));
@@ -186,13 +189,13 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
     const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\nservice = "' + service + '"' +
       (binding === 'ISSUER_SENDER' && input.senderEntrypoint ? '\nentrypoint = "' + input.senderEntrypoint + '"' : '');
     const had = bindingOf(sections, estate, 'binding', binding);
-    requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_host_service');
+    requireThat(had.length === 0 || (had.length === 1 && bareBlock(had[0]!) === want), 'conflicting_issuer_host_service');
     if (!had.length) append(want);
   }
   if (publisher) {
     const want = publicationBinding(estate, publisher.signerService === undefined ? { station: publisher.publicationVpcServiceId! } : { direct: publisher.signerService });
     const had = bindingOf(sections, estate, 'binding', ESTATE_PUBLICATION_BINDING);
-    requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_host_service');
+    requireThat(had.length === 0 || (had.length === 1 && bareBlock(had[0]!) === want), 'conflicting_issuer_host_service');
     if (!had.length) append(want);
   }
   return toml;
@@ -246,7 +249,7 @@ export function stageIssuerRuntime(source: string, input: IssuerRuntimeInput) {
   for (const [binding, target] of wanted) {
     const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\n' + target;
     const had = bindingOf(sections, estate, 'binding', binding);
-    requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_runtime_service');
+    requireThat(had.length === 0 || (had.length === 1 && bareBlock(had[0]!) === want), 'conflicting_issuer_runtime_service');
     if (!had.length) toml = toml.trimEnd() + '\n\n' + want + '\n';
   }
   return toml;

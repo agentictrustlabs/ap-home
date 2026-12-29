@@ -14,6 +14,7 @@
 // WHAT IS PUBLIC AND WHERE IT IS KEPT. `estates/<id>.issuance.json` (`EstateIssuanceRecord`): key A's id and address,
 // the issuer actor, the callers' validity window, S, and the mailbox receipt key's public half. Every token is in the
 // estate's custody file or a Worker secret; a plan carries digests only.
+import { bareBlock } from './estate-membership.mts';
 import { ESTATE_ISSUER_CREDENTIAL_TYPES, estateIssuerKeyId } from '../../apps/shared/src/estate-issuer-names.ts';
 import type { OperatorIssuerPins, StatusKeyPin } from './estate-issuer-steps.mts';
 
@@ -438,7 +439,7 @@ export function stageServiceBinding(source: string, estate: string, binding: str
   need(ID.test(estate) && /^[A-Z][A-Z0-9_]*$/.test(binding) && SERVICE.test(service) && (entrypoint === undefined || /^[A-Za-z][A-Za-z0-9]{1,63}$/.test(entrypoint)), 'invalid service binding');
   const want = `[[env.${estate}.services]]\nbinding = "${binding}"\nservice = "${service}"` + (entrypoint ? `\nentrypoint = "${entrypoint}"` : '');
   const bound = source.split(/(?=^\s*\[{1,2}env\.)/m).filter((s) => s.trimStart().startsWith(`[[env.${estate}.`) && new RegExp(`^\\s*binding\\s*=\\s*['"]${binding}['"]`, 'm').test(s));
-  need(bound.length === 0 || (bound.length === 1 && bound[0]!.trim() === want), `the estate already binds ${binding} to something else: remove it, the builder never rewrites a binding`);
+  need(bound.length === 0 || (bound.length === 1 && bareBlock(bound[0]!) === want), `the estate already binds ${binding} to something else: remove it, the builder never rewrites a binding`);
   return bound.length ? source : source.trimEnd() + '\n\n' + want + '\n';
 }
 
