@@ -2,12 +2,16 @@
 // opens: the app's request waits in the tab (lib/app-return.ts) and never travels through this sign-in.
 // The organization review, account-link and connector paths cannot.
 import { addr, googleSubject, privateSignInHomeForChain, type PrivateAgentLogin } from '@ap-home/shared/private-agent';
+import type { EvidenceLink } from '@agenticprimitives/identity-directory';
+import type { CanonicalAgentId } from '@agenticprimitives/types';
 import { sha256, stringToHex } from 'viem';
 import { CHAIN_ID } from '../../../src/lib/chain';
 import { isHomeAgent } from '../../../src/lib/home-locator';
+import { isTombstone, liveLinks } from '../../../src/lib/kv-indexer';
 import { isAllowedIssuerHost, resolveOrigin } from '../../_lib/origin';
 import { openGooglePrivateAgent } from '../../_lib/private-agent';
 import { privateChoice, privateFailure, privateNonce, privateScope, reservationState } from '../../_lib/private-sign-in';
+import { retiredFacet } from '../../_lib/retired-facet';
 import type { FnContext } from '../../_lib/server-broker';
 
 /** This Home's own address, where a person can work before deployment; elsewhere this path refuses. */
@@ -89,17 +93,36 @@ export function googlePrincipal(p: { iss: string; sub: string; emailVerified: bo
 }
 
 /** The ordinary linked-account resolver tolerates old and ambiguous records.
- * Reservation must not reinterpret one of these records as a new credential. */
-export async function matchesSubject({ env }: Pick<FnContext, 'env'>, sub: string, agent: string) {
-  const key = provider + '#' + sub;
+ * Reservation must not reinterpret one of these records as a new credential.
+ *
+ * Answers `null` when the subject may not open `agent`. Otherwise it answers the homes its older records name that
+ * nobody can use: a first sign-in before the estate's contracts were replaced recorded an address derived from the old
+ * contracts. Such a record is history when nothing was ever deployed or reserved there, or when the account is bound to
+ * the earlier contracts. A record that names a live or reserved home is still a conflict. */
+export async function supersededLinks(ctx: Pick<FnContext, 'env'>, sub: string, agent: string): Promise<CanonicalAgentId[] | null> {
+  const { env } = ctx, key = provider + '#' + sub;
   const [rotation, raw] = await Promise.all([
     env.AUTH_CODES.get('rotation:' + key), env.AUTH_CODES.get('facet:oidc:' + key),
   ]);
-  if (rotation !== null && rotation !== '0') return false;
-  if (raw === null) return true;
+  if (rotation !== null && rotation !== '0') return refused('rotation');
+  if (raw === null) return [];
   const parsed = JSON.parse(raw);
-  const links = Array.isArray(parsed) ? parsed : [parsed];
-  return links.length > 0 && links.every(link => link?.ref === 'kv-oidc' && link.assurance === 'asserted' && link.agent === agent);
+  const links: EvidenceLink[] = Array.isArray(parsed) ? parsed : [parsed];
+  if (!links.length || !links.every(l => l && (isTombstone(l) || l.ref === 'kv-oidc' && l.assurance === 'asserted'))) return refused('link-record');
+  const others = [...new Set(liveLinks(links).map(l => l.agent).filter(a => String(a).toLowerCase() !== agent))];
+  for (const other of others) {
+    const id = String(other).toLowerCase(), chain = Number(id.split(':')[1]);
+    if (!isHomeAgent(id, chain)) return refused('link-record');
+    if (chain !== CHAIN_ID) continue; // an account on a chain this Home no longer serves
+    const status = await reservationState(ctx, { iss: home, aud: audience }, id.split(':')[2]!);
+    if (status === 'reserved' || status === 'deployed' && await retiredFacet(env, other) !== true) return refused('linked-home');
+  }
+  return others;
+}
+/** Every refusal reads the same to the browser; the operator's log says which check it was, and nothing about whom. */
+function refused(check: string) {
+  console.warn('[google-private] refused', { check });
+  return null;
 }
 
 export const googleLogin = (iss: string, agent: PrivateAgentLogin['agent'], sub: string, state: string): PrivateAgentLogin => ({
@@ -116,7 +139,7 @@ export async function routeGoogleAgent(ctx: FnContext, agent: string, direct?: {
     const address = agent.split(':')[2]!;
     const status = await reservationState(ctx, { iss: home, aud: audience }, address);
     if (status === 'deployed') return null;
-    if (!direct || direct.rotation !== 0 || !await matchesSubject(ctx, direct.sub, agent)) return privateFailure();
+    if (!direct || direct.rotation !== 0 || !await supersededLinks(ctx, direct.sub, agent)) return privateFailure();
     return openGooglePrivateAgent(ctx, googleLogin(home, addr.parse(address), direct.sub, direct.state));
   } catch { return privateFailure(); }
 }
