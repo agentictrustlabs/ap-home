@@ -11,6 +11,7 @@ import { setupCall, closePrivateSession, type ReservedSession } from './private-
 import { bootstrapWithPasskey, bootstrapWithWallet, derivePasskeySa, deriveEoaSa,
   fetchProfile, isAgentDeployed, passkeyLogin, siweLogin } from '../connect-client';
 import { secureHomeNoName } from './onboarding';
+import { setSsoCookie } from '../lib/sso-cookie';
 import { afterSetup } from '../lib/app-return';
 import { SESSION_KEY, forgetActingAsReturn } from '../context/session';
 
@@ -74,5 +75,6 @@ export async function setUpFullHome(session: ReservedSession, email: string, otp
   forgetActingAsReturn();
   const via = method === 'siwe-eoa' ? 'wallet' : method;
   localStorage.setItem(SESSION_KEY, JSON.stringify({token, via, deploymentEpoch:DEPLOYMENT_EPOCH}));
+  setSsoCookie(token, via); // an app's request page reads the sign-in here, as after any other sign-in
   window.location.replace(afterSetup());
 }
