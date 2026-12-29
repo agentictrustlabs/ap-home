@@ -1,6 +1,7 @@
 // Browser orchestration for the real wallet (SIWE) connect → resolve → bootstrap
 // → PII, all against the live broker + the deployed demo-a2a worker (via /a2a).
 import { HOME_SIWE_STATEMENT } from '@ap-home/shared/private-agent';
+import { inAccountOrder } from './lib/account-order';
 import { PRIVATE_AGENT_PATH, privateSignInEnabled, reservedSignIn, verificationStart } from './lib/private-sign-in';
 import { OWNER_CHOOSES_HOME_ROUTE, routeChange } from './lib/home-routing';
 import { accountMover, type GenerationReader } from './lib/account-generation';
@@ -198,7 +199,10 @@ export async function bootstrapWithWallet(
  *  sign ONCE and submit. So we never sign a stale-nonce op, and the passkey/wallet is prompted
  *  exactly once. If a submit still fails (residual simulation lag, or an unexpected AA25), we
  *  rebuild+resign on the next loop with a fresh nonce. */
-async function executeCall(
+async function executeCall(...args: Parameters<typeof executeCallNow>): ReturnType<typeof executeCallNow> {
+  return inAccountOrder(args[0], () => executeCallNow(...args));
+}
+async function executeCallNow(
   sender: Address,
   signHash: SignHash,
   callData: Hex,
