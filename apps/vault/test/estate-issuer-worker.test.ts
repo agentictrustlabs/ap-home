@@ -742,7 +742,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     const keys = { jose: LocalEs256Signer.generate(), sdJwt: LocalEs256Signer.generate(), revision: LocalEs256Signer.generate(), evidence: LocalEs256Signer.generate(), stranger: LocalEs256Signer.generate() };
     const bare = (k: LocalEs256Signer) => { const { x, y } = k.publicJwk(); return { kty: 'EC' as const, crv: 'P-256' as const, x, y }; };
     const facet = (suite: 'es256-vc-jose' | 'es256-sd-jwt', key: LocalEs256Signer, akcsKeyId: string) => ({ suite, akcsKeyId, attestation: hex('9', 64),
-      document: { facet: estateIssuerFacet({ agent: issuer, estate: 'hope', suite, publicKeyJwk: bare(key), validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' as const } });
+      document: { facet: estateIssuerFacet({ homeOrigin: 'https://home.example', agent: issuer, estate: 'hope', suite, publicKeyJwk: bare(key), validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' as const } });
     const record = { type: 'ap.estate-issuer.v1', statusMode: 'vault', agent: issuer, chainId: 41, attestationRegistry: hex('d'), facets: [facet('es256-vc-jose', keys.jose, 'akcs-jose'), facet('es256-sd-jwt', keys.sdJwt, 'akcs-sd')] } as unknown as EstateIssuerV1;
     const calls = { lists: 0, revisions: 0, asked: 0, refusedByKeyService: [] as string[] };
     const sha256hex = async (bytes: Uint8Array) => '0x' + Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');

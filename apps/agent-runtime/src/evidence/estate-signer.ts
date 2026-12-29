@@ -190,6 +190,7 @@ export interface EstateSignerPorts {
   /** This Worker's own read of custody at a verified head (operator-chain.ts `custodyAtVerifiedHead`). */
   custodies: NonNullable<EstateEvidenceBrokerPorts['custodies']>;
   reserved?: EstateEvidenceBrokerPorts['reserved'];
+  ownsName?: EstateEvidenceBrokerPorts['ownsName'];
   /** This Worker's own read of the issuer's status commitment at a verified head, by block hash. */
   readCommitment(input: { resolver: Address; issuer: Address; predicate: Hex }): Promise<Hex>;
 }
@@ -212,7 +213,7 @@ export function createEstateSigner(config: EstateSignerConfig, ports: EstateSign
   const seconds = () => Math.floor(ports.now() / 1000);
   const issue = createEstateEvidenceBroker(config.issue, {
     now: ports.now, consume: ports.ledger.consume, bind: ports.ledger.bind, custodies: ports.custodies, authority: ports.release.authority,
-    ...(ports.reserved ? { reserved: ports.reserved } : {}),
+    ...(ports.reserved ? { reserved: ports.reserved } : {}), ...(ports.ownsName ? { ownsName: ports.ownsName } : {}),
     issue: ({ tenantId, keyId, bytes, evidenceToken, audience }) => ports.sign({ tenantId, caller: 'issue', keyId, purpose: 'ES256_ISSUE_SHA256', message: bytes, evidence: { audience, evidenceToken } }),
   });
   const publicationPorts: EstatePublicationPorts = {

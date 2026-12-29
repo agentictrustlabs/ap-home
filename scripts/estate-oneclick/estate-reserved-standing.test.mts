@@ -7,7 +7,7 @@ import type { Address } from 'viem';
 import { authorityConfig } from '../../apps/agent-runtime/src/evidence/authority.ts';
 import { estateSignerConfig } from '../../apps/agent-runtime/src/evidence/estate-signer.ts';
 import { buildIssuanceStanding, parseIssuanceStanding } from '../../apps/agent-runtime/src/evidence/issuance-standing.ts';
-import { ESTATE_CREDENTIAL_ROWS } from '../../apps/agent-runtime/src/estate-credential-types.ts';
+import { estateCredentialRowsAt } from '../../apps/agent-runtime/src/estate-credential-types.ts';
 import { reservedTerms as ap1 } from '../../apps/shared/src/person-access.ts';
 import { issuanceWorkerConfigs, parseIssuanceRecord, stationAuthorityOf, type IssuanceFacts } from './estate-issuance-steps.mts';
 import { signerConfigOf, signerWorkerConfig } from './estate-direct-signing.mts';
@@ -27,7 +27,7 @@ const facts: IssuanceFacts = {
   actor: signer.issue.actor, issuer: JSON.parse(value(input.approver, 'ISSUER')), record,
   evidence: signer.issue.evidence, enforcers: authority.enforcers,
   issuerCallerSha256: authority.callers[0]!.tokenHash.slice(2),
-  types: ESTATE_CREDENTIAL_ROWS.map(row => ({ typeId: row.typeId, ...row.profile(ap1.iss).pins })),
+  types: estateCredentialRowsAt(ap1.iss).map(row => ({ typeId: row.typeId, ...row.profile(ap1.iss).pins })),
 };
 const template = (role: string) => readFileSync('apps/agent-runtime/wrangler.estate-' + role + '.toml', 'utf8');
 const vpc = /service_id = "([^"]+)"/.exec(input.signer)![1]!;

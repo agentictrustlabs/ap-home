@@ -396,7 +396,7 @@ import { credentialRequestAction, heldCredentials, presentationSettings, present
 import { publishedAgentAt, webChainView, webIdentityAction, webZone, type PublishedAgent, type WebIdentityPorts, type WebIdentityRecord, type WebIdentityWritten } from './agent-web-identity.js';
 import { estateCredentialActions, estateRecordReads, membershipExpectation, type MembershipEnv } from './estate-membership-home.js';
 import { mailboxEvidencePorts, relayableMailboxReceipt, type MailboxReceiptPinEnv } from './estate-mailbox-receipt.js';
-import { estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
+import { estateCredentialKeysAt, estateCredentialTypeOfRecord, ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
 import type { MembershipRecordV1 } from './estate-membership.js';
 import { ACCOUNT_EMAIL_HOLDER_FLAG, ACCOUNT_EMAIL_HOLDER_RECORD, type AccountEmailRecord } from '@ap-home/shared/account-email';
 import { accountEmailCeremony, accountEmailVerifier, verifierClient } from './account-email/home.js';
@@ -1828,7 +1828,15 @@ app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/s
     // the credential the authority signed is recorded and kept, not left for a later visit to find half made.
     // ONE VAULT READ for every credential record of the estate's table this person holds (spec 466 V4), when the
     // request names every row; otherwise each named row's own read, as before (estate-membership-home.ts).
-    const readHeld = estateRecordReads((command as { types?: unknown } | null)?.types, {
+    const offered = estateCredentialKeysAt(settings.expected.homeOrigin);
+    // The name this agent goes by, for the `name` row: which name to ask the registry about, never a proof of it.
+    // Every layer that approves or signs asks the registry itself (name-owner-now-v1).
+    const named = command as { action?: unknown; types?: unknown } | null;
+    const registeredName = named?.action === 'connect' && Array.isArray(named.types) && named.types.includes('name') && offered.includes('name') &&
+      env.AGENT_NAME_REGISTRY && env.AGENT_NAME_UNIVERSAL_RESOLVER
+      ? await new AgentNamingClient({ rpcUrl: env.RPC_URL, chainId: settings.expected.chainId, registry: env.AGENT_NAME_REGISTRY as Address,
+        universalResolver: env.AGENT_NAME_UNIVERSAL_RESOLVER as Address }).reverseResolve(who.sa as Address).catch(() => null) ?? undefined : undefined;
+    const readHeld = estateRecordReads((command as { types?: unknown } | null)?.types, offered, {
       one: async (row) => {
         const read = await callInteractionsInternal(env, who.sa, 'internal.coordination.vaultRead', { recordType: row.holderRecord, [row.holderFlag]: true });
         if (read.ok !== true || read.recordType !== row.holderRecord || read.data === undefined) throw Error('vault_read_failed');
@@ -1843,7 +1851,7 @@ app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/s
     });
     const ceremony = estateCredentialActions((row, asked) => {
       const recordType = row.holderRecord;
-      const receipt = asked === undefined ? undefined : relayed;
+      const receipt = row.key === 'name' ? registeredName : asked === undefined ? undefined : relayed;
       return {
         ...settings, issuer: services.issuer, verify: services.verifyFor(row), row, receipt, now: Date.now, custody,
         // Spec 466 L7: only these two answers mean "her vault is not ready for this Home yet".
@@ -1855,7 +1863,7 @@ app.post('/session/estate-membership', (c) => logCallTimes('estate-connect', '/s
           if (wrote.ok !== true || wrote.recordType !== recordType) throw Error('vault_write_failed');
         })),
       };
-    }, command);
+    }, command, offered);
     try { c.executionCtx.waitUntil(ceremony.then(() => undefined, () => undefined)); } catch { /* no execution context (a test): the await below is the whole wait */ }
     const out = await ceremony;
     // An empty vault does not imply that another sign-in could issue a credential.

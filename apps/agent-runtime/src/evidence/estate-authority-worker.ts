@@ -62,6 +62,7 @@ export interface EstateAuthorityOverrides {
   now?(): number;
   checks?(): Promise<MethodAuthorizationChecks>;
   custodies?: NonNullable<EstateEvidencePorts['custodies']>;
+  ownsName?: NonNullable<EstateEvidencePorts['ownsName']>;
   reserved?: EstateEvidencePorts['reserved'];
   /** The estate station's answer. Default: the station over this Worker's private binding. */
   estateSignature?(request: EstateEvidenceRequest): Promise<string>;
@@ -93,7 +94,7 @@ export function estateAuthorityPorts(env: EstateAuthorityEnv, over: EstateAuthor
       live?.catch(() => undefined);
       return {
         checks: over.checks ?? (() => live!),
-        custodies: over.custodies ?? head.custodies,
+        custodies: over.custodies ?? head.custodies, ownsName: over.ownsName ?? head.ownsName,
         ahead({ order, approval, mandate, standing }) {
           const { delegationManager } = config.enforcers;
           const [child, parent] = [mandate, standing].map((w) => hashDelegation(w as Delegation, config.chainId, delegationManager)) as [`0x${string}`, `0x${string}`];

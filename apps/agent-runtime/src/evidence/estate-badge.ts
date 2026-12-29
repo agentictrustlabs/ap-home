@@ -16,7 +16,7 @@ import {
 import { personHomeAt } from '@ap-home/shared/person-access';
 import { estateIssuerKeyId, statusListUrl } from '@ap-home/shared/estate-issuer-names';
 import {
-  ESTATE_CREDENTIAL_TYPE_IDS, ESTATE_VC_FACET_CREDENTIAL_TYPES, estateCredentialTypeById, isReceiptJws, isReservedReceipt,
+  ESTATE_CREDENTIAL_TYPE_IDS, estateCredentialKeysAt, estateCredentialTypeById, estateVcFacetCredentialTypes, isReceiptJws, isRegisteredName, isReservedReceipt,
   type EstateCredentialTypeId, type EstateCredentialTypeRow, type EstateEvidencePorts, type MembershipCustody,
 } from '../estate-credential-types.js';
 import type { EstateBadgeOrder } from './client.js';
@@ -95,7 +95,9 @@ export interface ApprovedEstateBadge {
 export type EstateConnection = {
   estate: string; chainId: number; member: string; operation: string;
   accepted: boolean; observedAt: number; expiresAt: number;
-} & ({ custody: boolean; credential: MembershipCustody } | { mailbox: boolean; receipt: string } | { reserved: boolean; receipt: string });
+} & ({ custody: boolean; credential: MembershipCustody } | { mailbox: boolean; receipt: string } | { reserved: boolean; receipt: string }
+  /** `receipt` is the name the registry was asked about. */
+  | { registered: boolean; receipt: string });
 
 const slot = z.strictObject({ list: z.string(), index: z.number().int().nonnegative() });
 const seconds = z.number().int().positive();
@@ -111,13 +113,12 @@ const connections = {
   'custody-session': z.strictObject({ ...observed, custody: z.literal(true), credential: custodyCredential }),
   'reserved-session': z.strictObject({ ...observed, reserved: z.literal(true), receipt: z.string().refine(isReservedReceipt) }),
   'mailbox-challenge': z.strictObject({ ...observed, mailbox: z.literal(true), receipt: z.string().refine(isReceiptJws) }),
+  'name-ownership': z.strictObject({ ...observed, registered: z.literal(true), receipt: z.string().refine(isRegisteredName) }),
 };
 const connectionOf = (row: EstateCredentialTypeRow) => {
   if (!Object.hasOwn(connections, row.evidenceKind)) throw Error('estate_badge_denied');
   return connections[row.evidenceKind as keyof typeof connections];
 };
-const facetTypes = z.array(z.string()).refine(v => v.length === ESTATE_VC_FACET_CREDENTIAL_TYPES.length &&
-  v.every((t, i) => t === ESTATE_VC_FACET_CREDENTIAL_TYPES[i]));
 const badgeResponse = (row: EstateCredentialTypeRow) => z.strictObject({
   connection: connectionOf(row),
   badge: z.strictObject({
@@ -127,8 +128,7 @@ const badgeResponse = (row: EstateCredentialTypeRow) => z.strictObject({
     policy: z.custom<CredentialTypePolicyV1>(v => !!v && typeof v === 'object'),
     facet: z.strictObject({
       subjectAgent: address, keyId: z.string(), suite: z.literal(VC_JOSE_SUITE), publicKeyJwk,
-      // Exactly the table's list: a facet anchored once signs every type the estate issues, and nothing else.
-      credentialTypes: facetTypes,
+      credentialTypes: z.array(z.string()),
     }),
     reservation: z.strictObject({
       operation: digest, issuer: z.string(), policyDigest: digest, slots: z.tuple([slot, slot]),
@@ -159,6 +159,12 @@ export function checkEstateBadge(order: EstateBadgeOrder, chainId: number, pins:
   const { subject, member, operation, keyId } = order;
   const { credential, definition, policy, facet, reservation } = badge;
   const { estate, homeOrigin } = pins;
+  // A type this Home's estate issues, under a facet that names exactly this Home's list and nothing else.
+  const facetTypes = estateVcFacetCredentialTypes(homeOrigin);
+  requireBadge((row.key === 'reserved' || estateCredentialKeysAt(homeOrigin).includes(row.key)) &&
+    facet.credentialTypes.length === facetTypes.length && facet.credentialTypes.every((t, i) => t === facetTypes[i]));
+  // The name in the document is the name the evidence is about.
+  if ('registered' in connection) requireBadge((credential.credentialSubject as { name?: unknown } | undefined)?.name === connection.receipt);
   const [vc, sd] = reservation.slots;
   requireBadge(subject !== member && keyId === estateIssuerKeyId(estate, VC_JOSE_SUITE) &&
     facet.subjectAgent === subject && facet.keyId === keyId && intentDigest(facet.publicKeyJwk) === intentDigest(pins.publicKeyJwk) &&
@@ -203,17 +209,20 @@ export function checkEstateBadge(order: EstateBadgeOrder, chainId: number, pins:
  *   mailbox-challenge   The approval carries the receipt. This layer verifies it with ITS OWN pinned verifier and
  *                       spends its `jti` in ITS OWN ledger, through the row's evidence check.
  *
+ *   name-ownership      This layer asks the estate's registry ITSELF who owns the name.
+ *
  *   reserved-session    This station checks the signed request against the pinned plan and its own final head.
  *
  * A layer with no reader for the row's evidence refuses: another layer's word is not enough.
  * Throws `estate_badge_denied`; returns nothing.
  */
 export async function checkEstateBadgeEvidence(order: EstateBadgeOrder, chainId: number, pins: EstateBadgePolicy,
-  approval: unknown, ports: Pick<EstateEvidencePorts, 'mailbox' | 'custodies' | 'reserved'> | undefined, now: number): Promise<void> {
+  approval: unknown, ports: Pick<EstateEvidencePorts, 'mailbox' | 'custodies' | 'reserved' | 'ownsName'> | undefined, now: number): Promise<void> {
   const row = rowOf(order);
   const { connection } = badgeResponse(row).parse(approval);
   if ('custody' in connection) requireBadge(typeof ports?.custodies === 'function');
   else if ('reserved' in connection) requireBadge(typeof ports?.reserved === 'function');
+  else if ('registered' in connection) requireBadge(typeof ports?.ownsName === 'function');
   else requireBadge(ports?.mailbox && ports.mailbox.origin === pins.homeOrigin);
   const verdict = await row.evidence({ estate: pins.estate, chainId, member: order.member, operation: order.operation,
     observedAt: connection.observedAt,

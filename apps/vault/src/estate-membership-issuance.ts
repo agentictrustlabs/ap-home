@@ -36,7 +36,9 @@ export type MemberCustody = { kind: 'eoa'; address: string } | { kind: 'passkey'
 /** What the issuer was shown for one issuance, by the row's evidence kind. Kept with the first observation, so the
  *  independent approver rechecks the same thing: the custody credential on chain, or the mailbox receipt. */
 export type IssuanceEvidence = { kind: 'custody-session'; custody: MemberCustody } | { kind: 'mailbox-challenge'; receipt: string }
-  | { kind: 'reserved-session'; receipt: string };
+  | { kind: 'reserved-session'; receipt: string }
+  /** `receipt` is the name; the operator's own registry read is the check. */
+  | { kind: 'name-ownership'; receipt: string };
 type OtherType = Exclude<EstateIssuanceKey, 'member'>;
 const isIssuanceKey = (v: unknown): v is EstateIssuanceKey => v === 'reserved' || isEstateCredentialTypeKey(v);
 export interface MembershipDelivery {
@@ -82,7 +84,7 @@ export interface IssuanceType {
   notYet?(connection: MembershipConnection, evidence: IssuanceEvidence): Promise<boolean>;
   /** The unsecured credential these records require: the row's builder over the estate's pinned profile. The
    *  independent approver rebuilds the same one from the same records. */
-  badge(connection: MembershipConnection, slots: Slots): Record<string, unknown>;
+  badge(connection: MembershipConnection, slots: Slots, evidence: IssuanceEvidence): Record<string, unknown>;
   /** The validity that credential states, in Unix seconds (the row's `interval`). */
   interval(credential: Record<string, unknown>): { from: number; until: number } | null;
 }
@@ -125,6 +127,7 @@ const custodyOf = (v: unknown): MemberCustody | null => {
 };
 const receiptOf = (v: unknown): string | null =>
   typeof v === 'string' && v.length <= 2048 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(v) ? v : null;
+const nameOf = (v: unknown): string | null => typeof v === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(v) ? v : null;
 const b64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
 export function createMembershipIssuance(options: MembershipIssuanceOptions) {
@@ -145,6 +148,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     if (keyOf(d) === 'member') { const custody = custodyOf(d.custody); return custody && d.receipt === undefined ? { kind: 'custody-session', custody } : null; }
     if (keyOf(d) === 'reserved') return isReservedReceipt(d.receipt) && d.custody === undefined
       ? { kind: 'reserved-session', receipt: d.receipt } : null;
+    if (keyOf(d) === 'name') { const receipt = nameOf(d.receipt); return receipt && d.custody === undefined ? { kind: 'name-ownership', receipt } : null; }
     const receipt = receiptOf(d.receipt);
     return receipt && d.custody === undefined ? { kind: 'mailbox-challenge', receipt } : null;
   };
@@ -194,10 +198,10 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const t = types[key] ?? refuse('membership_type_not_issued');
     const custody = key === 'member' && proposal.receipt === undefined ? custodyOf(proposal.custody) : null;
     const receipt = key === 'member' || proposal.custody !== undefined ? null
-      : key === 'reserved' ? (isReservedReceipt(proposal.receipt) ? proposal.receipt : null) : receiptOf(proposal.receipt);
+      : key === 'reserved' ? (isReservedReceipt(proposal.receipt) ? proposal.receipt : null) : key === 'name' ? nameOf(proposal.receipt) : receiptOf(proposal.receipt);
     const evidence: IssuanceEvidence = custody ? { kind: 'custody-session', custody }
       : !receipt ? refuse('membership_connection_invalid')
-      : key === 'reserved' ? { kind: 'reserved-session', receipt } : { kind: 'mailbox-challenge', receipt };
+      : key === 'reserved' ? { kind: 'reserved-session', receipt } : key === 'name' ? { kind: 'name-ownership', receipt } : { kind: 'mailbox-challenge', receipt };
     if (typeof member !== 'string' || !/^0x(?!0{40}$)[0-9a-f]{40}$/.test(member) || member === owner || !hash(operation) ||
         !Number.isSafeInteger(observedAt) || !Number.isSafeInteger(expiresAt) || observedAt > at || expiresAt <= at ||
         (key === 'reserved' ? expiresAt !== observedAt + 300 : at - observedAt > 30 || expiresAt - observedAt > 300)) refuse('membership_connection_invalid');
@@ -300,7 +304,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const { connection, custody, slots } = found.d;
     // `custody` is the member row's evidence, as this read always returned it; `evidence` is any row's.
     return { type: found.key, connection, ...(custody ? { custody } : {}), evidence: evidenceOf(found.d)!,
-      reservation: { operation, issuer, policyDigest: found.t.policyDigest, slots }, credential: found.t.badge(connection, slots) };
+      reservation: { operation, issuer, policyDigest: found.t.policyDigest, slots }, credential: found.t.badge(connection, slots, evidenceOf(found.d)!) };
   }
 
   /** Keep the credential the runtime signed, if it is exactly the one these records require, then deliver it if it can be. */
@@ -314,7 +318,7 @@ export function createMembershipIssuance(options: MembershipIssuanceOptions) {
     const found = (await load(operation)) ?? refuse('membership_delivery_missing');
     await recheckReserved(found);
     const parts = credential.split('.');
-    const expected = found.t.badge(found.d.connection, found.d.slots);
+    const expected = found.t.badge(found.d.connection, found.d.slots, evidenceOf(found.d)!);
     if (parts.length !== 3 || digest(JSON.parse(new TextDecoder().decode(b64u(parts[1]!)))) !== digest(expected)) refuse('membership_credential_mismatch');
     if (found.d.signed) return deliver(found);
     {

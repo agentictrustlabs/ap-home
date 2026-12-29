@@ -15,7 +15,7 @@ import { StatusBadge } from '../../ui';
 import type { EstateCredentialsRead } from '../../home/estate-credentials-client';
 import { exportCredential } from '../../home/estate-membership-client';
 import {
-  CREDENTIAL_CARD_TEST_IDS, estateEmailCard, estateMemberCard, federationEmailCard, independentEmailLine, nameRegisteredCard,
+  CREDENTIAL_CARD_TEST_IDS, estateEmailCard, estateMemberCard, estateNameCard, federationEmailCard, independentEmailLine, nameRegisteredCard,
   type CredentialCard,
 } from '../../lib/credential-cards';
 import type { FederationParts } from './FederatedCredentials';
@@ -174,7 +174,7 @@ export function CredentialCards({ read, parts, token, estate, agentName, claimed
 
   // BEING ISSUED: ask again by itself, less and less often, and never from a hidden tab. Asking is the same idempotent
   // request; a credential appears here only once the runtime has verified and saved it.
-  const waiting = !!ready && [ready.member, ready.email].some((v) => !!v && v.pending === true && !v.held);
+  const waiting = !!ready && [ready.member, ready.email, ready.name].some((v) => !!v && v.pending === true && !v.held);
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   useEffect(() => {
@@ -203,7 +203,9 @@ export function CredentialCards({ read, parts, token, estate, agentName, claimed
   const ownEmail = !!block || !!ready?.emailOffered;
   const loading = !parts.view && parts.busy && !parts.notice;
   const email = ownEmail ? estateEmailCard(ready?.email ?? null, estate, block, ready?.issuanceUnavailable) : federationEmailCard(parts.view, loading);
-  const name = nameRegisteredCard(parts.view, { name: agentName, claimedName, working: parts.working, available: parts.available, loading });
+  // Where the estate attests its own registry's names, that is the one Name Registered; AP Commons is not asked.
+  const ownName = !!ready?.name;
+  const name = ready?.name ? estateNameCard(ready.name, estate, claimedName ?? agentName) : nameRegisteredCard(parts.view, { name: agentName, claimedName, working: parts.working, available: parts.available, loading });
   const second = ownEmail ? independentEmailLine(parts.view) : null;
   const checkAgain = (label = 'Check again') =>
     <BusyButton busy={asking} busyLabel="Checking…" style={btnSty} onClick={() => void ask()}>{label}</BusyButton>;
@@ -242,9 +244,13 @@ export function CredentialCards({ read, parts, token, estate, agentName, claimed
           {!ownEmail && !parts.notice && <div style={{ marginTop: 'var(--sp-3)', display: 'grid', gap: '1rem' }}>{parts.email}</div>}
         </Card>
 
-        <Card card={name} busy={parts.busy}>
-          {name.state === 'issued' && <Download read={() => exportCredential(token, NAME_FROM_COMMONS)} file="name-registered.vc.jwt" />}
-          {parts.notice
+        <Card card={name} busy={ownName ? asking : parts.busy}>
+          {name.state === 'issued' && <Download read={() => exportCredential(token, ownName ? 'name' : NAME_FROM_COMMONS)} file="name-registered.vc.jwt" />}
+          {ownName
+            ? name.state !== 'issued' && <div style={actions}>
+                {claimedName ?? agentName ? checkAgain(name.state === 'pending' || name.state === 'publishing' ? 'Check now' : undefined) : <a href="/naming" style={btnSty}>Choose a name</a>}
+              </div>
+            : parts.notice
             ? <div style={{ marginTop: 'var(--sp-3)' }}>{parts.notice}</div>
             : <div style={{ marginTop: 'var(--sp-3)', display: 'grid', gap: '1rem' }}>
                 {parts.status}

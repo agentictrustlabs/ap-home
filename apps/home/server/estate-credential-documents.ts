@@ -16,20 +16,20 @@
 // pin. `estateCredentialProfiles(origin)` below is the input for that release, so the two never disagree.
 import { PERSON_HOMES } from '@ap-home/shared/person-access';
 import { jcsCanonicalize } from '@agenticprimitives/types';
-import { ESTATE_CREDENTIAL_ROWS, estateCredentialType } from '../../agent-runtime/src/estate-credential-types';
+import { estateCredentialRowsAt, estateCredentialType } from '../../agent-runtime/src/estate-credential-types';
 
 type Bindings = Readonly<Record<string, string | undefined>>;
 const HEADERS = { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff' };
 
 /** The `{ definition, policy }` pairs of every row for this Home: what `prepareHomeCredentialRelease` signs. */
 export const estateCredentialProfiles = (homeOrigin: string) =>
-  ESTATE_CREDENTIAL_ROWS.map((row) => { const { definition, policy } = row.profile(homeOrigin); return { definition, policy }; });
+  estateCredentialRowsAt(homeOrigin).map((row) => { const { definition, policy } = row.profile(homeOrigin); return { definition, policy }; });
 
 /** Every document this Home serves for its rows, by path. Built from the row table and from nothing else. */
 export function estateCredentialDocuments(homeOrigin: string): ReadonlyMap<string, { body: string; type: string }> {
   const out = new Map<string, { body: string; type: string }>();
   const terms: Record<string, string> = {};
-  for (const row of ESTATE_CREDENTIAL_ROWS) {
+  for (const row of estateCredentialRowsAt(homeOrigin)) {
     const { schema, definition, policy, context } = row.profile(homeOrigin);
     const base = '/credentials/' + row.resource;
     out.set(base + '/subject.json', { body: jcsCanonicalize(schema), type: 'application/schema+json' });

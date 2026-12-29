@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { credentialDigestOf, credentialProfileDigests } from '@agenticprimitives/verifiable-credentials';
 import { reservedTerms } from '@ap-home/shared/person-access';
-import { ESTATE_CREDENTIAL_ROWS } from '../../agent-runtime/src/estate-credential-types';
+import { estateCredentialRowsAt } from '../../agent-runtime/src/estate-credential-types';
 import { estateCredentialDocuments, estateCredentialProfiles, onEstateCredentialDocumentGet } from './estate-credential-documents';
 import { prepareHomeCredentialRelease } from './credential-types';
 
@@ -11,8 +11,8 @@ const get = (path: string, init?: RequestInit, bindings = env) => onEstateCreden
 
 describe('the estate’s credential type documents at the Home’s origin', () => {
   it('serves every URL a row names, and each document hashes to the digest the row pins', async () => {
-    expect(ESTATE_CREDENTIAL_ROWS.length).toBeGreaterThanOrEqual(2);
-    for (const row of ESTATE_CREDENTIAL_ROWS) {
+    expect(estateCredentialRowsAt(origin).length).toBeGreaterThanOrEqual(2);
+    for (const row of estateCredentialRowsAt(origin)) {
       const { schema, definition, pins } = row.profile(origin);
       // The one URL the definition itself carries.
       expect(definition.jsonSchema.uri).toBe(origin + '/credentials/' + row.resource + '/subject.json');
@@ -52,7 +52,7 @@ describe('the estate’s credential type documents at the Home’s origin', () =
     }
   });
   it('serves the inline terms the email row’s credential names', async () => {
-    const context = ESTATE_CREDENTIAL_ROWS.find((row) => row.profile(origin).context)!.profile(origin).context!;
+    const context = estateCredentialRowsAt(origin).find((row) => row.profile(origin).context)!.profile(origin).context!;
     const terms = await get('/credentials/terms/v1');
     expect(terms.headers.get('content-type')).toBe('application/ld+json');
     expect((await terms.json())['@context']).toMatchObject(context);
@@ -61,7 +61,7 @@ describe('the estate’s credential type documents at the Home’s origin', () =
   it('gives the release tool the same pairs, so /types/<digest>.json can never disagree with these documents', () => {
     const profiles = estateCredentialProfiles(origin);
     const release = prepareHomeCredentialRelease({ estate: 'hope', origin, kid: 'catalog-1', nbf: 1, exp: 2, profiles }, credentialProfileDigests);
-    expect(release.pins.map((p) => p.policyDigest).sort()).toEqual(ESTATE_CREDENTIAL_ROWS.map((row) => row.profile(origin).pins.policyDigest).sort());
+    expect(release.pins.map((p) => p.policyDigest).sort()).toEqual(estateCredentialRowsAt(origin).map((row) => row.profile(origin).pins.policyDigest).sort());
   });
   it('serves the same bytes on a Home that states its address as an origin (one built outside Cloudflare)', async () => {
     const path = '/credentials/EstateMembership/1/subject.json';

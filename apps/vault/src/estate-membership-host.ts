@@ -25,7 +25,7 @@ import { createMembershipIssuance, membershipIssuanceEndpoint, type IssuanceEvid
 import { createScheduledPublication, type ScheduledPublicationOptions } from './issuer-scheduled-publication.js';
 import { approvedMembershipBadge, estateCredential, type KeptEstateBadge, type MembershipIssuerSettings } from '../../agent-runtime/src/estate-membership-issuer.js';
 import {
-  ESTATE_CREDENTIAL_TYPES, estateCredentialType, type EstateCredentialTypeRow, type EstateEvidencePorts, type VerifyMailboxReceipt,
+  ESTATE_CREDENTIAL_TYPES, estateCredentialKeysAt, estateCredentialType, type EstateCredentialTypeRow, type EstateEvidencePorts, type VerifyMailboxReceipt,
   type EstateIssuanceKey,
 } from '../../agent-runtime/src/estate-credential-types.js';
 
@@ -51,10 +51,12 @@ export interface MembershipHostAuthority extends IssuerActOptions, Pick<Schedule
   mailbox?: { audience: string; verifyMailboxReceipt: VerifyMailboxReceipt };
   /** Present only on the AP1 deployment that opts into the reserved policy. */
   reserved?: EstateEvidencePorts['reserved'];
+  /** The operator's own reading of the estate's name registry, on a Home whose estate attests names. */
+  ownsName?: EstateEvidencePorts['ownsName'];
 }
 
 export function estateMembershipHost(settings: MembershipIssuerSettings, authority: MembershipHostAuthority, callerSha256: string) {
-  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, reserved, begin, wait, ...status } = authority;
+  const { acceptMember, memberSettled, submit, observe, periodMs, publicKeyJwk, mailbox, reserved, ownsName, begin, wait, ...status } = authority;
   const issuer = settings.issuer.toLowerCase();
   if (status.profile.issuer.toLowerCase() !== issuer || status.profile.chainId !== settings.chainId || status.facets[0] !== settings.keyId)
     throw Error('membership_host_pins');
@@ -73,22 +75,27 @@ export function estateMembershipHost(settings: MembershipIssuerSettings, authori
       catch (e) { unread.add(connection.operation); throw e; }
     },
     ...(reserved ? { reserved } : {}),
+    ...(ownsName ? { ownsName: async (order, name) => {
+      try { return await ownsName(order, name); }
+      catch (e) { unread.add(connection.operation); throw e; }
+    } } : {}),
     ...(mailbox ? { mailbox: { origin: settings.homeOrigin, audience: mailbox.audience, verifyMailboxReceipt: mailbox.verifyMailboxReceipt, receipts: service.receipts } } : {}),
   });
   const entry = (row: EstateCredentialTypeRow): IssuanceType => ({
     policyDigest: row.profile(settings.homeOrigin).pins.policyDigest,
-    badge: (connection, slots) => estateCredential(row, settings, connection, slots),
+    badge: (connection, slots, evidence) => estateCredential(row, settings, connection, slots, evidence.kind === 'name-ownership' ? evidence.receipt : undefined),
     interval: row.interval,
     accept: async (connection, evidence) => await row.evidence({ estate: connection.estate, chainId: connection.chainId, member: connection.member,
       operation: connection.operation, observedAt: connection.observedAt, evidence }, evidencePorts(connection)) === true,
-    // Only deployed membership permits waiting for custody to become final.
-    ...(row.key === 'member' && memberSettled ? { notYet: async (connection: MembershipConnection) =>
+    // Custody and a name are read from the chain: a fact made seconds ago may only be waiting to become final.
+    ...((row.key === 'member' || row.key === 'name') && memberSettled ? { notYet: async (connection: MembershipConnection) =>
       unread.has(connection.operation) || await memberSettled(connection.member, connection.observedAt).catch(() => false) === false } : {}),
   });
   const service = createMembershipIssuance({
     acts, vault: status.vault, now: status.now, ...(begin ? { begin } : {}), ...(wait ? { wait } : {}),
     pins: { estate: settings.estate, chainId: settings.chainId, issuer, publicKeyJwk },
     types: { member: entry(ESTATE_CREDENTIAL_TYPES.member), ...(mailbox ? { email: entry(ESTATE_CREDENTIAL_TYPES.email) } : {}),
+      ...(ownsName && estateCredentialKeysAt(settings.homeOrigin).includes('name') ? { name: entry(ESTATE_CREDENTIAL_TYPES.name) } : {}),
       ...(reserved ? { reserved: entry(estateCredentialType('reserved')) } : {}) },
   });
   const publication = createScheduledPublication({

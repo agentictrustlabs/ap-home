@@ -17,10 +17,10 @@ import { wranglerVars } from '../estate-shape.mts';
 import { authorityConfig } from '../../apps/agent-runtime/src/evidence/authority.ts';
 import { estateEvidencePins } from '../../apps/agent-runtime/src/evidence/estate-evidence-broker.ts';
 import { buildIssuanceStanding, parseIssuanceStanding, standingPinsOf } from '../../apps/agent-runtime/src/evidence/issuance-standing.ts';
-import { ESTATE_CREDENTIAL_ROWS } from '../../apps/agent-runtime/src/estate-credential-types.ts';
+import { estateCredentialRowsAt } from '../../apps/agent-runtime/src/estate-credential-types.ts';
 import { mailboxReceiptPins } from '../../apps/agent-runtime/src/estate-mailbox-receipt.ts';
 import { estateIssuerFacet } from '../../apps/shared/src/estate-issuer.ts';
-import { ESTATE_ISSUER_CREDENTIAL_TYPES } from '../../apps/shared/src/estate-issuer-names.ts';
+import { estateIssuerCredentialTypes } from '../../apps/shared/src/estate-issuer-names.ts';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,9 +40,9 @@ const operatorJson = { observerId: 'eip155:3431798:' + hex('b'), commonsEpoch: '
   issuance: { vpcServiceId: '99999999-2222-4333-8444-555555555555', evidence } };
 const operator = parseOperatorIssuerPins(JSON.stringify(operatorJson));
 const facet = (suite: 'es256-vc-jose' | 'es256-sd-jwt') => ({ suite, akcsKeyId: listener[suite].akcsKeyId, attestation: hex('9', 64),
-  document: { facet: estateIssuerFacet({ agent, estate: ESTATE, suite, publicKeyJwk: listener[suite].publicKeyJwk, validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' } });
+  document: { facet: estateIssuerFacet({ homeOrigin: 'https://home.example', agent, estate: ESTATE, suite, publicKeyJwk: listener[suite].publicKeyJwk, validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' } });
 const issuer = { type: 'ap.estate-issuer.v1', statusMode: 'vault', agent, chainId: CHAIN, attestationRegistry: hex('d'), facets: [facet('es256-vc-jose'), facet('es256-sd-jwt')] };
-const types = ESTATE_CREDENTIAL_ROWS.map((row) => ({ typeId: row.typeId, ...row.profile(HOME).pins }));
+const types = estateCredentialRowsAt(HOME).map((row) => ({ typeId: row.typeId, ...row.profile(HOME).pins }));
 const built = buildIssuanceStanding({ issuer: agent as never, approver: keyA as never, homeOrigin: HOME, issuerKeyId: 'issuer-key:vc-jose:hope-connect-1', audience: evidence.audience, chainId: CHAIN,
   delegationManager: enforcers.delegationManager as never, enforcers: enforcers as never });
 const wire = JSON.parse(JSON.stringify(built.standing, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) as Record<string, unknown>;
@@ -82,8 +82,8 @@ test('the issuance steps are run by name only, each says what it changes, and ea
 test('the issuer over the listener’s keys: the facets are built from the pinned public keys, and the shared key service is never asked', () => {
   const l = listenerIssuerKeys(operator);
   assert.deepEqual(l.keys, { 'es256-vc-jose': listener['es256-vc-jose'].akcsKeyId, 'es256-sd-jwt': listener['es256-sd-jwt'].akcsKeyId });
-  const jose = estateIssuerFacet({ agent, estate: ESTATE, suite: 'es256-vc-jose', publicKeyJwk: l.jwks['es256-vc-jose'], validFrom: '2026-12-01T00:00:00.000Z' });
-  assert.deepEqual(jose.credentialTypes, [...ESTATE_ISSUER_CREDENTIAL_TYPES['es256-vc-jose']]);
+  const jose = estateIssuerFacet({ homeOrigin: 'https://home.example', agent, estate: ESTATE, suite: 'es256-vc-jose', publicKeyJwk: l.jwks['es256-vc-jose'], validFrom: '2026-12-01T00:00:00.000Z' });
+  assert.deepEqual(jose.credentialTypes, [...estateIssuerCredentialTypes(undefined)['es256-vc-jose']]);
   assert.equal(jose.keyId, 'issuer-key:vc-jose:hope-connect-1');
   // In the builder: with the operator's pins the step takes the listener branch before any key-service ceremony,
   // declares status mode vault, and sets no bootstrap caller.
@@ -157,7 +157,7 @@ test('one configuration is accepted by the authority and the approver, and names
   const config = authorityConfigOf(facts);
   const parsed = authorityConfig.parse(structuredClone(config));
   assert.equal(parsed.facets.length, 2);
-  assert.deepEqual(parsed.facets.map((f) => f.credentialType), ESTATE_CREDENTIAL_ROWS.map((r) => r.typeId));
+  assert.deepEqual(parsed.facets.map((f) => f.credentialType), estateCredentialRowsAt(HOME).map((r) => r.typeId));
   for (const f of parsed.facets) {
     assert.equal(f.keyId, 'issuer-key:vc-jose:hope-connect-1');
     assert.equal(f.akcsKeyId, listener['es256-vc-jose'].akcsKeyId, 'the issuing key is the listener’s');
@@ -255,12 +255,12 @@ test('a service binding is staged once in the estate’s own block, and one that
 
 test('types-export prints the definition digests the code checks at issuance, one per credential type', () => {
   const out = typesExport(types);
-  assert.deepEqual(out, ESTATE_CREDENTIAL_ROWS.map((row) => ({ credentialType: row.typeId, definition: row.profile(HOME).pins.definitionDigest })));
+  assert.deepEqual(out, estateCredentialRowsAt(HOME).map((row) => ({ credentialType: row.typeId, definition: row.profile(HOME).pins.definitionDigest })));
   assert.deepEqual(out.map((t) => t.credentialType), ['urn:ap:EstateMembership', 'urn:ap:EstateEmailVerified']);
   for (const t of out) assert.match(t.definition, /^0x[0-9a-f]{64}$/);
   assert.deepEqual(Object.keys(out[0]!), ['credentialType', 'definition']);
   // The digest is the Home origin's: another estate's file is another file.
-  assert.notDeepEqual(typesExport(ESTATE_CREDENTIAL_ROWS.map((row) => ({ typeId: row.typeId, ...row.profile('https://home.other.example').pins }))), out);
+  assert.notDeepEqual(typesExport(estateCredentialRowsAt('https://home.other.example').map((row) => ({ typeId: row.typeId, ...row.profile('https://home.other.example').pins }))), out);
 });
 
 test('issuer-pins: the authority block is the station’s own shape, and what the operator did not pin is a named hole', () => {

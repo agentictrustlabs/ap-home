@@ -11,7 +11,7 @@ import * as reader from '../src/private-agent-reader.js';
 import type { PrivateAgentReader } from '../src/private-agent-gate.js';
 import { ap1 } from '../src/private-agent-reader-ap1.js';
 import { decodeReserved, encodeReserved, reservedVerifier } from '../src/reserved-evidence.js';
-import { ESTATE_VC_FACET_CREDENTIAL_TYPES, estateCredentialType, type EstateEvidenceOrder } from '../src/estate-credential-types.js';
+import { estateVcFacetCredentialTypes, estateCredentialType, type EstateEvidenceOrder } from '../src/estate-credential-types.js';
 import { estateCredential } from '../src/estate-membership-issuer.js';
 import { signApprovedEstateBadge } from '../src/estate-badge-issue.js';
 import { authorityConfig, type EstateEvidenceRequest } from '../src/evidence/authority.js';
@@ -73,7 +73,7 @@ async function fixture() {
   const signingKey = LocalEs256Signer.generate();
   const { x, y } = signingKey.publicJwk();
   const publicKeyJwk = { kty: 'EC', crv: 'P-256', x: x!, y: y! };
-  const facet = { keyId, subjectAgent: issuer, suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES] };
+  const facet = { keyId, subjectAgent: issuer, suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...estateVcFacetCredentialTypes(undefined)] };
   const credentialType = 'urn:ap:EstateMembership';
   const v1 = { credentialType, akcsKeyId, badge: { estate, homeOrigin, publicKeyJwk, ...deployed.profile(homeOrigin).pins } };
   const v2 = { ...v1, profile: 'reserved' as const, standing: parent.pins, badge: { ...v1.badge, ...profile.pins } };

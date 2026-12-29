@@ -86,7 +86,7 @@ export function townChain(input: { chainId: number; issuer: Address; approved: R
     /** The estate issuer's public document over these keys, with each facet anchored on this chain. */
     async issuerDocument(estate: string, registry: Address, jwks: Record<'es256-vc-jose' | 'es256-sd-jwt', { kty: string; crv: string; x: string; y: string }>): Promise<string> {
       const facets = await Promise.all((['es256-vc-jose', 'es256-sd-jwt'] as const).map(async (suite, i) => {
-        const facet = estateIssuerFacet({ agent: input.issuer, estate, suite, publicKeyJwk: jwks[suite], validFrom: '2026-12-01T00:00:00.000Z' });
+        const facet = estateIssuerFacet({ homeOrigin: 'https://home.example', agent: input.issuer, estate, suite, publicKeyJwk: jwks[suite], validFrom: '2026-12-01T00:00:00.000Z' });
         const facetHash = await computeFacetHash(facet), digest = facetDigestOf(facetHash);
         const attestation = facetAnchor({ agent: input.issuer, facetDigest: digest, chainId: input.chainId, attestationRegistry: registry }).uid;
         rows.set(attestation.toLowerCase(), { uid: attestation, schemaId: ISSUER_FACET_SCHEMA_ID, credentialType: ISSUER_FACET_CREDENTIAL_TYPE, credentialHash: digest, refUID: zeroHash,

@@ -19,7 +19,7 @@
 import { associationAttestationDigest, computeAttestationUid, verifyAnchoredCredential, type AttestationReadClient } from '@agenticprimitives/attestations';
 import { computeFacetHash, issuerKeyFacetValidAt, verifyIssuerKeyBinding, type IssuerKeyFacetV1, type SignedIssuerKeyFacetV1 } from '@agenticprimitives/privacy-credentials';
 import { keccak256, toBytes, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
-import { ESTATE_ISSUER_CREDENTIAL_TYPES, ESTATE_ISSUER_SUITES, estateIssuerKeyId, type EstateIssuerSuite } from './estate-issuer-names';
+import { estateIssuerCredentialTypes, ESTATE_ISSUER_SUITES, estateIssuerKeyId, type EstateIssuerSuite } from './estate-issuer-names';
 
 export * from './estate-issuer-names';
 
@@ -30,7 +30,7 @@ const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
 /** The facet document — public members only. `validFrom` is the build's, kept with the facet so a re-run rebuilds
  *  the SAME document (and so the same digest, the same anchor). */
-export function estateIssuerFacet(input: { agent: string; estate: string; suite: EstateIssuerSuite; publicKeyJwk: { kty: string; crv: string; x: string; y: string }; validFrom: string }): IssuerKeyFacetV1 {
+export function estateIssuerFacet(input: { homeOrigin: string; agent: string; estate: string; suite: EstateIssuerSuite; publicKeyJwk: { kty: string; crv: string; x: string; y: string }; validFrom: string }): IssuerKeyFacetV1 {
   if (!ADDRESS_RE.test(input.agent)) throw new Error('the issuer is an address');
   const { kty, crv, x, y } = input.publicKeyJwk;
   if (kty !== 'EC' || crv !== 'P-256' || !/^[A-Za-z0-9_-]{43}$/.test(x) || !/^[A-Za-z0-9_-]{43}$/.test(y)) throw new Error('an issuing key is a P-256 public JWK');
@@ -42,7 +42,7 @@ export function estateIssuerFacet(input: { agent: string; estate: string; suite:
     // The pinned type names the suites 304 shipped; `es256-vc-jose` is spec 461 W1's addition to the same enum.
     suite: input.suite as IssuerKeyFacetV1['suite'],
     publicKeyJwk: { kty, crv, x, y },
-    credentialTypes: [...ESTATE_ISSUER_CREDENTIAL_TYPES[input.suite]],
+    credentialTypes: [...estateIssuerCredentialTypes(input.homeOrigin)[input.suite]],
     validFrom: input.validFrom,
   };
 }

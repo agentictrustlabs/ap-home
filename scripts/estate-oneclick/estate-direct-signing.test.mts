@@ -17,7 +17,7 @@ import { issuanceApproverNames } from './kms.mts';
 import { estateSignerConfig } from '../../apps/agent-runtime/src/evidence/estate-signer.ts';
 import { releaseKeyId, releaseSignerConfig } from '../../apps/agent-runtime/src/evidence/release-signer.ts';
 import { buildIssuanceStanding } from '../../apps/agent-runtime/src/evidence/issuance-standing.ts';
-import { ESTATE_CREDENTIAL_ROWS } from '../../apps/agent-runtime/src/estate-credential-types.ts';
+import { estateCredentialRowsAt } from '../../apps/agent-runtime/src/estate-credential-types.ts';
 import { estateIssuerFacet } from '../../apps/shared/src/estate-issuer.ts';
 
 const hex = (c: string, n = 40) => '0x' + c.repeat(n);
@@ -41,9 +41,9 @@ const operatorJson = { observerId: 'eip155:3431798:' + hex('b'), commonsEpoch: '
   direct: { tenantId: TENANT, release: releasePins } };
 const operator = parseOperatorIssuerPins(JSON.stringify(operatorJson));
 const facet = (suite: 'es256-vc-jose' | 'es256-sd-jwt') => ({ suite, akcsKeyId: keys[suite].akcsKeyId, attestation: hex('9', 64),
-  document: { facet: estateIssuerFacet({ agent, estate: ESTATE, suite, publicKeyJwk: keys[suite].publicKeyJwk, validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' } });
+  document: { facet: estateIssuerFacet({ homeOrigin: 'https://home.example', agent, estate: ESTATE, suite, publicKeyJwk: keys[suite].publicKeyJwk, validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' } });
 const issuer = { type: 'ap.estate-issuer.v1', statusMode: 'vault', agent, chainId: CHAIN, attestationRegistry: hex('d'), facets: [facet('es256-vc-jose'), facet('es256-sd-jwt')] };
-const types = ESTATE_CREDENTIAL_ROWS.map((row) => ({ typeId: row.typeId, ...row.profile(HOME).pins }));
+const types = estateCredentialRowsAt(HOME).map((row) => ({ typeId: row.typeId, ...row.profile(HOME).pins }));
 const FACETS = ['issuer-key:vc-jose:hope-connect-1', 'issuer-key:sd-jwt:hope-connect-1'] as const, PUBLICATION = 'issuer-publication:hope-connect-1';
 const built = buildIssuanceStanding({ issuer: agent as never, approver: keyA as never, homeOrigin: HOME, issuerKeyId: FACETS[0], audience: evidence.audience, chainId: CHAIN,
   delegationManager: enforcers.delegationManager as never, enforcers: enforcers as never });
@@ -168,7 +168,7 @@ test('the signer’s settings: one configuration its Worker parses, on the share
 
 test('the release signer’s record: public, one row per estate, and its process parses the configuration made from it', async () => {
   const f = signerFacts();
-  const signed = ESTATE_CREDENTIAL_ROWS.map((r) => r.signedType);
+  const signed = estateCredentialRowsAt(HOME).map((r) => r.signedType);
   const row = releaseRowOf(f, sha('9'), signed);
   assert.deepEqual(row, { estate: ESTATE, tokenHash: sha('9'), validFrom: record.callers!.validFrom, expiresAt: record.callers!.expiresAt,
     issuance: { subject: agent, issuerKeyId: FACETS[0], credentialTypes: signed },
@@ -356,7 +356,7 @@ const directOnly = parseOperatorIssuerPins(JSON.stringify({ ...operatorJson,
   publication: { ...operatorJson.publication, vpcServiceId: undefined }, issuance: { evidence } }));
 const installed = { ...record, signer: { worker: signerNames(ESTATE).worker, tenantId: TENANT, callers: signerNames(ESTATE).callers, release: RELEASE_VPC } };
 const initial = { operator: directOnly, issuer: agent, chainId: CHAIN, now: NOW, hostConfigured: false, authorityConfigured: false,
-  release: withReleaseRow(release, releaseRowOf(signerFacts(), sha('9'), ESTATE_CREDENTIAL_ROWS.map((r) => r.signedType))) };
+  release: withReleaseRow(release, releaseRowOf(signerFacts(), sha('9'), estateCredentialRowsAt(HOME).map((r) => r.signedType))) };
 
 test('a first direct route records the signer before the issuer host or authority exists', () => {
   const next = initialDirectRecord(installed, initial);

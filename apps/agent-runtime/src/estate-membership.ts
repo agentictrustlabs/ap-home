@@ -101,7 +101,7 @@ export const createMembershipVerifier = (opts: MembershipVerifierOptions) => cre
 
 /** The holder's record of one row. `type` is the row's `holderRecordType`; the member row's is the first below. */
 export interface MembershipRecordV1 {
-  type: 'ap.home-estate-membership.v1' | 'ap.home-estate-email.v1';
+  type: 'ap.home-estate-membership.v1' | 'ap.home-estate-email.v1' | 'ap.home-estate-name.v1';
   revision: number;
   /** The holder: `eip155:<chain>:<agent>`. */
   subject: string;
@@ -142,8 +142,9 @@ export async function membershipView(
   if (!record?.held) return { held: false };
   const standing = await verify(record.held.credential, expected);
   if (standing === 'unknown') return { held: true, standing };
-  const body = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(record.held.credential.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))) as { validFrom: string; validUntil: string };
-  return { held: true, standing, issuer: expected.issuerDid, validFrom: body.validFrom, validUntil: body.validUntil };
+  const body = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(record.held.credential.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))) as { validFrom: string; validUntil: string ; credentialSubject?: { name?: string } };
+  return { held: true, standing, issuer: expected.issuerDid, validFrom: body.validFrom, validUntil: body.validUntil,
+    ...(row.key === 'name' && body.credentialSubject?.name ? { name: body.credentialSubject.name } : {}) };
 }
 
 /**

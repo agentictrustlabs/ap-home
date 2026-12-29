@@ -16,7 +16,7 @@ import { reservedVerifier } from '../reserved-evidence.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { ACCOUNT_EMAIL_URLS, accountEmailSign, type SignerWiring } from '../account-email/workers.js';
 import { createEstateSigner, estateSignerConfig, keyServiceSigner, signerLedger, STATUS_READ, type SignerSql } from './estate-signer.js';
-import { custodyAtVerifiedHead, operatorChain, type OperatorChainEnv } from './operator-chain.js';
+import { custodyAtVerifiedHead, nameAtVerifiedHead, operatorChain, type OperatorChainEnv } from './operator-chain.js';
 import { releaseClient, type ReleaseBinding } from './release-signer.js';
 
 interface ObjectNamespace { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } }
@@ -44,7 +44,7 @@ export function estateSignerOf(env: EstateSignerEnv, sql: SignerSql, now: () => 
     now, ledger: signerLedger(sql, config.publication.pins.estate, () => Math.floor(now() / 1000)),
     sign: keyServiceSigner(config.kms.baseUrl, tokens as never),
     release: releaseClient(env.RELEASE_SIGNER, env.RELEASE_TOKEN?.trim()),
-    custodies: custodyAtVerifiedHead(chain),
+    custodies: custodyAtVerifiedHead(chain), ownsName: nameAtVerifiedHead(chain),
     reserved: order => reservedVerifier(env)(order),
     readCommitment: ({ resolver, issuer, predicate }) => chain().readAtHead<`0x${string}`>({ address: resolver, abi: STATUS_READ, functionName: 'getBytes32Property', args: [issuer, predicate] }),
   });

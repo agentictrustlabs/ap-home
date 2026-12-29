@@ -105,6 +105,7 @@ export function approverKeySigner(env: Pick<EstateApproverEnv, 'AKCS_BASE_URL' |
 export interface EstateApproverOverrides {
   now?(): number;
   custodies?: NonNullable<EstateEvidencePorts['custodies']>;
+  ownsName?: NonNullable<EstateEvidencePorts['ownsName']>;
   reserved?: EstateEvidencePorts['reserved'];
   facet?(order: EstateBadgeOrder): Promise<VcJwtIssuerFacet | null>;
   sign?(digest: Hex): Promise<Hex>;
@@ -158,7 +159,7 @@ export function estateApproverPorts(env: EstateApproverEnv, over: EstateApprover
       const chainRead = Promise.all([new Promise<void>((done) => { connectionRead = done; }), new Promise<void>((done) => { facetRead = done; })]);
       // The exit comparison starts when both have made their last chain read, beside the badge the host then builds.
       const settled = chainRead.then(() => stages.time('exit', () => head.settled()));
-      const reads = estateApproverReads(host, { custodies: over.custodies ?? head.custodies, now, ...(mailbox ? { mailbox } : {}),
+      const reads = estateApproverReads(host, { custodies: over.custodies ?? head.custodies, ownsName: over.ownsName ?? head.ownsName, now, ...(mailbox ? { mailbox } : {}),
         reserved: over.reserved ?? (order => reservedVerifier(env)(order)),
         facet: (order) => stages.time('facet', () => facet(order)).finally(facetRead) });
       return {

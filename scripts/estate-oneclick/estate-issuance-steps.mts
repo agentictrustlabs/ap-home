@@ -15,7 +15,7 @@
 // the issuer actor, the callers' validity window, S, and the mailbox receipt key's public half. Every token is in the
 // estate's custody file or a Worker secret; a plan carries digests only.
 import { bareBlock } from './estate-membership.mts';
-import { ESTATE_ISSUER_CREDENTIAL_TYPES, estateIssuerKeyId } from '../../apps/shared/src/estate-issuer-names.ts';
+import { estateIssuerCredentialTypes, estateIssuerKeyId } from '../../apps/shared/src/estate-issuer-names.ts';
 import type { OperatorIssuerPins, StatusKeyPin } from './estate-issuer-steps.mts';
 
 export const ESTATE_ISSUANCE_STEPS = ['issuance-approver', 'issuance-standing', 'reserved-standing', 'mailbox-challenge', 'issuance-workers', 'types-export', 'issuer-pins'] as const;
@@ -188,7 +188,7 @@ function joseOf(f: IssuanceFacts) {
   const jose = f.issuer?.facets?.find((x) => x.suite === 'es256-vc-jose');
   need(ADDRESS.test(agent) && f.issuer!.chainId === f.chainId && jose?.akcsKeyId && jose.document.facet.keyId === estateIssuerKeyId(f.estate, 'es256-vc-jose') && point(jose.document.facet.publicKeyJwk),
     'the issuer is not declared yet: run the issuer step first');
-  const want = ESTATE_ISSUER_CREDENTIAL_TYPES['es256-vc-jose'], have = jose!.document.facet.credentialTypes ?? [];
+  const want = estateIssuerCredentialTypes(f.homeOrigin)['es256-vc-jose'], have = jose!.document.facet.credentialTypes ?? [];
   need(have.length === want.length && want.every((t, i) => have[i] === t), 'the issuer\'s vc+jwt facet does not name every credential type: run issuer-types first');
   return { agent, keyId: jose!.document.facet.keyId!, akcsKeyId: jose!.akcsKeyId!, publicKeyJwk: jose!.document.facet.publicKeyJwk as unknown as Jwk };
 }

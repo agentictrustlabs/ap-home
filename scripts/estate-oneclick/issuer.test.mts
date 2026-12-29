@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { HOSTED_STEPS, OWN_STEPS } from './plan.mts';
 import { commands, ensureIssuerVault, issuerBindRefusal, needsUnseal, ISSUER_KEY_SUFFIXES, type CvmRun } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type IssuerObserved } from './issuer.mts';
-import { ESTATE_ISSUER_CREDENTIAL_TYPES, estateIssuerKeyId, estateIssuerKeyName, parseStatusPath, statusListDue, statusListUrl, STATUS_LIST_VALIDITY_MS } from '../../apps/shared/src/estate-issuer-names.ts';
+import { estateIssuerCredentialTypes, estateIssuerKeyId, estateIssuerKeyName, parseStatusPath, statusListDue, statusListUrl, STATUS_LIST_VALIDITY_MS } from '../../apps/shared/src/estate-issuer-names.ts';
 
 const kms = { resourceGroup: 'rg', vm: 'vm', config: '/etc/akcs.toml', envFile: '/etc/akcs.env', issuer: 'https://kms.example', signingKey: '/k', kid: 'kid', audience: 'aud', tokenTtlSecs: 60, runtimeSigningPurposes: 'EIP712' } as never;
 
@@ -167,7 +167,7 @@ test('the builder\'s step publishes no raw key: the issuer token goes to a Worke
 });
 
 test('Connect is local only and its caller cannot issue credentials', () => {
-  assert.deepEqual(ESTATE_ISSUER_CREDENTIAL_TYPES['es256-sd-jwt'], ['demo-person', 'email-connected']);
+  assert.deepEqual(estateIssuerCredentialTypes(undefined)['es256-sd-jwt'], ['demo-person', 'email-connected']);
   for (const purposes of [[], ['ES256_STATUS_SHA256','ES256_ISSUE_SHA256'], ['*']]) {
     const f = fakeCvm({ purposes });
     assert.equal(ensureIssuerVault(f.run, kms, 'e1', label).caller, false);

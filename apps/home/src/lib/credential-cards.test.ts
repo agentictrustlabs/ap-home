@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { JourneyView } from '@ap-home/shared/federated-home';
 import {
-  CREDENTIAL_CARD_TEST_IDS, credentialDay, estateEmailCard, estateMemberCard, federationEmailCard, independentEmailLine, nameRegisteredCard,
+  CREDENTIAL_CARD_TEST_IDS, credentialDay, estateEmailCard, estateMemberCard, estateNameCard, federationEmailCard, independentEmailLine, nameRegisteredCard,
 } from './credential-cards';
 
 const valid = { held: true, standing: 'valid' as const, issuer: 'did:web:home.example:a:0x1', validFrom: '2026-12-25T10:00:00.000Z', validUntil: '2027-12-25T10:00:00.000Z' };
@@ -131,4 +131,17 @@ it('does not ask the person to prove their email again while the issuer is unava
     expect(render(valid, 'Hope', null, true).state).toBe('issued');
     expect(render({ held: false, pending: true }, 'Hope', null, true).state).toBe('pending');
   }
+});
+
+describe('Name Registered from the estate itself', () => {
+  it('names the credential’s own name and the estate as its issuer', () => {
+    const card = estateNameCard({ held: true, standing: 'valid', validFrom: '2026-12-28T00:00:00Z', validUntil: '2027-01-04T00:00:00Z', name: 'ruth-2.me' }, 'Hope', 'later.me');
+    expect(card).toMatchObject({ title: 'Name Registered', state: 'issued', says: 'Your agent owns the name ruth-2.me.' });
+    expect(JSON.stringify(card)).toContain('Hope');
+    expect(JSON.stringify(card)).not.toContain('AP Commons');
+  });
+  it('asks an agent with no name to choose one, and lets a named agent ask again', () => {
+    expect(JSON.stringify(estateNameCard({ held: false }, 'Hope'))).toContain('Choose a name');
+    expect(JSON.stringify(estateNameCard({ held: false }, 'Hope', 'ruth-2.me'))).toContain('ask again');
+  });
 });

@@ -53,7 +53,7 @@ import { mapStorage } from './helpers/object-storage';
 import { townChain, type TownWorker } from './helpers/town-chain-fake';
 import { custodyAtVerifiedHead, operatorChain } from '../src/evidence/operator-chain';
 import {
-  ESTATE_CREDENTIAL_TYPES, ESTATE_VC_FACET_CREDENTIAL_TYPES, type EstateCredentialTypeRow, type VerifyMailboxReceipt,
+  ESTATE_CREDENTIAL_TYPES, estateVcFacetCredentialTypes, type EstateCredentialTypeRow, type VerifyMailboxReceipt,
 } from '../src/estate-credential-types';
 import type { EstateCredentialResults, MembershipExport, MembershipView } from '@ap-home/shared/estate-membership';
 
@@ -119,7 +119,7 @@ async function world(options: { runtimeName?: string; mailbox?: boolean; town?: 
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', keys.publicKey) as { kty: 'EC'; crv: 'P-256'; x: string; y: string };
   const publicKeyJwk = { kty, crv, x, y };
-  const facet: VcJwtIssuerFacet = { subjectAgent: owner, keyId: facets[0], suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES] } as never;
+  const facet: VcJwtIssuerFacet = { subjectAgent: owner, keyId: facets[0], suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...estateVcFacetCredentialTypes(undefined)] } as never;
   const signer: IssueVcJwtOptions['signer'] = { alg: 'ES256',
     sign: async (bytes) => new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes as BufferSource)) };
 
@@ -264,7 +264,7 @@ async function world(options: { runtimeName?: string; mailbox?: boolean; town?: 
     now: () => time, harness, facet: async () => facet, sign });
 
   // The holder's side: the Home's own verifier per row, and her vault as a map of record key → record.
-  const listFacet = { ...facet, credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES, 'BitstringStatusListCredential'] } as VcJwtIssuerFacet;
+  const listFacet = { ...facet, credentialTypes: [...estateVcFacetCredentialTypes(undefined), 'BitstringStatusListCredential'] } as VcJwtIssuerFacet;
   const iso = (s: number) => new Date(time + s * 1000).toISOString();
   const accreditedFor: string[] = [];
   const credentialCheck = (row: EstateCredentialTypeRow) => createEstateCredentialVerifier(row, {

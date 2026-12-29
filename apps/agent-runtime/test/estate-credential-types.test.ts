@@ -7,10 +7,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   bitstringStatusEntries, checkIssuanceProfile, credentialDigestOf, credentialProfileDigests, isCredentialTypeDefinitionV1,
 } from '@agenticprimitives/verifiable-credentials';
-import { ESTATE_ISSUER_CREDENTIAL_TYPES } from '@ap-home/shared/estate-issuer-names';
+import { nameOwnedNow } from '../src/evidence/operator-chain';
+import { estateIssuerCredentialTypes } from '@ap-home/shared/estate-issuer-names';
 import { APP_CREDENTIAL_SCOPES } from '@ap-home/shared';
 import {
-  ESTATE_CREDENTIAL_ROWS, ESTATE_CREDENTIAL_TYPES, ESTATE_VC_FACET_CREDENTIAL_TYPES, estateCredentialTypeById,
+  ESTATE_CREDENTIAL_ROWS, ESTATE_CREDENTIAL_TYPES, estateCredentialKeysAt, estateCredentialRowsAt, estateVcFacetCredentialTypes, estateCredentialTypeById,
   type EstateEvidenceOrder, type EstateEvidencePorts, type MailboxReceiptLedger,
 } from '../src/estate-credential-types';
 import { estateCredential, membershipBadge, type MembershipIssuerSettings } from '../src/estate-membership-issuer';
@@ -26,6 +27,8 @@ const golden = JSON.parse(readFileSync(new URL('./fixtures/estate-member-golden.
 };
 const hex = (c: string, n = 40) => ('0x' + c.repeat(n)) as `0x${string}`;
 const { member, email } = ESTATE_CREDENTIAL_TYPES;
+
+const FAITHNET = 'https://www.faithnet.me';
 
 describe('GOLDEN: the member credential is unchanged by the table', () => {
   it('the member row builds the same schema, definition, policy, digests and unsigned credential bytes as before', () => {
@@ -64,28 +67,84 @@ describe('GOLDEN: the member credential is unchanged by the table', () => {
 describe('the table', () => {
   it('is frozen, keyed by type, and finds a row by its type id', () => {
     expect(Object.isFrozen(ESTATE_CREDENTIAL_TYPES) && Object.isFrozen(member) && Object.isFrozen(email)).toBe(true);
-    expect(ESTATE_CREDENTIAL_ROWS.map((r) => r.key)).toEqual(['member', 'email']);
+    expect(ESTATE_CREDENTIAL_ROWS.map((r) => r.key)).toEqual(['member', 'email', 'name']);
     expect(estateCredentialTypeById('urn:ap:EstateMembership')).toBe(member);
     expect(estateCredentialTypeById('urn:ap:EstateEmailVerified')).toBe(email);
     expect(estateCredentialTypeById('OpenBadgeCredential')).toBeNull();
-    expect(new Set(ESTATE_CREDENTIAL_ROWS.map((r) => r.holderRecord)).size).toBe(2);
-    expect(new Set(ESTATE_CREDENTIAL_ROWS.map((r) => r.profile('https://home.example').pins.policyDigest)).size).toBe(2);
+    expect(new Set(ESTATE_CREDENTIAL_ROWS.map((r) => r.holderRecord)).size).toBe(3);
+    expect(new Set(ESTATE_CREDENTIAL_ROWS.map((r) => r.profile('https://home.example').pins.policyDigest)).size).toBe(3);
   });
-  it('the vc+jwt facet names both types, so a facet anchored once covers both', () => {
-    expect(ESTATE_VC_FACET_CREDENTIAL_TYPES).toEqual(['OpenBadgeCredential', 'urn:ap:EstateMembership', 'urn:ap:EstateEmailVerified']);
-    expect(ESTATE_ISSUER_CREDENTIAL_TYPES['es256-vc-jose']).toBe(ESTATE_VC_FACET_CREDENTIAL_TYPES);
-    for (const row of ESTATE_CREDENTIAL_ROWS) {
-      expect(row.facetCredentialTypes.every((t) => ESTATE_VC_FACET_CREDENTIAL_TYPES.includes(t))).toBe(true);
+  it('the vc+jwt facet names every type its Home issues, so a facet anchored once covers them', () => {
+    expect(estateVcFacetCredentialTypes(undefined)).toEqual(['OpenBadgeCredential', 'urn:ap:EstateMembership', 'urn:ap:EstateEmailVerified']);
+    expect(estateIssuerCredentialTypes(undefined)['es256-vc-jose']).toEqual(estateVcFacetCredentialTypes(undefined));
+    for (const home of ['https://home.example', FAITHNET]) for (const row of estateCredentialRowsAt(home)) {
+      expect(row.facetCredentialTypes.every((t) => estateVcFacetCredentialTypes(home).includes(t))).toBe(true);
       // Core signs a credential only when every type beyond VerifiableCredential is in the facet's list.
-      expect(row.vcTypes.every((t) => ESTATE_VC_FACET_CREDENTIAL_TYPES.includes(t))).toBe(true);
+      expect(row.vcTypes.every((t) => estateVcFacetCredentialTypes(home).includes(t))).toBe(true);
     }
   });
   it('each holder record has its own additive grant scope, and none is required', () => {
-    for (const row of ESTATE_CREDENTIAL_ROWS) {
+    for (const row of [member, email]) {
       expect(APP_CREDENTIAL_SCOPES as readonly string[]).toContain('vault:' + row.holderRecord);
       expect(REQUIRED_SCOPES as readonly string[]).not.toContain('vault:' + row.holderRecord);
     }
     expect('vault:' + email.holderRecord).toBe('vault:credential.estate-email:home');
+  });
+});
+
+describe('the name row', () => {
+  const name = ESTATE_CREDENTIAL_TYPES.name;
+  const input = { homeOrigin: FAITHNET, issuerDid: 'did:web:www.faithnet.me:a:' + hex('1'), estateName: 'Faithnet', chainId: 34348, member: hex('2'),
+    id: 'ec1b52fd-a4ab-46d3-b205-95fc4ec8a708', from: 1_800_000_000, name: 'ruth-2.me',
+    credentialStatus: bitstringStatusEntries({ index: 7, revocationList: FAITHNET + '/status/k/revocation/0', suspensionList: FAITHNET + '/status/k/suspension/0' }) };
+  it('is issued only by a Home with a registry row; every other Home keeps exactly the two types it had', () => {
+    expect(estateCredentialRowsAt(FAITHNET).map((r) => r.key)).toEqual(['member', 'email', 'name']);
+    expect(estateVcFacetCredentialTypes(FAITHNET)).toEqual(['OpenBadgeCredential', 'urn:ap:EstateMembership', 'urn:ap:EstateEmailVerified', 'urn:ap:EstateNameRegistered']);
+    for (const other of [undefined, 'https://home.example', 'https://ap1-estate.agenticprimitives.net', FAITHNET + '/']) {
+      expect(estateCredentialKeysAt(other)).toEqual(['member', 'email']);
+      expect(estateVcFacetCredentialTypes(other)).toEqual(['OpenBadgeCredential', 'urn:ap:EstateMembership', 'urn:ap:EstateEmailVerified']);
+    }
+  });
+  it('is kept beside received credentials, which every grant already covers', () => {
+    expect(name.holderRecord.startsWith('credential.received:')).toBe(true);
+    expect(APP_CREDENTIAL_SCOPES as readonly string[]).toContain('vault:credential.received:*');
+  });
+  it('states one name for seven days, and is recognised only as exactly that document', () => {
+    const vc = name.build(input);
+    expect(vc).toMatchObject({ type: ['VerifiableCredential', 'urn:ap:EstateNameRegistered'], credentialSubject: { name: 'ruth-2.me' }, holder: 'eip155:34348:' + hex('2') });
+    const at = name.interval(vc)!;
+    expect(at.until - at.from).toBe(7 * 86_400);
+    expect(name.matches(vc, input)).toBe(true);
+    expect(name.matches(vc, { ...input, member: hex('3') })).toBe(false);
+    expect(name.matches({ ...vc, credentialSubject: { name: 'ruth-2.me', admin: true } }, input)).toBe(false);
+    expect(email.matches(vc, input)).toBe(false);
+    for (const bad of [undefined, '', 'ruth.org', 'a.b.me', 'Ruth.me', '-ruth.me', '.me']) expect(() => name.build({ ...input, name: bad })).toThrow();
+  });
+  it('is issued only on this layer\'s own reading of the registry', async () => {
+    const order = { estate: 'faithnet', chainId: 34348, member: hex('2'), operation: '0x' + '4'.repeat(64), observedAt: 1_800_000_000, evidence: { kind: 'name-ownership', receipt: 'ruth-2.me' } };
+    const asked: unknown[] = [];
+    const ports = { now: () => 1_800_000_001, ownsName: async (o: { member: string }, n: string) => { asked.push([o.member, n]); return true; } };
+    expect(await name.evidence(order, ports)).toBe(true);
+    expect(asked).toEqual([[hex('2'), 'ruth-2.me']]);
+    expect(await name.evidence(order, { now: ports.now })).toEqual({ refused: 'name_reader_absent' });
+    expect(await name.evidence(order, { ...ports, ownsName: async () => false })).toEqual({ refused: 'name_not_owned' });
+    expect(await name.evidence(order, { ...ports, ownsName: async () => { throw Error('rpc'); } })).toEqual({ refused: 'name_check_failed' });
+    for (const evidence of [{ kind: 'mailbox-challenge', receipt: 'ruth-2.me' }, { kind: 'name-ownership', receipt: 'ruth.org' }, null])
+      expect(await name.evidence({ ...order, evidence }, ports)).toEqual({ refused: 'name_evidence_missing' });
+  });
+  it('asks the estate\'s own registry, for the owner and the expiry', async () => {
+    const calls: { address: string; functionName: string }[] = [];
+    const chain = (owner: string, expired: unknown) => async (c: { address: string; functionName: string }) => { calls.push(c); return c.functionName === 'owner' ? owner : expired; };
+    const who = { estate: 'faithnet', chainId: 34348, member: hex('a') };
+    expect(await nameOwnedNow(chain(hex('A'), false) as never, who, 'ruth-2.me')).toBe(true);
+    expect(calls.map((c) => [c.address, c.functionName])).toEqual([['0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC', 'owner'], ['0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC', 'isExpired']]);
+    expect(await nameOwnedNow(chain(hex('b'), false) as never, who, 'ruth-2.me')).toBe(false);
+    expect(await nameOwnedNow(chain(hex('a'), true) as never, who, 'ruth-2.me')).toBe(false);
+    expect(await nameOwnedNow(chain(hex('a'), undefined) as never, who, 'ruth-2.me')).toBe(false);
+    calls.length = 0;
+    expect(await nameOwnedNow(chain(hex('a'), false) as never, { ...who, chainId: 3432073 }, 'ruth-2.me')).toBe(false);
+    expect(await nameOwnedNow(chain(hex('a'), false) as never, who, 'ruth-2.org')).toBe(false);
+    expect(calls).toEqual([]);
   });
 });
 

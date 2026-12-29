@@ -29,7 +29,7 @@ import {
   deriveFromStanding, hashDelegation, isStandingWire, issuanceNeed, signedStandingWire,
   type Delegation, type EnforcerAddresses, type IssuanceStandingPins, type IssuanceStepV1, type IssuanceTypePin, type StandingWireV1,
 } from '@agenticprimitives/delegation';
-import { ESTATE_CREDENTIAL_ROWS, estateCredentialType } from '../estate-credential-types.js';
+import { estateCredentialRowsAt, estateCredentialType } from '../estate-credential-types.js';
 
 export const ISSUANCE_STANDING_TEMPLATE = 'estate-issuance';
 /** How long a standing issuance wire runs. Issue a new one, with new pins, before it ends. */
@@ -45,14 +45,14 @@ const ACCOUNT_DIGEST_ABI = [
 const isAddress = (v: unknown): v is Address => typeof v === 'string' && /^0x(?!0{40}$)[0-9a-fA-F]{40}$/.test(v);
 const isDigest = (v: unknown): v is Hex => typeof v === 'string' && /^0x(?!0{64}$)[0-9a-f]{64}$/.test(v);
 
-/** The two rows of the estate's table as a standing wire names them, for one Home origin. */
+/** The rows this Home's estate issues as a standing wire names them, for one Home origin. */
 export function estateIssuanceScope(homeOrigin: string): { types: IssuanceTypePin[]; ruleIds: string[] } {
   return {
-    types: ESTATE_CREDENTIAL_ROWS.map((row) => {
+    types: estateCredentialRowsAt(homeOrigin).map((row) => {
       const { definitionDigest, policyDigest } = row.profile(homeOrigin).pins;
       return { credentialTypeDigest: definitionDigest, policyDigest };
     }),
-    ruleIds: ESTATE_CREDENTIAL_ROWS.map((row) => row.ruleId),
+    ruleIds: estateCredentialRowsAt(homeOrigin).map((row) => row.ruleId),
   };
 }
 

@@ -15,6 +15,7 @@
 //   connect, no receipt                 types ['member','email']                 → Estate Member; Email Verified is
 //                                       (a passkey sign-in, or 300 s have passed)  reported as it is held, not asked for
 //   the estate does not issue email     types ['member']                         → exactly the request the page made before
+//   the estate attests its own names    'name' is added                          → Name Registered, from the registry itself
 //
 // `ESTATE_EMAIL_CREDENTIAL` is the switch for the email type. It is off unless it says `true`, and it also needs the
 // mailbox challenge binding and its four pins: a Home whose sign-in code is still made on this server has no receipt
@@ -27,6 +28,7 @@
 //
 // Never log the receipt.
 import { importJwks } from '@agenticprimitives/connect';
+import { estateCredentialKeysAt } from '@ap-home/shared/estate-credential-types';
 import type { MembershipStanding, MembershipView } from '@ap-home/shared/estate-membership';
 import { isMailboxReceiptPayload, receiptAgent } from '@ap-home/shared/mailbox-receipt';
 import { verifySession } from '../_lib/home-session';
@@ -93,6 +95,7 @@ function viewOf(v: unknown): MembershipView | null {
     ...(typeof r.issuer === 'string' && r.issuer.length <= 256 ? { issuer: r.issuer } : {}),
     ...(isoTime(r.validFrom) ? { validFrom: r.validFrom } : {}),
     ...(isoTime(r.validUntil) ? { validUntil: r.validUntil } : {}),
+    ...(typeof r.name === 'string' && /^[a-z0-9-]{1,63}\.me$/.test(r.name) ? { name: r.name } : {}),
   };
 }
 
@@ -132,7 +135,8 @@ export function makeEstateCredentials(deps: EstateCredentialsDeps = estateCreden
       fresh = await readMailboxReceipt(e.AUTH_CODES, e, agent, deps.now());
       receipt = fresh ?? await waitingReceipt(e.AUTH_CODES, agent);
     }
-    const command = { action, types: emailOffered ? ['member', 'email'] : ['member'], ...(receipt ? { receipt } : {}), ...(body.begin === true ? { begin: true } : {}) };
+    const nameOffered = estateCredentialKeysAt(resolveOrigin(request, e as never)).includes('name');
+    const command = { action, types: ['member', ...(emailOffered ? ['email'] : []), ...(nameOffered ? ['name'] : [])], ...(receipt ? { receipt } : {}), ...(body.begin === true ? { begin: true } : {}) };
 
     let answer: Response;
     try {
@@ -161,7 +165,8 @@ export function makeEstateCredentials(deps: EstateCredentialsDeps = estateCreden
     const results = data?.results as Record<string, unknown> | undefined;
     const member = viewOf(results?.member);
     const email = emailOffered ? viewOf(results?.email) : null;
-    if (!member || (emailOffered && !email)) return json({ error: 'credential_action_unavailable' }, 503);
+    const name = nameOffered ? viewOf(results?.name) : null;
+    if (!member || (emailOffered && !email) || (nameOffered && !name)) return json({ error: 'credential_action_unavailable' }, 503);
 
     if (email && receipt) {
       // Keep the receipt while the estate still owes this person a credential it has signed; drop it once it is held.
@@ -172,7 +177,7 @@ export function makeEstateCredentials(deps: EstateCredentialsDeps = estateCreden
       } catch { /* the view is still true; a later code can collect the credential */ }
     }
     return json({ enabled: true, emailOffered, ...(data?.issuanceUnavailable === true && { issuanceUnavailable: true }),
-      results: { member, ...(email ? { email } : {}) } });
+      results: { member, ...(email ? { email } : {}), ...(name ? { name } : {}) } });
   };
 }
 

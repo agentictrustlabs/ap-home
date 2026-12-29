@@ -51,13 +51,13 @@ export const membershipCredentialId = (operation: string): string => {
 /** The one unsecured credential a connection and its reserved slots allow, for one row of the estate's table. Pure:
  *  the runtime signs it, the issuer harness compares what was signed with it, and the independent approver hands it to
  *  the evidence authority. */
-export function estateCredential(row: EstateCredentialTypeRow, s: MembershipIssuerSettings, connection: { member: string; operation: string; observedAt: number }, slots: Slots) {
+export function estateCredential(row: EstateCredentialTypeRow, s: MembershipIssuerSettings, connection: { member: string; operation: string; observedAt: number }, slots: Slots, receipt?: string) {
   const [vc] = slots;
   if (slots.length !== 2 || vc?.list !== s.keyId) throw new TypeError('The reservation is not this issuer’s');
   return row.build({
     homeOrigin: s.homeOrigin, issuerDid: `did:web:${new URL(s.homeOrigin).hostname}:a:${s.issuer.toLowerCase()}`,
     estateName: s.estateName, chainId: s.chainId, member: connection.member, id: membershipCredentialId(connection.operation),
-    from: connection.observedAt,
+    from: connection.observedAt, ...(row.key === 'name' && receipt !== undefined ? { name: receipt } : {}),
     credentialStatus: bitstringStatusEntries({ index: vc.index,
       revocationList: statusListUrl(s.homeOrigin, s.keyId, 'revocation'), suspensionList: statusListUrl(s.homeOrigin, s.keyId, 'suspension') }),
   });
@@ -73,11 +73,11 @@ export const membershipBadge = (s: MembershipIssuerSettings, connection: { membe
  */
 export type KeptEstateBadge = Omit<ApprovedEstateBadge, 'facet'>;
 export function approvedMembershipBadge(s: MembershipIssuerSettings,
-  kept: { type?: EstateIssuanceKey; connection: { member: string; operation: string; observedAt: number }; reservation: ApprovedEstateBadge['reservation'] }): KeptEstateBadge {
+  kept: { type?: EstateIssuanceKey; connection: { member: string; operation: string; observedAt: number }; evidence?: object; reservation: ApprovedEstateBadge['reservation'] }): KeptEstateBadge {
   const row = estateCredentialType(kept.type ?? 'member');
   const { definition, policy } = row.profile(s.homeOrigin);
   if (kept.reservation.operation !== kept.connection.operation) throw new TypeError('The reservation is another connection’s');
-  return { credential: estateCredential(row, s, kept.connection, kept.reservation.slots), definition, policy, reservation: kept.reservation };
+  return { credential: estateCredential(row, s, kept.connection, kept.reservation.slots, (kept.evidence as { receipt?: string } | undefined)?.receipt), definition, policy, reservation: kept.reservation };
 }
 
 export interface MembershipIssuerPorts {
@@ -171,7 +171,7 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
       const facet = await ports.facet();
       if (!facet || facet.suite !== VC_JOSE_SUITE || facet.keyId !== settings.keyId || facet.subjectAgent.toLowerCase() !== settings.issuer.toLowerCase()) return none('facet_not_live');
       if (!facet.credentialTypes || !row.facetCredentialTypes.every((type) => facet.credentialTypes!.includes(type))) return none('facet_types');
-      const credential = estateCredential(row, settings, connection, slots);
+      const credential = estateCredential(row, settings, connection, slots, evidence.kind === 'name-ownership' ? evidence.receipt : undefined);
       stage = 'sign';
       const signed = await ports.sign({ kind: 'estate-membership', ...(reserved && { profile: 'reserved' as const }), credentialType: row.typeId as EstateCredentialTypeId, subject: settings.issuer.toLowerCase() as `0x${string}`,
         member: connection.member as `0x${string}`, keyId: settings.keyId, akcsKeyId: settings.akcsKeyId, operation: connection.operation }, credential, facet);

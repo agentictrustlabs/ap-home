@@ -135,6 +135,7 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
  *   { action }                         Estate Member only. The reply is one view (or one export), as it always was.
  *   { action, types: [...] }           One result per type asked: `{ results: { member: …, email: … } }`.
  *   { action: 'connect', types, receipt }   `receipt` is the mailbox challenge receipt the `email` row is issued from.
+ *   The `name` row is asked for with no input: its evidence is the name the estate's registry has for the signed-in agent.
  *   { action: 'connect', types, begin: true }   The Home's request at the birth of an agent (spec 466 L7): the same
  *                                      connect, answered only after the estate's part has settled if the vault is not ready.
  *
@@ -143,6 +144,8 @@ export async function membershipAction(ports: MembershipHomePorts, command: unkn
  */
 export async function estateCredentialActions(
   portsFor: (row: EstateCredentialTypeRow, receipt: string | undefined) => MembershipHomePorts, command: unknown,
+  /** The types this Home's estate issues. A type it does not issue is no action here. */
+  offered: readonly EstateCredentialTypeKey[] = ['member', 'email'],
 ): Promise<MembershipView | MembershipExport | EstateCredentialResults> {
   const c = command as { action?: unknown; types?: unknown; receipt?: unknown; begin?: unknown } | null;
   if (!c || typeof c !== 'object' || Array.isArray(c) || Object.keys(c).some((k) => !['action', 'types', 'receipt', 'begin'].includes(k)) ||
@@ -153,8 +156,8 @@ export async function estateCredentialActions(
     if (receipt !== undefined) throw new Error('invalid_action');
     return membershipAction(portsFor(ESTATE_CREDENTIAL_TYPES.member, undefined), { action });
   }
-  if (!Array.isArray(types) || !types.length || types.length > Object.keys(ESTATE_CREDENTIAL_TYPES).length ||
-      !types.every(isEstateCredentialTypeKey) || new Set(types).size !== types.length ||
+  if (!Array.isArray(types) || !types.length || types.length > offered.length ||
+      !types.every((t) => isEstateCredentialTypeKey(t) && offered.includes(t)) || new Set(types).size !== types.length ||
       (receipt !== undefined && (action !== 'connect' || !isReceiptJws(receipt)))) throw new Error('invalid_action');
   // TOGETHER (spec 466 L4). Each type is its own record, its own issuance (its own approval, evidence and signature)
   // and its own vault write, and none reads another's: they run side by side, and the person waits for the slowest,
@@ -190,12 +193,12 @@ export async function estateCredentialActions(
  * `{ needsEnable: true }` when the person's grant does not carry that row's record (`renewal()` is thrown, as the
  * row's single read answers), and anything else is a failed read. Nothing is kept after the request.
  */
-export function estateRecordReads(named: unknown, ports: {
+export function estateRecordReads(named: unknown, offered: readonly EstateCredentialTypeKey[], ports: {
   one(row: EstateCredentialTypeRow): Promise<MembershipRecordV1 | null>;
   all(): Promise<unknown>;
   renewal(): Error;
 }): (row: EstateCredentialTypeRow) => Promise<MembershipRecordV1 | null> {
-  const together = Array.isArray(named) && Object.keys(ESTATE_CREDENTIAL_TYPES).every((key) => named.includes(key));
+  const together = Array.isArray(named) && offered.every((key) => named.includes(key));
   if (!together) return (row) => ports.one(row);
   let reading: Promise<unknown> | undefined;
   return async (row) => {

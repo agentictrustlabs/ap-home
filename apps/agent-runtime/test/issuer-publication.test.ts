@@ -67,7 +67,7 @@ async function setup(name:'names'|'email',AGENT:string=AGENTS[name]){
   const keys={'es256-vc-jose':await localKey(),'es256-sd-jwt':await localKey()};
   const facets=[];
   for(const suite of ['es256-vc-jose','es256-sd-jwt'] as EstateIssuerSuite[]){
-    const facet={...estateIssuerFacet({agent:AGENT,estate:'station',suite,publicKeyJwk:keys[suite].jwk,validFrom:'2026-12-21T00:00:00.000Z'}),
+    const facet={...estateIssuerFacet({ homeOrigin: 'https://home.example', agent:AGENT,estate:'station',suite,publicKeyJwk:keys[suite].jwk,validFrom:'2026-12-21T00:00:00.000Z'}),
       keyId:suite==='es256-vc-jose'?station.jose:station.sdJwt};
     const facetHash=await computeFacetHash(facet);
     const anchor=facetAnchor({agent:AGENT,facetDigest:facetDigestOf(facetHash),chainId:3431798,attestationRegistry:REGISTRY});

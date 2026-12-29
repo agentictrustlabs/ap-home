@@ -6,7 +6,7 @@
 //
 // Adding a type is adding a row here and its builders there. Nothing else names a type by a literal.
 
-export const ESTATE_CREDENTIAL_TYPE_KEYS = ['member', 'email'] as const;
+export const ESTATE_CREDENTIAL_TYPE_KEYS = ['member', 'email', 'name'] as const;
 export type EstateCredentialTypeKey = (typeof ESTATE_CREDENTIAL_TYPE_KEYS)[number];
 
 // A private issuer profile, never another public sign-in or sponsorship type.
@@ -72,6 +72,18 @@ export const ESTATE_CREDENTIAL_TYPE_NAMES = Object.freeze({
     facetCredentialTypes: Object.freeze(['urn:ap:EstateEmailVerified']),
     resource: 'EmailVerified/1',
   }),
+  // Name Registered as the estate reads it in its own chain's registry. Evidence: the registry itself, at a verified
+  // final head, by every layer that signs or approves. The fact can change (a name can be transferred), so it is stated
+  // for seven days at a time. Kept beside the person's other received credentials, which every grant already covers.
+  name: Object.freeze({
+    key: 'name', typeId: 'urn:ap:EstateNameRegistered', vcTypes: Object.freeze(['urn:ap:EstateNameRegistered']),
+    signedType: 'urn:ap:EstateNameRegistered', achievementType: null,
+    ruleId: 'name-owner-now-v1', evidenceKind: 'name-ownership', assurance: 'estate-registry-read',
+    holderRecord: 'credential.received:estate-name', holderRecordType: 'ap.home-estate-name.v1', holderFlag: 'estateNameCredential',
+    lifetimeSeconds: 7 * 24 * 60 * 60,
+    facetCredentialTypes: Object.freeze(['urn:ap:EstateNameRegistered']),
+    resource: 'EstateNameRegistered/1',
+  }),
 } as const satisfies Record<EstateCredentialTypeKey, EstateCredentialTypeNames>);
 
 export type EstateCredentialTypeId = (typeof ESTATE_CREDENTIAL_TYPE_NAMES)[EstateCredentialTypeKey]['typeId'];
@@ -82,15 +94,29 @@ export const isEstateCredentialTypeKey = (v: unknown): v is EstateCredentialType
 /** Every type id the estate issuer issues, in table order. */
 export const ESTATE_CREDENTIAL_TYPE_IDS: readonly EstateCredentialTypeId[] = Object.freeze(ESTATE_CREDENTIAL_TYPE_KEYS.map((k) => ESTATE_CREDENTIAL_TYPE_NAMES[k].typeId));
 
+// ── which Home issues what ──
+/** A Home whose estate attests names in its own chain's registry. Public facts, one row per Home. A Home with no row
+ *  issues no `name` type: its key facet, its standing approval and its pins are exactly what they were. (A town whose
+ *  people are named at AP Commons has its names attested by the Commons naming issuer, not by the estate.) */
+export interface EstateNameRegistry { readonly homeOrigin: string; readonly estate: string; readonly chainId: number; readonly registry: `0x${string}`; readonly root: string }
+export const ESTATE_NAME_REGISTRIES: readonly EstateNameRegistry[] = Object.freeze([
+  Object.freeze({ homeOrigin: 'https://www.faithnet.me', estate: 'faithnet', chainId: 34348, registry: '0x9BE6c96F198a7EDaE0Bb80c98A68EB76Cb85a4bC', root: 'me' } as const),
+]);
+export const estateNameRegistryAt = (homeOrigin: string | undefined): EstateNameRegistry | null =>
+  ESTATE_NAME_REGISTRIES.find((r) => r.homeOrigin === homeOrigin) ?? null;
+/** The rows the estate of this Home issues, in table order. */
+export const estateCredentialKeysAt = (homeOrigin: string | undefined): readonly EstateCredentialTypeKey[] =>
+  estateNameRegistryAt(homeOrigin) ? ESTATE_CREDENTIAL_TYPE_KEYS : ESTATE_CREDENTIAL_TYPE_KEYS.filter((k) => k !== 'name');
+
 /** The row a type id names, or null. The id is the only thing an issuance order and an authority facet carry. */
 export function estateCredentialTypeKeyOf(typeId: unknown): EstateCredentialTypeKey | null {
   return ESTATE_CREDENTIAL_TYPE_KEYS.find((k) => ESTATE_CREDENTIAL_TYPE_NAMES[k].typeId === typeId) ?? null;
 }
 
-/** The vc+jwt facet's whole `credentialTypes` list: every row's entries, once each, in table order. A facet anchored
- *  with this list covers every type the estate issues. */
-export const ESTATE_VC_FACET_CREDENTIAL_TYPES: readonly string[] = Object.freeze(
-  [...new Set(ESTATE_CREDENTIAL_TYPE_KEYS.flatMap((k) => [...ESTATE_CREDENTIAL_TYPE_NAMES[k].facetCredentialTypes]))]);
+/** The vc+jwt facet's whole `credentialTypes` list for one Home: its rows' entries, once each, in table order. A facet
+ *  anchored with this list covers every type that estate issues, and nothing else. */
+export const estateVcFacetCredentialTypes = (homeOrigin: string | undefined): readonly string[] =>
+  [...new Set(estateCredentialKeysAt(homeOrigin).flatMap((k) => [...ESTATE_CREDENTIAL_TYPE_NAMES[k].facetCredentialTypes]))];
 
 /** The holder-private records of the estate's own credentials, and the row each belongs to. */
 export const ESTATE_CREDENTIAL_HOLDER_RECORDS: readonly string[] = Object.freeze(ESTATE_CREDENTIAL_TYPE_KEYS.map((k) => ESTATE_CREDENTIAL_TYPE_NAMES[k].holderRecord));

@@ -1,6 +1,6 @@
 // AN ESTATE ISSUER'S NAMES — the pure half of ./estate-issuer.ts, with no package imports, so the build's key-vault
 // ceremonies (scripts/estate-oneclick/kms.mts) and their tests load it without the credential packages.
-import { ESTATE_VC_FACET_CREDENTIAL_TYPES } from './estate-credential-types';
+import { estateVcFacetCredentialTypes } from './estate-credential-types';
 
 /** The two suites an estate issuer holds a facet for — one P-256 key each (spec 461 §2.1: one suite per facet). */
 export const ESTATE_ISSUER_SUITES = ['es256-vc-jose', 'es256-sd-jwt'] as const;
@@ -12,10 +12,10 @@ export const ESTATE_ISSUER_ROLE = 'connect' as const;
 /** Connect can attest a local connection. Spec 462 reserves independent verification for an accredited service. vc+jwt binds by VC type: every
  *  row of the estate's credential type table (./estate-credential-types.ts), so a facet anchored once covers every
  *  type the estate issues. SD-JWT binds by `vct`, the badge ids (apps/home estate-services `BadgeId`). */
-export const ESTATE_ISSUER_CREDENTIAL_TYPES: Record<EstateIssuerSuite, readonly string[]> = {
-  'es256-vc-jose': ESTATE_VC_FACET_CREDENTIAL_TYPES,
+export const estateIssuerCredentialTypes = (homeOrigin: string | undefined): Record<EstateIssuerSuite, readonly string[]> => ({
+  'es256-vc-jose': estateVcFacetCredentialTypes(homeOrigin),
   'es256-sd-jwt': ['demo-person', 'email-connected'],
-};
+});
 
 const ID_RE = /^[a-z][a-z0-9-]{1,30}$/;
 

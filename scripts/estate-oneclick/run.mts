@@ -749,8 +749,8 @@ function releaseInstall(record: ReleaseSignerRecord) {
 }
 /** The estate's credential type rows with the digests the code checks at issuance (apps/agent-runtime estate-credential-types.ts). */
 async function credentialTypeRows(homeOrigin: string): Promise<IssuanceTypeRow[]> {
-  const { ESTATE_CREDENTIAL_ROWS } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
-  return ESTATE_CREDENTIAL_ROWS.map((row) => ({ typeId: row.typeId, ...row.profile(homeOrigin).pins }));
+  const { estateCredentialRowsAt } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
+  return estateCredentialRowsAt(homeOrigin).map((row) => ({ typeId: row.typeId, ...row.profile(homeOrigin).pins }));
 }
 /** The issuer as declared; before the `issuer` step has run, the issuer it WOULD declare from the listener's keys
  *  (facet documents with no signature and no anchor), said as such. */
@@ -762,7 +762,7 @@ async function declaredOrPlannedIssuer(d: any, operator: OperatorIssuerPins | nu
   const l = listenerIssuerKeys(operator);
   console.log('  the issuer is NOT declared yet: what follows is computed from the facets the issuer step would sign');
   return { planned: true, issuer: { type: 'ap.estate-issuer.v1', statusMode: 'vault', agent: agent.toLowerCase(), chainId: TOWN.chain.id, attestationRegistry: String(TOWN.deployment?.attestationRegistry ?? '').toLowerCase(),
-    facets: ESTATE_ISSUER_SUITES.map((suite) => ({ suite, akcsKeyId: l.keys[suite], document: { facet: estateIssuerFacet({ agent, estate: request.id, suite, publicKeyJwk: l.jwks[suite], validFrom: new Date(0).toISOString() }) } })) } };
+    facets: ESTATE_ISSUER_SUITES.map((suite) => ({ suite, akcsKeyId: l.keys[suite], document: { facet: estateIssuerFacet({ homeOrigin: `https://${decl().homeHost}`, agent, estate: request.id, suite, publicKeyJwk: l.jwks[suite], validFrom: new Date(0).toISOString() }) } })) } };
 }
 /** What every party of the issue path pins, from the estate's own settings. `standIns` lists what a dry run made up. */
 async function issuanceFacts(operator: OperatorIssuerPins | null, issuerCallerSha256: string): Promise<{ facts: IssuanceFacts; standIns: string[] }> {
@@ -1542,7 +1542,7 @@ const steps: Record<string, Step> = {
       }))) throw Error('direct registration cannot replace declared issuer keys');
       const facets = ESTATE_ISSUER_SUITES.map((suite) => ({
         suite, akcsKeyId: keys[suite],
-        facet: estateIssuerFacet({ agent, estate: request.id, suite, publicKeyJwk: jwks[suite], validFrom: facetValidFrom(declared?.facets as never, suite, jwks[suite], now) }),
+        facet: estateIssuerFacet({ homeOrigin: `https://${decl().homeHost}`, agent, estate: request.id, suite, publicKeyJwk: jwks[suite], validFrom: facetValidFrom(declared?.facets as never, suite, jwks[suite], now) }),
       }));
 
       // 3. On chain, through the vault: the agent typed a service, each facet signed by it and anchored by it.
@@ -1691,12 +1691,12 @@ const steps: Record<string, Step> = {
   'issuer-types': {
     title: 'Name every credential type on the issuer\'s facets',
     run: async () => {
-      const missing = facetTypesWork(decl().issuer);
+      const missing = facetTypesWork(decl().issuer, `https://${decl().homeHost}`);
       if (!missing.length) return { state: 'done', detail: 'both facets already name every credential type the estate issues' };
       // The `issuer` step builds each facet from the estate's type table and signs and anchors what the chain lacks.
       console.log(`  facets to sign and anchor again: ${missing.join(', ')}`);
       const outcome = await steps.issuer!.run();
-      const left = facetTypesWork(decl().issuer);
+      const left = facetTypesWork(decl().issuer, `https://${decl().homeHost}`);
       if (left.length && !DRY) return { state: 'waiting', detail: `the issuer step did not publish ${left.join(', ')} yet: ${typeof outcome === 'object' ? outcome.detail : outcome ?? ''}` };
       return 'done';
     },
@@ -2265,8 +2265,8 @@ const steps: Record<string, Step> = {
         for (const c of callerPlan) if (!custody()[DIRECT_CUSTODY[c.role]]) keepInCustody(DIRECT_CUSTODY[c.role], mintToken(cvm, TOWN.kms, request.id, c.subject), `the signer Worker's caller at the key service: ${c.signing} only`);
       }
       // 3. The estate's row for the release signer. The operator installs the file and reloads the process: no deploy here.
-      const { ESTATE_CREDENTIAL_ROWS } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
-      const row = releaseRowOf(signerFacts, sha256Hex(tokens[DIRECT_CUSTODY.release]!), ESTATE_CREDENTIAL_ROWS.map((r) => r.signedType));
+      const { estateCredentialRowsAt } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
+      const row = releaseRowOf(signerFacts, sha256Hex(tokens[DIRECT_CUSTODY.release]!), estateCredentialRowsAt(facts.homeOrigin).map((r) => r.signedType));
       const nextRelease = withReleaseRow(release, row);
       if (JSON.stringify(nextRelease) !== JSON.stringify(release) || DRY) {
         writeOrShow(RELEASE_RECORD_FILE, `${JSON.stringify(nextRelease, null, 2)}\n`);

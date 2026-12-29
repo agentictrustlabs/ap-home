@@ -103,6 +103,8 @@ export interface EstateEvidenceBrokerPorts {
    *  custody row is signed. */
   custodies?: NonNullable<EstateEvidencePorts['custodies']>;
   reserved?: EstateEvidencePorts['reserved'];
+  /** This host's own reading of the estate's registry. Absent, no Name Registered is signed. */
+  ownsName?: EstateEvidencePorts['ownsName'];
   /** The station's 30-second key-service tokens (`emailWorkload` over the estate exchange, or the managed mint).
    *  Absent only with an `issue` port of the caller's own (the direct arrangement: a caller token, no exchange). */
   workload?: Workload;
@@ -156,6 +158,7 @@ export function createEstateEvidenceBroker(config: EstateEvidencePins, ports: Es
     await stages.time('evidence', () => checkEstateBadgeEvidence(order, chainId, type.badge, cmd.approval, {
       ...(ports.custodies ? { custodies: ports.custodies } : {}),
       ...(ports.reserved ? { reserved: ports.reserved } : {}),
+      ...(ports.ownsName ? { ownsName: ports.ownsName } : {}),
       ...(pins.mailbox && mailboxKey ? { mailbox: {
         origin: type.badge.homeOrigin, audience: pins.mailbox.audience, receipts,
         verifyMailboxReceipt: createMailboxReceiptVerifier({ key: mailboxKey, estate: type.badge.estate, origin: type.badge.homeOrigin, audience: pins.mailbox.audience }),

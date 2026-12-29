@@ -116,6 +116,18 @@ export function estateEmailCard(view: MembershipView | null, estate: string, blo
   });
 }
 
+/** Name Registered where the estate attests its own chain's registry. `agentName` is the name the agent goes by now. */
+export function estateNameCard(view: MembershipView, estate: string, agentName?: string): CredentialCard {
+  const name = view.name ?? agentName;
+  return estateCard('name-registered', 'Name Registered', view, estate, null, {
+    says: name ? `Your agent owns the name ${name}.` : 'This credential confirms that your agent owns its name.',
+    pending: `${estate} is checking and signing this now. This page checks again by itself.`,
+    publishing: `${estate} has signed this. It is yours to use once ${estate}’s public record of it is confirmed, usually within a minute or two. This page checks again by itself.`,
+    none: agentName ? `${estate} has not issued this yet. You can ask again.` : 'Choose a name for your agent to get this.',
+    expired: 'Ask again to get a new one.',
+  });
+}
+
 const FEDERATION_STATE: Record<Display, CredentialCardState> = {
   valid: 'issued', offered: 'needs-action', none: 'needs-action', declined: 'needs-action',
   suspended: 'suspended', revoked: 'revoked', unknown: 'unknown',

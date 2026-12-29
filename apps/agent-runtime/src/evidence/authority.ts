@@ -103,6 +103,7 @@ export interface EstateEvidenceRequest {
 export interface EstateJudgement {
   checks(): Promise<MethodAuthorizationChecks>;
   custodies?: EstateEvidencePorts['custodies'];
+  ownsName?: EstateEvidencePorts['ownsName'];
   /** What this judgement is about to read, sent together. It decides nothing and spends nothing. */
   ahead(reads: { order: EstateBadgeOrder; approval: unknown; mandate: z.output<typeof wire>; standing: z.output<typeof wire> }): void;
   settled(): Promise<boolean>;
@@ -121,7 +122,7 @@ export interface ReleasePorts {
   device(keyId: string): Promise<{ sign(bytes: Uint8Array, evidence: { evidenceToken: string; audience: string }): Promise<Uint8Array> }>;
   /** This authority's OWN evidence reads for the estate's types (estate-credential-types.ts): its chain reader for
    *  the custody rule, and its mailbox receipt verifier and single-use ledger. A type whose reader is absent is refused. */
-  estateEvidence?: Pick<EstateEvidencePorts, 'mailbox' | 'custodies' | 'reserved'>;
+  estateEvidence?: Pick<EstateEvidencePorts, 'mailbox' | 'custodies' | 'reserved' | 'ownsName'>;
   /** A new view of the chain for one estate judgement. Called once at the start of each, never kept. Absent, a
    *  judgement reads through `checks` and `estateEvidence.custodies`, each with its own block. */
   estateJudgement?(): EstateJudgement;
@@ -344,7 +345,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       // of the mailbox receipt, spent in its own ledger.
       const badgePins = pin.badge;
       await stages.time(`${pass}_evidence`, () => checkEstateBadgeEvidence(request, chainId, badgePins, receipt.approval,
-        chain ? { ...ports.estateEvidence, custodies: chain.custodies } : ports.estateEvidence, current()));
+        chain ? { ...ports.estateEvidence, custodies: chain.custodies, ...(chain.ownsName ? { ownsName: chain.ownsName } : {}) } : ports.estateEvidence, current()));
       // The checked connection and BOTH slot reservations must stay fixed,
       // even when a change would leave the vc+jwt bytes identical.
       need(!badge || badge.approvalDigest === live.approvalDigest);

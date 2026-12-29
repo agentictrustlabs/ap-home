@@ -9,7 +9,7 @@ import { holderScope } from './federated-holder-runtime.js';
 import { credentialCustodies } from './stands-for.js';
 import { mayActForDeps } from './index.js';
 import { FEDERATED_HOME } from './federated-credentials';
-import { ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeOfRecord } from '@ap-home/shared/estate-credential-types';
+import { ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_NAME_REGISTRIES, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeOfRecord } from '@ap-home/shared/estate-credential-types';
 import { membershipSharing } from './organization-member-sharing.js';
 import { isOrganizationCredential, MEMBER_VAULT_OP, accessOrganizationCredential } from './organization-member-vault.js';
 import { ACCOUNT_EMAIL_HOLDER_FLAG, ACCOUNT_EMAIL_HOLDER_RECORD, isAccountEmailRecord } from '@ap-home/shared/account-email';
@@ -407,7 +407,7 @@ const ESTATE_CREDENTIAL_RECORDS = ESTATE_CREDENTIAL_TYPE_KEYS.map((key) => ESTAT
 /** Is this one of the estate's own held credential records (member, email, …)? */
 const estateCredentialRecord = (key: unknown): boolean => estateCredentialTypeOfRecord(String(key ?? '').trim()) !== null || String(key ?? '').trim() === ACCOUNT_EMAIL_HOLDER_RECORD;
 const ESTATE_RECORD_REQUIREMENT: Record<string, readonly ScopeRequirement[]> = { ...Object.fromEntries(
-  ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + row.holderRecord])])),
+  ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, scopeRequirement(INTERACTIONS_GRANT_SCOPES, [row.holderRecord.startsWith('credential.received:') ? 'vault:credential.received:*' : 'vault:' + row.holderRecord])])),
   // Account-only Email Verified: private like the rows above, under a scope the Home's present grant carries.
   [ACCOUNT_EMAIL_HOLDER_RECORD]: scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:credential.received:*']) };
 /** The holder-private records, and the one flag each record's own ceremony sends. A request names exactly one. */
@@ -4334,7 +4334,9 @@ export class InteractionsDO {
           if (body.estateCredentials !== true || body.recordType !== undefined || body.recordTypes !== undefined ||
               Object.values(PRIVATE_HOLDER_FLAG).some((flag) => body[flag] !== undefined))
             return json({ ok: false, error: 'Private holder record' }, 403);
-          const rows = ESTATE_CREDENTIAL_RECORDS.map((row) => row.holderRecord);
+          // The name row only where this estate attests its own registry's names: elsewhere there is no such record.
+          const names = ESTATE_NAME_REGISTRIES.some((r) => r.estate === this.env.ESTATE_ID);
+          const rows = ESTATE_CREDENTIAL_RECORDS.filter((row) => row.key !== 'name' || names).map((row) => row.holderRecord);
           const carried = rows.filter((recordType) => this.grantCoversStrict(g, ESTATE_RECORD_REQUIREMENT[recordType]!));
           const records: Record<string, { ok: true; data: unknown } | { ok: false; needsEnable: true }> =
             Object.fromEntries(rows.filter((r) => !carried.includes(r)).map((r) => [r, { ok: false, needsEnable: true }]));
