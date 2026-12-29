@@ -153,12 +153,17 @@ export function independentEmailLine(view: JourneyView | null): string | null {
  * `working` is true while this page is confirming a name with the issuer. `available` false means this Home
  * cannot ask the naming issuer at all.
  */
-export function nameRegisteredCard(view: JourneyView | null, o: { name?: string | undefined; working?: boolean; available?: boolean; loading?: boolean } = {}): CredentialCard {
-  const named = view?.purchase?.quote.name ?? view?.enrolment?.name ?? o.name;
-  const says = named ? `Your agent owns ${named} on AP Commons.` : 'Your agent owns a .me name on AP Commons.';
+export function nameRegisteredCard(view: JourneyView | null, o: { name?: string | undefined; claimedName?: string | undefined; working?: boolean; available?: boolean; loading?: boolean } = {}): CredentialCard {
+  const recorded = view?.enrolment?.name ?? view?.purchase?.quote.name;
+  const named = recorded ?? o.claimedName ?? o.name;
+  const confirmed = view?.name === 'valid' ? recorded ?? o.claimedName : o.claimedName;
+  const says = confirmed ? `Your agent owns ${confirmed} on AP Commons.` : 'This credential confirms ownership of a .me name on AP Commons.';
   const by = `Issued by ${NAME_ISSUER}`;
   const k = 'name-registered', title = 'Name Registered';
-  if (o.available === false) return card(k, title, says, 'unknown', { lines: ['Name Registered is not available on this Home.'] });
+  if (o.available === false) return card(k, title, says, 'issuer-offline', {
+    lines: [confirmed ? 'Your registration is complete. This Home cannot request the credential yet. You do not need to register again.'
+      : 'This Home cannot request the credential yet. You can check your registration in Naming.'],
+  });
   if (!view && o.loading) return card(k, title, says, 'checking');
   if (!view) return card(k, title, says, 'unknown', { lines: [BLOCKED.unavailable] });
   const until = credentialDay(view.nameValidUntil);

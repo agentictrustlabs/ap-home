@@ -89,7 +89,7 @@ describe('the Name Registered card', () => {
     });
   });
   it('needs action with no name, is being issued while the issuer confirms, and needs action when ready to save', () => {
-    expect(nameRegisteredCard(journey({ nameEnrolment: true }))).toMatchObject({ state: 'needs-action', says: 'Your agent owns a .me name on AP Commons.', lines: ['Choose your name to get this.'] });
+    expect(nameRegisteredCard(journey({ nameEnrolment: true }))).toMatchObject({ state: 'needs-action', says: 'This credential confirms ownership of a .me name on AP Commons.', lines: ['Choose your name to get this.'] });
     expect(nameRegisteredCard(journey({ nameEnrolment: true }), { name: 'sample.me' }).lines).toEqual(['Get the credential for sample.me.']);
     expect(nameRegisteredCard(journey({ enrolment: { name: 'sample.me', state: 'pending' } }))).toMatchObject({ state: 'pending', stateLabel: 'Being issued…',
       lines: ['AP Commons naming is confirming sample.me. This can take a minute.'] });
@@ -104,7 +104,12 @@ describe('the Name Registered card', () => {
   it('says so when it cannot be read, is loading, or is not available here', () => {
     expect(nameRegisteredCard(null)).toMatchObject({ state: 'unknown' });
     expect(nameRegisteredCard(null, { loading: true })).toMatchObject({ state: 'checking' });
-    expect(nameRegisteredCard(null, { available: false }).lines).toEqual(['Name Registered is not available on this Home.']);
+    const off = nameRegisteredCard(null, { available: false, name: 'unconfirmed.me' });
+    expect(off.state).toBe('issuer-offline');
+    expect(off.says).not.toContain('unconfirmed.me');
+    expect(nameRegisteredCard(null, { available: false, claimedName: 'current.me' })).toMatchObject({
+      state: 'issuer-offline', says: 'Your agent owns current.me on AP Commons.', issuedBy: null, expires: null,
+    });
     expect(nameRegisteredCard(journey({ name: 'unknown' })).expires).toBeNull();
   });
 });

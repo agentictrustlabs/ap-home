@@ -32,7 +32,7 @@ async function read(query: Record<string, string>, signal: AbortSignal, token?: 
   return res.json();
 }
 
-async function readClaim(owner: string, tld: string, signal: AbortSignal): Promise<Claim> {
+export async function readClaim(owner: string, tld: string, signal: AbortSignal): Promise<Claim> {
   return claimFrom((await read({ owner, tld }, signal)).claim, tld);
 }
 function claimFrom(claim: { state?: unknown; name?: unknown } | undefined, tld: string): Claim {

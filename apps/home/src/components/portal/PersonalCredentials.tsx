@@ -61,8 +61,8 @@ function ConnectedCredentials({ pendingCheckDelaysMs }: Props) {
     {read.gate === 'custody' && <p style={mutedText}>Sign in with a credential that controls your agent to see your membership of {estate}.</p>}
     <PersonalEmailCredentials />
   </>;
-  return <PersonalEmailCredentials layout={(parts) => <>
-    <CredentialCards read={read} parts={parts} token={token} estate={estate} agentName={agentName ?? undefined}
+  return <PersonalEmailCredentials layout={(parts, claimedName) => <>
+    <CredentialCards read={read} parts={parts} token={token} estate={estate} agentName={agentName ?? undefined} claimedName={claimedName}
       signInEmail={signInEmail} refresh={() => refresh('connect')} {...(pendingCheckDelaysMs ? { pendingCheckDelaysMs } : {})} />
     {!PRIVATE_HOME_CREDENTIALS && <AccountEmailCard token={token} estate={estate} signInEmail={signInEmail} />}
   </>} />;

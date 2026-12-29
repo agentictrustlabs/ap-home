@@ -66,7 +66,7 @@ const MEMBER = valid('2027-12-25T10:00:00.000Z'), EMAIL = valid('2027-01-24T10:0
 const journey = { email: 'none', connection: 'none', connected: false, name: 'none', member: 'none', protectedNaming: false };
 
 /** A page whose every request is answered here. `estate(token, body, n)` answers the one request; `federation(token, body)` the ceremony. */
-async function open(t, { estate, federation, account = () => ({ json: { enabled: false } }), email = () => ({ status: 400, json: { error: 'unexpected' } }), privateHome = false }) {
+async function open(t, { estate, federation, claim = { state: 'unused' }, account = () => ({ json: { enabled: false } }), email = () => ({ status: 400, json: { error: 'unexpected' } }), privateHome = false }) {
   const script = await bundle(privateHome);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -79,6 +79,8 @@ async function open(t, { estate, federation, account = () => ({ json: { enabled:
     const r = route.request(), path = r.url().slice(origin.length);
     if (!r.url().startsWith(origin)) { seen.failures.push('left the Home: ' + r.url()); return route.abort(); }
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    if (path === '/connect/estate-services?owner=0x' + 'a'.repeat(40) + '&tld=me')
+      return route.fulfill({ json: { claim } });
     if (path === '/a2a/auth/csrf') return route.fulfill({ json: { token: csrf } });
     const token = (r.headers().authorization ?? '').slice('Bearer '.length);
     if (r.method() === 'POST' && path === '/connect/estate-credentials' && r.headers()['x-csrf-token'] === csrf) {
@@ -148,6 +150,34 @@ test('private Home waits for a separate estate request even with a public name o
   assert.deepEqual(seen.account, ['status', 'status']);
   assert.equal(seen.estate.length, 1);
   assert.equal(seen.federation.length, 1);
+  assert.deepEqual(seen.failures, []);
+});
+
+test('current Commons ownership without a primary name is distinct from a credential', async t => {
+  const { page, seen, show } = await open(t, {
+    estate: () => ready({ member: MEMBER, email: EMAIL }),
+    claim: { state: 'claimed', name: 'current.me' },
+    federation: () => ({ status: 404, json: { error: 'not_configured' } }),
+  });
+  await show({ token: 'no-station' });
+  const name = page.getByTestId('credential-name-registered');
+  await expect(name).toContainText('Your agent owns current.me on AP Commons.');
+  await expect(name).toHaveAttribute('data-state', 'issuer-offline');
+  await expect(name).toContainText('You do not need to register again.');
+  await expect(name.getByRole('button', { name: /Download/ })).toHaveCount(0);
+  assert.deepEqual(seen.failures, []);
+});
+
+test('the name issuer can ask for an existing registration without a primary name or a second purchase', async t => {
+  const { page, seen, show } = await open(t, {
+    estate: () => ready({ member: MEMBER, email: EMAIL }),
+    claim: { state: 'claimed', name: 'current.me' },
+    federation: () => ({ json: { ...journey, nameEnrolment: true } }),
+  });
+  await show({ token: 'has-name' });
+  await expect(page.getByRole('button', { name: 'Get Name Registered for current.me' })).toBeVisible();
+  await expect(page.getByText('Choose a name here.')).toHaveCount(0);
+  assert.deepEqual(seen.federation, [['has-name', { action: 'status' }]]);
   assert.deepEqual(seen.failures, []);
 });
 

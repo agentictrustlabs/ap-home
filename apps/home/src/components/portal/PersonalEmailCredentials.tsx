@@ -1,5 +1,6 @@
 'use client';
-import { useCallback, type ReactNode } from 'react';
+import { readClaim } from './naming/CommonsClaim';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { matchingSignInEmail } from '../../home/sign-in-email';
 import type { Address } from '@agenticprimitives/types';
 import { useSession } from '../../context/session';
@@ -27,7 +28,7 @@ async function savedEmails(person: Address) {
 type Props = {
   onConnect?: boolean;
   /** The Credentials page on an estate that issues its own credentials places the ceremony's parts in its cards. */
-  layout?: (parts: FederationParts) => ReactNode;
+  layout?: (parts: FederationParts, claimedName?: string) => ReactNode;
 };
 
 export function PersonalEmailCredentials(props: Props) {
@@ -44,6 +45,23 @@ function EmailCredentials({ onConnect = false, layout }: Props) {
   const route = usePersonNameRoute(NEW_PERSON_TLD);
   const token = session?.token;
   const agent = profile?.agent;
+  // A .me registration can precede the primary-name record. Reuse Naming's current owner check only
+  // on the signed-in Credentials page. A claim is a candidate for the issuer, never a credential.
+  const owner = !onConnect && layout && token && credentialCheckReady && agentDeployed && route === 'commons'
+    ? agentAddress : null;
+  const [registration, setRegistration] = useState<{ owner: Address; name: string } | null>(null);
+  useEffect(() => {
+    setRegistration(null);
+    if (!owner) return;
+    const controller = new AbortController();
+    void readClaim(owner, NEW_PERSON_TLD, controller.signal).then(claim => {
+      if (!controller.signal.aborted && claim.state === 'claimed' && claim.name)
+        setRegistration({ owner, name: claim.name });
+    }).catch(() => { /* Ownership was not confirmed. Leave the issuer's result alone. */ });
+    return () => controller.abort();
+  }, [owner, token]);
+  const claimedName = registration && registration.owner === owner ? registration.name : undefined;
+  const candidate = claimedName ?? agentName;
   const readSignInEmail = useCallback(async () => {
     if (agent && token && agentAddress)
       return matchingSignInEmail(token, agent, signInEmail, () => savedEmails(agentAddress));
@@ -54,7 +72,7 @@ function EmailCredentials({ onConnect = false, layout }: Props) {
     // Not known yet, or the estate issues its own credentials: no federation prompt.
     if (!own.read || own.read.kind === 'blocked' || (own.read.kind === 'ready' && own.read.emailOffered)) return null;
   }
-  return <FederatedCredentials key={agentAddress} token={session.token} onConnect={onConnect} {...(layout ? { layout } : {})}
+  return <FederatedCredentials key={agentAddress} token={session.token} onConnect={onConnect} {...(layout ? { layout: (parts: FederationParts) => layout(parts, claimedName) } : {})}
     refreshAccess={async () => {
       // The normal Home grant and its session leaf are separate from mailbox consent.
       // As in the Library, an old grant may still report current. Refresh only on a click.
@@ -68,8 +86,8 @@ function EmailCredentials({ onConnect = false, layout }: Props) {
       return mailboxGrant(agentAddress,session.token,session.via,profile?.credential);
     }}
     readSignInEmail={readSignInEmail}
-    {...(agentName ? { ownedName: agentName } : {})}
-    {...(!onConnect && !agentName && route === 'commons' ? { claimName: (claimed: (name: string) => void, paid: (name: string) => void) =>
+    {...(candidate ? { ownedName: candidate } : {})}
+    {...(!onConnect && !candidate && route === 'commons' ? { claimName: (claimed: (name: string) => void, paid: (name: string) => void) =>
       <CommonsNameCard owner={agentAddress} via={resolveVia(profile?.credential as string | undefined, session.via)}
         token={session.token} tld={NEW_PERSON_TLD} onPaid={paid} onDone={name => { void refreshProfile?.(); claimed(name); }} /> } : {})}
     readSavedEmails={() => savedEmails(agentAddress)}
