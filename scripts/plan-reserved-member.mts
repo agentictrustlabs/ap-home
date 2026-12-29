@@ -3,7 +3,7 @@
 //   pnpm exec tsx scripts/plan-reserved-member.mts --dir /absolute/path/to/new-folder
 // Only the issuer account itself can call approveDigest. Preserve all other Worker
 // variables (especially the deployed-profile ISSUANCE_STANDING) when applying a plan.
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import type { Address } from 'viem';
@@ -13,23 +13,30 @@ import { estateCredentialType } from '../apps/agent-runtime/src/estate-credentia
 import { authorityConfig } from '../apps/agent-runtime/src/evidence/authority.ts';
 import { reservedStanding } from '../apps/agent-runtime/src/evidence/estate-badge.ts';
 import { estateSignerConfig } from '../apps/agent-runtime/src/evidence/estate-signer.ts';
-import { buildIssuanceStanding, parseIssuanceStanding } from '../apps/agent-runtime/src/evidence/issuance-standing.ts';
+import { buildIssuanceStanding, parseIssuanceStanding, standingPinsOf } from '../apps/agent-runtime/src/evidence/issuance-standing.ts';
 import { parseIssuanceRecord } from './estate-oneclick/estate-issuance-steps.mts';
+import { validateReservedStanding } from './estate-oneclick/estate-reserved-standing.mts';
 
 const root = realpathSync(resolve(import.meta.dirname, '..'));
 const need: (ok: unknown) => asserts ok = (ok) => { if (!ok) throw Error('AP1 issuance configuration mismatch'); };
 
 export function publicInputs() {
   const worker = (role: string) => readFileSync(join(root, 'apps/agent-runtime/wrangler.ap1-estate-issuance-' + role + '.toml'), 'utf8');
+  const reserved = join(root, 'estates/ap1-estate.reserved-standing.json');
   return {
     estate: readFileSync(join(root, 'estates/ap1-estate.issuance.json'), 'utf8'),
+    reserved: existsSync(reserved) ? readFileSync(reserved, 'utf8') : undefined,
     approver: worker('approver'), authority: worker('authority'), signer: worker('signer'),
   };
 }
 
 // Parse only the reviewed public variables in the generated, single-line format.
+function declarations(toml: string, name: string) {
+  const pattern = new RegExp('^\\s*["\']?' + name + '["\']?\\s*=');
+  return toml.split(/\r?\n/).filter(line => pattern.test(line));
+}
 function variable(toml: string, name: string) {
-  const declared = toml.split(/\r?\n/).filter(line => new RegExp('^\\s*' + name + '\\s*=').test(line));
+  const declared = declarations(toml, name);
   const text = declared[0]?.match(new RegExp('^' + name + " = '([^']+)'$"))?.[1];
   need(declared.length === 1 && text);
   return text;
@@ -38,9 +45,10 @@ function variable(toml: string, name: string) {
 export function planReservedMember(input: ReturnType<typeof publicInputs>) {
   const record = parseIssuanceRecord(input.estate, ap1.estate);
   need(record.signing === 'direct' && record.standing && record.approver);
-  const key = input.approver.split(/\r?\n/).filter(line => /^\s*AKCS_APPROVER_KEY_ID\s*=/.test(line));
+  const key = declarations(input.approver, 'AKCS_APPROVER_KEY_ID');
   need(key.length === 1 && key[0] === 'AKCS_APPROVER_KEY_ID = "' + record.approver.keyId + '"');
-  need(!/^\s*ISSUANCE_RESERVED_STANDING\s*=/m.test(input.approver));
+  const reservedVar = 'ISSUANCE_RESERVED_STANDING';
+  need(!declarations(input.authority, reservedVar).length && !declarations(input.signer, reservedVar).length);
   const prior = parseIssuanceStanding(variable(input.approver, 'ISSUANCE_STANDING'));
   const authority = authorityConfig.parse(JSON.parse(variable(input.authority, 'AUTHORITY_CONFIG')));
   const approver = authorityConfig.parse(JSON.parse(variable(input.approver, 'AUTHORITY_CONFIG')));
@@ -49,7 +57,7 @@ export function planReservedMember(input: ReturnType<typeof publicInputs>) {
   const row = estateCredentialType('reserved');
   const pins = row.profile(ap1.iss).pins;
   need(pins.policyDigest === ap1.policyDigest && pins.definitionDigest === ap1.definitionDigest);
-  need(same(authority, approver) && !authority.facets.some(f => f.profile) && !issue.types.some(t => t.profile));
+  need(same(authority, approver));
   need(same(prior, record.standing.wire) && prior.chainId === ap1.chainId && prior.ref === record.standing.standingHash &&
     prior.wire.delegator === ap1.issuer && prior.wire.delegate === record.approver.address &&
     record.standing.approver === record.approver.address && prior.requirement.validUntil === record.standing.validUntil);
@@ -58,8 +66,8 @@ export function planReservedMember(input: ReturnType<typeof publicInputs>) {
     same(authority.enforcers, issue.enforcers) && prior.delegationManager.toLowerCase() === authority.enforcers.delegationManager);
   for (const [key, value] of Object.entries(authority.enforcers))
     need(value === prior.enforcers[key as keyof typeof prior.enforcers]?.toLowerCase());
-  const facets = authority.facets.filter(f => f.credentialType === row.typeId);
-  const types = issue.types.filter(t => t.credentialType === row.typeId);
+  const facets = authority.facets.filter(f => !f.profile && f.credentialType === row.typeId);
+  const types = issue.types.filter(t => !t.profile && t.credentialType === row.typeId);
   const member = facets[0], type = types[0];
   need(facets.length === 1 && types.length === 1 && member?.kind === 'estate-membership' && type?.badge &&
     member.keyId === issue.keyId && member.subject === ap1.issuer && member.actor === issue.actor &&
@@ -67,6 +75,29 @@ export function planReservedMember(input: ReturnType<typeof publicInputs>) {
     member.akcsKeyId === type.akcsKeyId && same(member.badge, type.badge) &&
     same(member.standing, issue.standing) && member.standing?.standingHash === prior.ref &&
     member.standing.approver === record.approver.address);
+  // A renewal must start from one consistent installation. The public wire can
+  // be expired. Its presence says nothing about approval or revocation on chain.
+  const current = input.reserved === undefined ? undefined : validateReservedStanding(input.reserved, authority);
+  if (current) need(same(current, JSON.parse(variable(input.approver, reservedVar))));
+  else need(!declarations(input.approver, reservedVar).length);
+  const reservedFields = (standing: ReturnType<typeof standingPinsOf>) => ({
+    profile: 'reserved', badge: { ...member.badge, policyDigest: pins.policyDigest }, standing,
+  });
+  const retained = (rows: { profile?: string }[], base: object) => {
+    const expected = current ? [{ ...base, ...reservedFields(standingPinsOf(current)) }] : [];
+    need(same(rows.filter(r => r.profile !== undefined), expected));
+    return rows.filter(r => r.profile === undefined);
+  };
+  // Strip only the checked sibling from copies of the serialized configs.
+  // The signer's parsed view adds a derived baseUrl that must never be persisted.
+  const raw = JSON.parse(signerText);
+  raw.issue.types = retained(raw.issue.types, type);
+  const baseline = (text: string) => {
+    const config = JSON.parse(variable(text, 'AUTHORITY_CONFIG'));
+    config.facets = retained(config.facets, member);
+    return config;
+  };
+  const authorityBase = baseline(input.authority), approverBase = baseline(input.approver);
   const built = buildIssuanceStanding({
     profile: 'reserved', issuer: ap1.issuer, approver: record.approver.address as Address, homeOrigin: ap1.iss,
     chainId: ap1.chainId, issuerKeyId: issue.keyId, audience: authority.audience,
@@ -75,27 +106,23 @@ export function planReservedMember(input: ReturnType<typeof publicInputs>) {
   const standing = JSON.stringify(built.standing);
   const fresh = parseIssuanceStanding(standing);
   // Check the grant limits alone. No person or credential exists at this stage.
-  need(fresh.ref !== prior.ref && fresh.ref === built.standingHash && reservedStanding(
+  need(fresh.ref !== prior.ref && fresh.ref !== current?.ref && fresh.ref === built.standingHash && reservedStanding(
     { ...fresh.wire, salt: BigInt(String(fresh.wire.salt)) } as unknown as Delegation, fresh.enforcers,
     { credentialTypeDigest: pins.definitionDigest, policyDigest: pins.policyDigest, ruleId: row.ruleId,
       issuerKeyId: issue.keyId, audience: authority.audience, credentialDigest: fresh.ref },
   ));
-  const extra = { profile: 'reserved', badge: { ...member.badge, policyDigest: pins.policyDigest }, standing: built.pins };
-  // Keep the original variable structures. In particular estateSignerConfig
-  // returns a derived object with a baseUrl, which must never be serialized back.
-  const raw = JSON.parse(signerText);
+  const extra = reservedFields(built.pins);
   raw.issue.types.push({ ...type, ...extra });
   const SIGNER_CONFIG = JSON.stringify(raw);
   estateSignerConfig(SIGNER_CONFIG);
-  const extend = (text: string) => {
-    const config = JSON.parse(variable(text, 'AUTHORITY_CONFIG'));
+  const extend = (config: ReturnType<typeof baseline>) => {
     config.facets.push({ ...member, ...extra });
     authorityConfig.parse(config);
     return JSON.stringify(config);
   };
   const plan = {
-    'authority.vars.json': { AUTHORITY_CONFIG: extend(input.authority) },
-    'approver.vars.json': { AUTHORITY_CONFIG: extend(input.approver), ISSUANCE_RESERVED_STANDING: standing },
+    'authority.vars.json': { AUTHORITY_CONFIG: extend(authorityBase) },
+    'approver.vars.json': { AUTHORITY_CONFIG: extend(approverBase), ISSUANCE_RESERVED_STANDING: standing },
     'signer.vars.json': { SIGNER_CONFIG },
     'approval.json': {
       type: 'ap.reserved-estate-membership-plan.v1', estate: ap1.estate, chainId: ap1.chainId, issuer: ap1.issuer,
