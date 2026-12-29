@@ -30,6 +30,17 @@ async function openSession(gate: PrivateAgentGate, input: PrivateAgentLogin) {
   return { agent: opened.agent, value: opened.agent + '.' + opened.session, ttl };
 }
 
+export const firstPartyPage = (setCookie: string) =>
+  new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>Open Home</title>' +
+    '<meta http-equiv="refresh" content="0;url=/"><body><a href="/">Open Home</a></body></html>', {
+    headers: {
+      'set-cookie': setCookie,
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      'x-content-type-options': 'nosniff',
+    },
+  });
+
 /** Only the Google callback, after its single-use browser and provider checks.
  * A cross-site 302 chain can lose a Strict cookie. Commit a first-party page
  * before navigating to Home. Nothing from the callback enters the HTML. */
@@ -42,15 +53,7 @@ export async function openGooglePrivateAgent(ctx: FnContext, input: PrivateAgent
         input.aud !== (env.DEMO_SSO_AUD ?? 'demo-sso') || input.chainId !== CHAIN_ID) return refused();
     const session = await openSession(gate, input);
     if (!session) return refused();
-    return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><title>Open Home</title>' +
-      '<meta http-equiv="refresh" content="0;url=/"><body><a href="/">Open Home</a></body></html>', {
-      headers: {
-        'set-cookie': privateCookie(session.value, session.ttl),
-        'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-        'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-        'x-content-type-options': 'nosniff',
-      },
-    });
+    return firstPartyPage(privateCookie(session.value, session.ttl));
   } catch { return refused(); }
 }
 

@@ -32,12 +32,13 @@ import { roleSlugOf } from '../../lib/org-role';
 import { buildActAsMeSet, signActAsMeSet, type ActChoice } from '../../lib/act-as-me';
 import { ActAsMeConsent } from './ActAsMeConsent';
 import { approveGrantHashes, signsWithoutPrompt } from '../../connect-client';
+import { loadPasskey } from '../../lib/passkey';
 import { issueAppReadGrantIfDeclared } from '../../home/app-read-grant';
 import { MCP_SERVER_ID } from '../../lib/inbox-delivery';
 import { clearStandingGrant } from '../../lib/grant-cache';
 import { homeLabel, type Home } from '../../home/types';
 import { whitelabel, fmt, isPaymentTemplate } from '../../whitelabel/config';
-import { createManagedAgent, fetchProfile, listManagedAgents, resolveHomeNameForLabel, resolveTreasuryByConvention } from '../../connect-client';
+import { createManagedAgent, derivePasskeySa, fetchProfile, listManagedAgents, resolveHomeNameForLabel, resolveTreasuryByConvention } from '../../connect-client';
 import { readSsoCookie, setSsoCookie, clearSsoCookie } from '../../lib/sso-cookie';
 import { endRecognition } from '../../lib/home-recognition';
 import { askRemembered } from './remembered';
@@ -268,7 +269,10 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
       // passkey is rpId-bound to the home subdomain — hop there if we're not already on it (the passkey
       // can't assert at the apex). Google/KMS + wallet sign on any origin, so they authorize in place.
       const label = nameLabel(profile.name ?? '');
-      if (v === 'passkey') {
+      // …unless THIS address holds the account's own passkey: made here before the account had a name, it signs here.
+      const key = v === 'passkey' ? loadPasskey() : null;
+      const signsHere = !!key && (await derivePasskeySa(key, 0n).catch(() => null))?.toLowerCase() === addr.toLowerCase();
+      if (v === 'passkey' && !signsHere) {
         if (!label) return onUnrecognized(); // passkey with no resolvable home — can't route, sign fresh
         if (subdomainHandle() !== label) {
           // Carry the enroll params across the hop so the subdomain re-enters enroll mode + recognizes us.
@@ -403,6 +407,8 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
         const { grant_id: askGrantId, delegate: askDelegate } = await beginEnrollmentGrant(enroll, home.name);
         const askAuth: Auth | undefined = token ? { token } : undefined;
         const signHash = await signHashFor(viaLower as Via, home.address, askAuth);
+        // An agent with nowhere to keep things cannot do what this app will ask of it. Already set up: two reads.
+        if (askAuth && relyingApp?.ask_with_login) await ensureAgentStorage(home.address, viaLower as Via, askAuth).catch((e: unknown) => console.warn('[enroll] agent storage skipped:', e));
         const wire = await issueAskAsMeDelegation(home.address, askDelegate, signHash);
         // Spec 412 W6 — the app's declared read grant rides the same ceremony (best-effort, said).
         await issueAppReadGrantIfDeclared(enroll.aud, home.address, signHash);

@@ -744,8 +744,24 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
   const [options, setOptions] = useState({ enabled: false, google: false });
   const privateHome = options.enabled;
   useEffect(() => {
-    if (!enrollApi && !reviewName) void homeSignInOptions().then(setOptions).catch(() => undefined);
-  }, [enrollApi, reviewName]);
+    if (reviewName) return;
+    void homeSignInOptions().then(async (found) => {
+      setOptions(found);
+      // Someone already signed in to an account that is not deployed yet. Home's Strict cookie does not travel with a page
+      // another site opened, so the page could not know; opened again from here, it does. Once for each app request.
+      const enrolling = enrollApi?.enroll;
+      if (!found.enabled || !enrolling || enrolling.loginHint) return;
+      const mark = `ap:private-return:${enrolling.codeChallenge}`;
+      if (sessionStorage.getItem(mark)) return;
+      sessionStorage.setItem(mark, '1');
+      await (await import('../../home/private-sign-in')).resumePrivateSession();
+      window.location.replace(window.location.href);
+    }).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewName]);
+  // This device already has a passkey for a Home here: it stays a way in where new passkeys are not offered.
+  const [devicePasskey, setDevicePasskey] = useState(false);
+  useEffect(() => { try { setDevicePasskey(!passkeyEnabled && !!loadPasskey()); } catch { /* storage blocked */ } }, []);
   // Remote-persona arrival (uupg tracker demo — ?signer=remote&opener=<allowlisted>): the opener holds the
   // persona's key and signs over postMessage, so auto-run the REAL wallet ceremony — the SIWE message +
   // any deploy userOpHash route to the opener via wallet.ts provider(). One-shot per mount.
@@ -756,14 +772,17 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
     void withWallet();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const onGoogle = () => {
+  const onGoogle = async () => {
     const stash = enrollApi?.enroll
       ? JSON.stringify({ enroll: enrollApi.enroll, popupMode: enrollApi.popupMode, name: '' })
       : undefined;
     // Tell a popup opener we're leaving for Google BEFORE we navigate (COOP will sever the opener):
     // it must stop trusting `popup.closed` and wait for the relay channel instead. No-op otherwise.
     enrollApi?.postToOpener({ type: 'AC_PROGRESS', msg: 'Continuing with Google…', idp: true });
-    continueWithGoogle(undefined, stash);
+    // A new person has no deployed account to answer the app with: this Google sign-in opens their private account first,
+    // and the app's request waits (lib/app-return.ts). A member with an account goes straight back to the app.
+    const known = options.enabled || !stash || reviewName ? options : await homeSignInOptions().catch(() => options);
+    continueWithGoogle(undefined, stash, !!stash && !reviewName && accountFirst && known.google);
   };
   const onYouVersion = () => {
     const stash = enrollApi?.enroll
@@ -1036,6 +1055,11 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
             <div style={{ margin: '.4rem 0 .2rem' }}><PhoneAuthCard /></div>
           )}
         </>
+      )}
+      {devicePasskey && offers('passkey') && (
+        <button className="btn-ghost onboarding-secondary" onClick={withPasskey} disabled={busy !== null}>
+          {busy === 'passkey' ? 'Checking your device…' : 'Use this device’s passkey'}
+        </button>
       )}
       {err && <p className="onboarding-hint taken">{err}</p>}
     {/* Spec 397 — on an enroll screen the fold hands the persona's session to the enroll flow (recognized path next). */}

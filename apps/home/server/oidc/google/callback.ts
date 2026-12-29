@@ -8,7 +8,8 @@
 //
 // NOTE: the OIDC subject is keyed on (iss, sub) — never email (CN-3). The agent
 // is RESOLVED via the directory; it is not derived from the email.
-import { googlePrincipal, personalGoogleReturn, routeGoogleAgent } from './personal';
+import { googlePrincipal, personalGoogleReturn, routeGoogleAgent, SETUP } from './personal';
+import { holdGoogleSetup } from './setup';
 import { privateFailure } from '../../_lib/private-sign-in';
 import { HOME_SIGN_IN_TTL } from '../../_lib/session-ttl';
 import { completeLogin, oidcFacetId } from '@agenticprimitives/connect-auth/google';
@@ -80,7 +81,9 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   const stashRaw = await env.AUTH_CODES.get(stashKey);
   if (!stashRaw) return json({ error: 'unknown or expired state' }, 400);
   let stash: {
+    /** personal.ts: which of Home's own Google ceremonies this is, and what a setup is bound to. */
     home?: string;
+    setup?: string;
     codeVerifier: string;
     nonce: string;
     aud: string;
@@ -252,6 +255,8 @@ export const onRequestGet = async ({ request, env }: FnContext): Promise<Respons
   let custodyGrade = false;
 
   if (custodyEligible && derived.ok) {
+    if (personal && stash.home === SETUP) return holdGoogleSetup({ request, env }, derived.agentId,
+      { sub: oidcSub, email: result.principal.email, rotation, state, setup: stash.setup! });
     if (env.PRIVATE_AGENT_GATE) {
       const answer = await routeGoogleAgent({ request, env }, derived.agentId,
         personal ? { state, sub: oidcSub, rotation } : undefined);

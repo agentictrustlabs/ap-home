@@ -1171,7 +1171,7 @@ async function buildClaimCallData(
  *  is the EPOCH-BOUND key — a counterfactual account is at custody epoch 0, which is the only epoch this
  *  deploy-time builder may assume. A DEPLOYED account approves through `approveGrantHashes`, which reads
  *  its current epoch first. */
-function buildApproveHashCall(digest: Hex, account: Address): ContractCall {
+export function buildApproveHashCall(digest: Hex, account: Address): ContractCall {
   // Spec 410 §1 (generation 3): a self-call on the account being deployed — it derives the key on chain.
   // Generation 3 and later (4, and 5 — spec 447) are a self-call on the account; generation 5 fell into the
   // generation-2 branch here, which calls the registry directly, and a gen-3+ registry refuses that
