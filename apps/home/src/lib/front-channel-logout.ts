@@ -28,3 +28,16 @@ export function frontChannelLogouts(here: string): string[] {
   }
   return outs;
 }
+
+/** The next app to visit after `fc` of them, or null when the page must answer: at the start, at the end, or for a Home whose
+ *  apps are not a checked list. `return` is only carried along; the page checks it when the walk is over. */
+export function nextLogoutHop(here: string, params: URLSearchParams): string | null {
+  const apps = whitelabel.frontChannelLogout?.[here], fc = params.get('fc');
+  if (!apps || !fc || !/^[1-9][0-9]?$/.test(fc) || Number(fc) >= apps.length) return null;
+  const back = new URL('/logout', here), ret = params.get('return');
+  back.searchParams.set('fc', String(Number(fc) + 1));
+  if (ret) back.searchParams.set('return', ret);
+  const next = new URL(apps[Number(fc)]!);
+  next.searchParams.set('return', back.toString());
+  return next.toString();
+}
