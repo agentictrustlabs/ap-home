@@ -1,6 +1,9 @@
 import { sessionParts } from '@ap-home/shared/private-agent';
 import { workspaceMember, workspaceQuery, workspaceReply } from '@ap-home/shared/workspace-session';
-import { CHAIN_ID } from '../../src/lib/chain';
+import { buildVaultRecordScopeCaveat, decodeTimestampTerms, encodeValueTerms, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
+import type { Hex } from 'viem';
+import { CHAIN_ID, CONTRACTS } from '../../src/lib/chain';
+import { VAULT_SERVER_ID } from '../../src/lib/domain';
 import { isAllowedIssuerHost, resolveOrigin } from '../_lib/origin';
 import { privateScope } from '../_lib/private-sign-in';
 import type { FnContext } from '../_lib/server-broker';
@@ -9,6 +12,20 @@ const headers = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' 
 export const refused = () => Response.json({ error: 'workspace_session_unavailable' }, { status: 403, headers });
 const answer = (body: object) => Response.json(body, { headers });
 const cookie = '__Host-ap-private=';
+
+// Never export a broader authorization via the membership projection, even if a
+// poisoned relationship row contains a valid signature for some other purpose.
+function profileRead(wire: ReturnType<typeof workspaceMember.parse>['membershipDelegation'], resource: string) {
+  const scope = buildVaultRecordScopeCaveat([{ server: VAULT_SERVER_ID, resources: [resource], ops: ['read'] }]);
+  const terms = (address: string) => wire.caveats.find(c => c.enforcer === address.toLowerCase())?.terms.toLowerCase();
+  const time = terms(CONTRACTS.timestampEnforcer);
+  if (wire.authority.toLowerCase() !== ROOT_AUTHORITY || !time || time.length !== 130 ||
+      terms(scope.enforcer) !== scope.terms.toLowerCase() || terms(CONTRACTS.valueEnforcer) !== encodeValueTerms(0n))
+    return false;
+  const { validAfter, validUntil } = decodeTimestampTerms(time as Hex);
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  return validAfter <= now && now < validUntil;
+}
 
 // A cookie can only review, approve or withdraw. Server callers redeem a short-lived
 // one-use code or present their own restricted session. Never combine credentials.
@@ -61,7 +78,8 @@ export async function workspaceSession(ctx: Pick<FnContext, 'request' | 'env'>) 
         const row = workspaceMember.parse(JSON.parse(related));
         const { memberAccessDelegation: access, membershipDelegation: consent } = row;
         if (row.orgAgent !== governor || access.delegator !== governor || access.delegate !== owner ||
-            consent.delegate !== governor || consent.delegator !== owner) return refused();
+            consent.delegate !== governor || consent.delegator !== owner ||
+            !profileRead(access, 'vault:org.profile') || !profileRead(consent, 'vault:member.profile:' + governor)) return refused();
         // The row locates evidence only. The receiver validates both grants at the
         // pinned block, including scope, expiry, revocation and the 6492 wrapper.
         const live = workspaceReply.parse(await gate.workspace(query));
