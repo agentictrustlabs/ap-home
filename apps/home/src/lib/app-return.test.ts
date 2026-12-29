@@ -43,11 +43,26 @@ describe('an app waiting in this tab', () => {
     expect(waitingAppRequest('owner')).toBeNull();
     at(REQUEST); keepAppRequest(); at('/'); keepAppRequest(); expect(waitingAppRequest('owner')).toBeNull();
   });
+  it('accepts the sign-in a popup app sends, and ask-as-me only for an app registered for it', async () => {
+    expect((await setupApp(REQUEST + '&mode=popup'))?.label).toBe('Church');
+    const asking = REQUEST.replace('site-login', 'ask-as-me') + '&mode=popup';
+    at(asking); keepAppRequest('owner'); at('/');
+    expect(waitingAppRequest('owner')).toBe(asking);
+    expect(await setupApp(asking)).toBeNull();
+    client.allowed_delegation_templates.push('ask-as-me');
+    try { expect((await setupApp(asking))?.path).toBe(asking); } finally { client.allowed_delegation_templates.pop(); }
+  });
+  it('Seed Reader, as registered, is an app a new person can continue to', async () => {
+    const { clientAllowsTemplate, getClient } = await import('./oidc-clients');
+    const reader = getClient('seed-bible-reader')!;
+    expect(clientAllowsTemplate(reader, 'ask-as-me')).toBe(true);
+    for (const scope of ['openid', 'agent', 'profile']) expect(reader.allowed_scopes).toContain(scope);
+  });
   it('rejects external, restricted, malformed, silent, unregistered and action requests', async () => {
     for (const path of [
       'https://evil.example' + REQUEST, '//evil.example' + REQUEST, '/\\evil.example' + REQUEST, 'javascript:alert(1)',
       '/workspace-access' + REQUEST.slice(1), REQUEST + '&session_key=aaa', REQUEST + '&prompt=none',
-      REQUEST + '&then=action', REQUEST + '&error=denied', REQUEST + '&client_id=church',
+      REQUEST + '&then=action', REQUEST + '&mode=redirect', REQUEST.replace('site-login', 'act-as-me'), REQUEST + '&error=denied', REQUEST + '&client_id=church',
       REQUEST.replace('church', 'unknown'), REQUEST.replace('church.example', 'other.example'),
       REQUEST.replace(client.delegate, '0x' + '1'.repeat(40)), REQUEST.replace('site-login', 'org-create'),
       REQUEST.replace('S256', 'plain'), REQUEST.replace('P'.repeat(43), 'bad'), REQUEST.replace('openid+agent', 'openid+other'),
