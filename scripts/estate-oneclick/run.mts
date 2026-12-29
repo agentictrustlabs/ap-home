@@ -62,8 +62,8 @@ import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTyp
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
 import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
-import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
-import { routeIssuerPublication } from './estate-membership.mts';
+import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
+import { issuerHostConfigured, routeIssuerPublication } from './estate-membership.mts';
 import { routeAuthorityConfig } from './estate-issuance-steps.mts';
 import { mintToken } from './kms.mts';
 
@@ -2179,6 +2179,20 @@ const steps: Record<string, Step> = {
       const operator = operatorPins(to === 'station' ? ['publication.vpcServiceId', 'issuance.vpcServiceId'] : ['direct']);
       if (!operator?.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins' };
       const record = issuanceRecord();
+      if (argv.includes('--initial')) {
+        if (to !== 'direct') throw Error('--initial requires --to direct');
+        const issuer = decl().issuer;
+        if (!issuer || issuer.statusMode !== 'vault' || issuer.chainId !== TOWN.chain.id) throw Error('declare the vault issuer on this town first');
+        const files = issuanceWorkerFiles(request.id);
+        const next = initialDirectRecord(record, {
+          operator, release: parseReleaseRecord(readFileSync(RELEASE_RECORD_FILE, 'utf8')),
+          issuer: issuer.agent.toLowerCase(), chainId: TOWN.chain.id, now: Math.floor(Date.now() / 1000),
+          hostConfigured: issuerHostConfigured(readFileSync(TOML_PATHS.vault, 'utf8'), request.id),
+          authorityConfigured: existsSync(files.authority) || existsSync(files.approver),
+        });
+        if (record.signing !== next.signing) writeIssuanceRecord(next);
+        return { state: 'done', detail: 'initial direct route selected. No Worker deployed. Continue with issuer-host and issuance-workers.' };
+      }
       const next = routedRecord(record, to);
       const n = signerNames(request.id);
       const stationIds = { publication: operator.publication.vpcServiceId, issuance: operator.issuance.vpcServiceId };

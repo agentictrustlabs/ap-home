@@ -7,12 +7,12 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import {
   DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, SIGNER_SECRETS, jwkThumbprint, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState,
-  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, accountEmailBinding, withReleaseRow,
+  publicationKeyCommands, publicationKeyName, publicationKeyWork, releaseConfigOf, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, accountEmailBinding, withReleaseRow,
   type SignerFacts, type SignerKmsState,
 } from './estate-direct-signing.mts';
 import { defaultMailboxAudience, issuanceWorkerConfigs, parseIssuanceRecord, routeAuthorityConfig, stationAuthorityOf, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceWorkerFacts } from './estate-issuance-steps.mts';
 import { issuerHostPlan, parseOperatorIssuerPins } from './estate-issuer-steps.mts';
-import { routeIssuerPublication, stageIssuerHost } from './estate-membership.mts';
+import { issuerHostConfigured, routeIssuerPublication, stageIssuerHost } from './estate-membership.mts';
 import { issuanceApproverNames } from './kms.mts';
 import { estateSignerConfig } from '../../apps/agent-runtime/src/evidence/estate-signer.ts';
 import { releaseKeyId, releaseSignerConfig } from '../../apps/agent-runtime/src/evidence/release-signer.ts';
@@ -350,4 +350,41 @@ test('the signer has the account-only email binding only when the estate\'s reco
   assert.equal(accountEmailBinding(undefined), '');
   assert.match(accountEmailBinding('hope-runtime'), /^\n\[\[services\]\]\nbinding = "ACCOUNT_EMAIL_KEY"\nservice = "hope-runtime"\nentrypoint = "AccountEmailKeyHolder"\n$/);
   assert.throws(() => accountEmailBinding('Not A Worker'));
+});
+
+const directOnly = parseOperatorIssuerPins(JSON.stringify({ ...operatorJson,
+  publication: { ...operatorJson.publication, vpcServiceId: undefined }, issuance: { evidence } }));
+const installed = { ...record, signer: { worker: signerNames(ESTATE).worker, tenantId: TENANT, callers: signerNames(ESTATE).callers, release: RELEASE_VPC } };
+const initial = { operator: directOnly, issuer: agent, chainId: CHAIN, now: NOW, hostConfigured: false, authorityConfigured: false,
+  release: withReleaseRow(release, releaseRowOf(signerFacts(), sha('9'), ESTATE_CREDENTIAL_ROWS.map((r) => r.signedType))) };
+
+test('a first direct route records the signer before the issuer host or authority exists', () => {
+  const next = initialDirectRecord(installed, initial);
+  assert.deepEqual(next, { ...installed, signing: 'direct' });
+  assert.deepEqual(initialDirectRecord(next, initial), next);
+  assert.deepEqual(parseIssuanceRecord(JSON.stringify(next), ESTATE), next);
+  const plan = issuerHostPlan({ ...hostFacts, operator: directOnly, signerService: next.signer!.worker });
+  const staged = stageIssuerHost(vault, plan.vault);
+  assert.equal(issuerHostConfigured(vault, ESTATE), false);
+  assert.equal(issuerHostConfigured(staged, ESTATE), true);
+  assert.equal(issuerHostConfigured(vault, 'blue'), true);
+  assert.equal(settingOf(staged, ESTATE, 'ESTATE_SIGNING'), 'direct');
+  assert.throws(() => issuerHostConfigured(vault, 'missing'), /ambiguous/);
+});
+
+test('a first direct route cannot migrate an installed host or change an existing station', () => {
+  assert.throws(() => initialDirectRecord(installed, { ...initial, operator }), /without station/);
+  assert.throws(() => initialDirectRecord(installed, { ...initial, hostConfigured: true }), /without --initial/);
+  assert.throws(() => initialDirectRecord(installed, { ...initial, authorityConfigured: true }), /without --initial/);
+  assert.ok(issuerHostConfigured(vault.replace('[env.hope.vars]', '[env.hope.vars]\nESTATE_ISSUER_HOST = "x"'), ESTATE));
+});
+
+test('a first direct route requires the matching signer, current release row and standing approval', () => {
+  assert.throws(() => initialDirectRecord(record, initial), /run issuance-signer first/);
+  assert.throws(() => initialDirectRecord({ ...installed, signer: { ...installed.signer, worker: 'blue-issuance-signer' } }, initial), /installed signer/);
+  assert.throws(() => initialDirectRecord(installed, { ...initial, release }), /current release row/);
+  assert.throws(() => initialDirectRecord(installed, { ...initial, chainId: CHAIN + 1 }), /current release row/);
+  assert.throws(() => initialDirectRecord(installed, { ...initial, now: record.callers!.expiresAt }), /current release row/);
+  assert.throws(() => initialDirectRecord({ ...installed, standing: undefined }, initial), /standing wire/);
+  assert.throws(() => initialDirectRecord({ ...installed, standing: { ...record.standing!, validUntil: NOW } }, initial), /standing wire/);
 });
