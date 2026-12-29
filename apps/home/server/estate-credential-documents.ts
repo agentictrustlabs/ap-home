@@ -54,8 +54,9 @@ export function onEstateCredentialDocumentGet(request: Request, env: Bindings): 
   if (request.method !== 'GET' && request.method !== 'HEAD') return refuse(405);
   const url = new URL(request.url);
   // The documents say this Home's origin in their own bytes, so they are served for that origin only.
-  const domain = env.AP_HOME_DOMAIN?.trim();
-  if (!domain || url.origin !== 'https://' + domain || url.href !== url.origin + url.pathname) return refuse(404);
+  // A Home on Cloudflare is told its domain; one elsewhere is built with its public origin.
+  const domain = env.AP_HOME_DOMAIN?.trim(), origin = domain ? 'https://' + domain : env.NEXT_PUBLIC_HOME_ORIGIN?.trim();
+  if (!origin || url.origin !== origin || url.href !== url.origin + url.pathname) return refuse(404);
   let documents: ReturnType<typeof estateCredentialDocuments>;
   try { documents = estateCredentialDocuments(url.origin); } catch { return refuse(404); }
   const found = documents.get(url.pathname);
