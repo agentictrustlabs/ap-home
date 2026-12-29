@@ -43,17 +43,32 @@ async function deployDevice({ agent, method }: ReservedSession, progress: (s:str
   return bootstrapWithWallet(address, progress, undefined, agent);
 }
 
+/** Google confirms the person on its own page, so approval and deployment are two visits to Home in one tab. The mark only
+ *  tells the second visit to continue; Home's server decides whether it may. */
+const GOOGLE_MARK = 'ap:google-setup';
+export async function confirmWithGoogle(agent: Hex) {
+  const { url } = await setupCall(agent, 'google-setup', {action:'start'});
+  if (typeof url !== 'string' || new URL(url).origin !== 'https://accounts.google.com') return fail();
+  sessionStorage.setItem(GOOGLE_MARK, agent);
+  window.location.assign(url);
+}
+export function googleConfirmed(agent: Hex): boolean {
+  const marked = sessionStorage.getItem(GOOGLE_MARK) === agent;
+  sessionStorage.removeItem(GOOGLE_MARK);
+  return marked;
+}
+
 export async function setUpFullHome(session: ReservedSession, email: string, otp: string, progress: (s:string)=>void) {
   const { method, agent } = session;
-  if (method === 'google') return fail();
   let token: string;
-  if (method === 'email') {
-    const r = await setupCall(agent, 'email/verify', {email:email.trim().toLowerCase(), otp:otp.trim()});
-    if (r.status !== 'issued' || r.via !== 'email' || r.custody !== true || r.agent !== agent ||
+  if (method === 'email' || method === 'google') {
+    const r = method === 'google' ? await setupCall(agent, 'google-setup', {action:'finish'})
+      : await setupCall(agent, 'email/verify', {email:email.trim().toLowerCase(), otp:otp.trim()});
+    if (r.status !== 'issued' || r.via !== method || r.custody !== true || r.agent !== agent ||
         r.setup !== true || typeof r.token !== 'string' || !r.token) return fail();
     token = r.token;
     progress('Deploying this agent and preparing its vault…');
-    const result = await secureHomeNoName({ token }, { reservedEmailAgent:agent });
+    const result = await secureHomeNoName({ token }, { reservedEmailAgent:agent, reservedVia:method });
     if (!result.ok || result.home.address.toLowerCase() !== agent) return fail();
   } else {
     const result = await deployDevice(session, progress);

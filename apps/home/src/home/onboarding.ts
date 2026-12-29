@@ -50,6 +50,7 @@ import {
 } from '../connect-client';
 import { writeGovernancePair, governanceGaps, governorOf, workspaceOperatingScope, WORKSPACE_CONTENT_SCOPE, WORKSPACE_GOVERNOR_RECORD, type GovernanceGrant } from '../lib/workspace-governor';
 import type { ConnectionKind } from '@agenticprimitives/agent-naming';
+import { keepAppRequest } from '../lib/app-return';
 import { startGoogleSignIn, startYouVersionSignIn } from '../server-client';
 import { writePendingEnrollJson } from '../components/onboarding/pending-enroll';
 import { ESTATE_NAME, nameLabel } from '../lib/domain';
@@ -150,8 +151,10 @@ export async function createHomeKey(name: string): Promise<DemoPasskey> {
  * entry screen and the onboarding journey, so it lives here (no component cycle).
  */
 export function continueWithGoogle(preferredName?: string, enrollStashJson?: string, personal = false): void {
-  if (personal) {
-    if (preferredName || enrollStashJson || window.location.href !== window.location.origin + '/') return;
+  // An app's page (`enrollStashJson`): the request waits in this tab, for a new person's account or a member's return.
+  if (personal && enrollStashJson) keepAppRequest();
+  else if (personal) {
+    if (preferredName || window.location.href !== window.location.origin + '/') return;
     takeAppRequestReturn();
     sessionStorage.removeItem('pendingHomeName');
   }
@@ -527,8 +530,8 @@ export async function secureHome(
  * the portal's ClaimPublicNameCard (`claimName`). Returns a home with an empty `name`.
  */
 export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via;
-  /** Upgrade the explicitly chosen private email agent. Never claim a name from a previous visit. */
-  reservedEmailAgent?: Address; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
+  /** Upgrade the explicitly chosen private email or Google agent. Never claim a name from a previous visit. */
+  reservedEmailAgent?: Address; reservedVia?: 'email' | 'google'; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
   /** The caller stays on this page and opens the session next: a new agent's vault key and grant may land after that. The
    *  session waits for them (`personPlanesComing`) before anything reads or writes her vault. */ planesLater?: boolean } = {}): Promise<Result<{ home: Home }>> {
   if (!auth?.token) return { ok: false, error: 'no custody session' };
@@ -539,7 +542,7 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
   if (!out.ok) return { ok: false, error: out.error };
   if (opts.reservedEmailAgent && out.agent.toLowerCase() !== opts.reservedEmailAgent.toLowerCase())
     return { ok: false, error: 'The deployed address differs from the chosen agent.' };
-  const via = opts.reservedEmailAgent ? 'email' : opts.claimPendingNameVia ?? 'google';
+  const via = opts.reservedEmailAgent ? opts.reservedVia ?? 'email' : opts.claimPendingNameVia ?? 'google';
   // Beside the name claim below: the planes are signed statements, not the account's transactions.
   const planes = created ? setUpNewPerson(out.agent, via, auth) : null;
   // OPT-IN (email/phone cards only — the Google flows consume `pendingHomeName` themselves): a member

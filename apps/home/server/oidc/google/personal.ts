@@ -1,7 +1,8 @@
-// Spec 470. Only the Home's own button can opt into the Google private ceremony.
-// The popup, organization review, account-link and connector paths cannot.
+// Spec 470. Only the Home's own button can opt into the Google private ceremony. That button is also on the page an app
+// opens: the app's request waits in the tab (lib/app-return.ts) and never travels through this sign-in.
+// The organization review, account-link and connector paths cannot.
 import { PERSON_HOMES } from '@ap-home/shared/person-access';
-import { addr, googleSubject } from '@ap-home/shared/private-agent';
+import { addr, googleSubject, type PrivateAgentLogin } from '@ap-home/shared/private-agent';
 import { sha256, stringToHex } from 'viem';
 import { CHAIN_ID } from '../../../src/lib/chain';
 import { isHomeAgent } from '../../../src/lib/home-locator';
@@ -13,9 +14,11 @@ import type { FnContext } from '../../_lib/server-broker';
 /** This Home's own address, where a person can work before deployment; elsewhere this path refuses. */
 const home = PERSON_HOMES.find(h => h.chainId === CHAIN_ID)?.iss ?? '';
 const callback = home + '/oidc/google/callback';
-const audience = 'demo-sso';
-const provider = 'https://accounts.google.com';
+export const audience = 'demo-sso';
+export const provider = 'https://accounts.google.com';
 const marker = 'personal-v1';
+/** The same browser and provider checks, for a person who chose to deploy the account they already use (setup.ts). */
+export const SETUP = 'setup-v1';
 const browserCookie = '__Host-ap-google=';
 const hash = (text: string) => sha256(stringToHex(text));
 const now = () => Math.floor(Date.now() / 1000);
@@ -43,21 +46,27 @@ export async function startPersonalGoogle(ctx: FnContext, login: Login) {
       request.headers.get('sec-fetch-site') !== 'same-origin' || request.headers.get('sec-fetch-user') !== '?1' ||
       [...params].length !== 3 || params.get('home') !== marker || params.get('aud') !== audience ||
       params.get('redirect_uri') !== home + '/') return privateFailure();
+  return new Response(null, { status: 302, headers: {
+    location: login.authUrl, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    'set-cookie': await bindBrowser(ctx, login, { home: marker }),
+  } });
+}
+
+/** Keep the attempt for this browser alone; answers the cookie that proves it on the return. */
+export async function bindBrowser({ env }: FnContext, login: Login, purpose: { home: string; setup?: string }) {
   const { state, codeVerifier, nonce } = login;
   const secret = privateNonce();
   // A host-only, HttpOnly random marker. Siblings cannot plant a cookie and a
   // copied state or callback URL does not disclose the original browser proof.
   await env.AUTH_CODES.put('oidc:' + state, JSON.stringify({
-    home: marker, client: env.GOOGLE_CLIENT_ID, expires: now() + 600, aud: audience, rpRedirect: home + '/',
+    ...purpose, client: env.GOOGLE_CLIENT_ID, expires: now() + 600, aud: audience, rpRedirect: home + '/',
     codeVerifier, nonce, browser: hash(state + ':' + secret),
   }), { expirationTtl: 600 });
-  return new Response(null, { status: 302, headers: {
-    location: login.authUrl, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-    'set-cookie': browserCookie + secret + '; Max-Age=600; Path=/; Secure; HttpOnly; SameSite=Lax',
-  } });
+  return browserCookie + secret + '; Max-Age=600; Path=/; Secure; HttpOnly; SameSite=Lax';
 }
 
 type PersonalState = {
+  setup?: string;
   home?: string; browser?: string; client?: string; expires?: number;
   aud: string; rpRedirect?: string; codeVerifier: string; nonce: string;
 };
@@ -66,8 +75,8 @@ export function personalGoogleReturn(ctx: FnContext, state: string, stash: Perso
   const cookies = (request.headers.get('cookie') ?? '').split(';').map(c => c.trim()).filter(c => c.startsWith(browserCookie));
   const secret = cookies[0]?.slice(browserCookie.length);
   return !!(configured(ctx) && url.pathname === '/oidc/google/callback' &&
-    Object.keys(stash).sort().join() === 'aud,browser,client,codeVerifier,expires,home,nonce,rpRedirect' &&
-    stash.home === marker && stash.client === env.GOOGLE_CLIENT_ID && stash.aud === audience && stash.rpRedirect === home + '/' &&
+    Object.keys(stash).sort().join() === 'aud,browser,client,codeVerifier,expires,home,nonce,rpRedirect' + (stash.home === SETUP ? ',setup' : '') &&
+    (stash.home === marker || stash.home === SETUP && /^0x[a-f0-9]{64}$/.test(String(stash.setup))) && stash.client === env.GOOGLE_CLIENT_ID && stash.aud === audience && stash.rpRedirect === home + '/' &&
     typeof stash.expires === 'number' && Number.isSafeInteger(stash.expires) && stash.expires > now() && stash.expires <= now() + 600 &&
     /^[\w-]{32}$/.test(state) && typeof stash.nonce === 'string' && /^[\w-]{32}$/.test(stash.nonce) &&
     typeof stash.codeVerifier === 'string' && /^[\w-]{43}$/.test(stash.codeVerifier) &&
@@ -82,7 +91,7 @@ export function googlePrincipal(p: { iss: string; sub: string; emailVerified: bo
 
 /** The ordinary linked-account resolver tolerates old and ambiguous records.
  * Reservation must not reinterpret one of these records as a new credential. */
-async function matchesSubject({ env }: FnContext, sub: string, agent: string) {
+export async function matchesSubject({ env }: Pick<FnContext, 'env'>, sub: string, agent: string) {
   const key = provider + '#' + sub;
   const [rotation, raw] = await Promise.all([
     env.AUTH_CODES.get('rotation:' + key), env.AUTH_CODES.get('facet:oidc:' + key),
@@ -94,6 +103,11 @@ async function matchesSubject({ env }: FnContext, sub: string, agent: string) {
   return links.length > 0 && links.every(link => link?.ref === 'kv-oidc' && link.assurance === 'asserted' && link.agent === agent);
 }
 
+export const googleLogin = (iss: string, agent: PrivateAgentLogin['agent'], sub: string, state: string): PrivateAgentLogin => ({
+  iss, aud: audience, chainId: CHAIN_ID, agent,
+  proof: { kind: 'google', iss: provider, sub, rotation: 0, nonce: hash('ap-google-login-v1:' + state) },
+});
+
 /** Called only after state is spent, PKCE and ID-token verification and
  * authenticated subject resolution. Only a confirmed deployment can continue
  * to ordinary Home. No private enrollment via an unmarked or indirect login. */
@@ -104,9 +118,6 @@ export async function routeGoogleAgent(ctx: FnContext, agent: string, direct?: {
     const status = await reservationState(ctx, { iss: home, aud: audience }, address);
     if (status === 'deployed') return null;
     if (!direct || direct.rotation !== 0 || !await matchesSubject(ctx, direct.sub, agent)) return privateFailure();
-    return openGooglePrivateAgent(ctx, {
-      iss: home, aud: audience, chainId: CHAIN_ID, agent: addr.parse(address),
-      proof: { kind: 'google', iss: provider, sub: direct.sub, rotation: 0, nonce: hash('ap-google-login-v1:' + direct.state) },
-    });
+    return openGooglePrivateAgent(ctx, googleLogin(home, addr.parse(address), direct.sub, direct.state));
   } catch { return privateFailure(); }
 }

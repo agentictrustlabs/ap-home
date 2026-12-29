@@ -109,10 +109,7 @@ function AppWaiting({ session, children }: { session: ReservedSession; children:
   if (!app) return children;
   const decline = () => { forgetAppRequest(); if (window.location.search) window.location.replace('/'); else setApp(null); };
   return <main className="portal-main"><PageHead title={app} />
-    {session.method === 'google'
-      ? <Card><p>{app} needs a deployed account. Open {app} again and choose Google there to set one up.</p>
-          <Toolbar><Button onClick={decline}>Not now</Button></Toolbar></Card>
-      : <FullHomeSetup session={session} app={app} cancel={decline} />}
+    <FullHomeSetup session={session} app={app} cancel={decline} />
   </main>;
 }
 function appNameOf(path: string): string {

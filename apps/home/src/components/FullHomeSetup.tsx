@@ -1,5 +1,5 @@
 'use client';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { sendPrivateCode, type ReservedSession } from '../home/private-sign-in';
 import { Button, Card, ErrorNote, Section, Toolbar } from '../ui';
 
@@ -9,7 +9,19 @@ export function FullHomeSetup({ session, cancel, app }: { session: ReservedSessi
   const [email, setEmail] = useState(''), [code, setCode] = useState('');
   const [busy, setBusy] = useState(''), [failure, setFailure] = useState('');
   const lock = useRef(false);
-  const mail = session.method === 'email';
+  const mail = session.method === 'email', google = session.method === 'google';
+  // Back from Google's page: the person approved the deployment before leaving, so setup continues.
+  useEffect(() => {
+    if (!google) return;
+    void import('../home/full-home').then(async m => {
+      if (lock.current || !m.googleConfirmed(session.agent)) return;
+      lock.current = true;
+      setConsent(true); setBusy('Checking your sign-in again…');
+      try { await m.setUpFullHome(session,'','',setBusy); }
+      catch { setFailure('Setup could not be confirmed. If deployment started, sign in from Home to check its status before trying again.'); }
+      finally { setBusy(''); lock.current=false; }
+    });
+  }, [google, session]);
   async function submit() {
     if (lock.current || !consent) return;
     lock.current = true;
@@ -22,7 +34,8 @@ export function FullHomeSetup({ session, cancel, app }: { session: ReservedSessi
         return;
       }
       setBusy('Checking your sign-in again…');
-      const {setUpFullHome} = await import('../home/full-home');
+      const {setUpFullHome, confirmWithGoogle} = await import('../home/full-home');
+      if (google) return await confirmWithGoogle(session.agent);
       await setUpFullHome(session,email,code,setBusy);
     } catch {
       setCode('');
@@ -36,6 +49,7 @@ export function FullHomeSetup({ session, cancel, app }: { session: ReservedSessi
       <p>Keep your agent address and deploy its account on the public network. This can submit transactions and incur fees. Deployment is permanent.</p>
       <p>Home will prepare your vault and request eligible estate credentials. Your estate connection may become discoverable. You can choose a name later.</p>
       <p>{mail ? 'Use the same email and a fresh code. Submitting the code approves deployment.' :
+        google ? 'Google will ask you to choose the same account again. Then Home deploys it and continues here.' :
         'Verify with the same sign-in method, approve the deployment signature, then sign in again.'}</p>
       <form onSubmit={e=>{e.preventDefault(); void submit();}}>
         {mail && <label>Same email address
@@ -50,7 +64,7 @@ export function FullHomeSetup({ session, cancel, app }: { session: ReservedSessi
           {' '}I approve deploying this agent and setting up full Home.</label>
         <Toolbar>
           <Button variant="primary" type="submit" disabled={!consent || !!busy}>
-            {mail && !sent ? 'Send setup code' : 'Verify and deploy'}
+            {mail && !sent ? 'Send setup code' : google ? 'Confirm with Google and deploy' : 'Verify and deploy'}
           </Button>
           <Button type="button" disabled={!!busy} onClick={cancel}>{app ? 'Not now' : 'Keep using private agent'}</Button>
         </Toolbar>
