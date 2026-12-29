@@ -68,6 +68,8 @@ function scoped(env: Env, owner: Hex, id: Hex) {
   const scope = { owner: 'eip155:' + chain + ':' + owner, resource: 'private-agent:' + id, classification } as const;
 
   const home = personHomeOf(env);
+  // Spec 471. An app's records need the Home's own origin and chain, not a person-service or membership issuer.
+  const signInHome = privateSignInHomeOf(env);
 
   // Reconstruct the storage key from the exact approved record. A grant's ID is
   // the signed delegation digest, including its owner, target, window and actor.
@@ -99,7 +101,7 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     const allowed = appAccess.safeParse(raw);
     if (allowed.success) {
       const { grant: g } = allowed.data;
-      if (!home || g.iss !== home.iss || g.owner !== owner || g.chainId !== chain || g.created > now() || g.expires <= now() ||
+      if (!signInHome || g.iss !== signInHome.iss || g.owner !== owner || g.chainId !== chain || g.created > now() || g.expires <= now() ||
           accountDigest(allowed.data) !== id || !appAccessDigest(g)) throw Error('app_access_invalid');
       return allowed.data;
     }
@@ -324,7 +326,7 @@ function scoped(env: Env, owner: Hex, id: Hex) {
   async function app(input: AppVaultRequest): Promise<AppRecordReply | null> {
     const { client_id, folder, command: cmd, expires } = appVaultRequest.parse(input);
     const fresh = () => now() < expires && expires <= now() + 65;
-    if (!home || !fresh()) return null;
+    if (!signInHome || !fresh()) return null;
     const prefix = 'vault:content.artifact.private-app.' + client_id + '.' + folder + '/';
     const enrolledLive = `EXISTS (SELECT 1 FROM vault_objects p WHERE p.owner_address=? AND p.resource=? AND p.rev=0
       AND p.classification=? AND p.deleted_at IS NULL)`;

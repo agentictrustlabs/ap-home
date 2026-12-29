@@ -2,7 +2,7 @@
 // app-signed request to the private gate, the second carries what the runtime verified about a deployed account.
 // Never log a request, a record or its name.
 import { appCarryRequest, appRecordRequest, type AppRecordReply, type ReservedAppRecords } from '@ap-home/shared/app-access';
-import { personHomeOf } from '@ap-home/shared/person-access';
+import { privateSignInHomeOf } from '@ap-home/shared/private-agent';
 
 const MAX = 64 * 1024;
 const STATUS: Record<Extract<AppRecordReply, { refused: string }>['refused'], number> = {
@@ -43,7 +43,7 @@ export async function appRecords(request: Request, gate: Partial<ReservedAppReco
 /** `who` is verified: the deployed person, and the app key their delegation names. The body can choose neither. */
 export async function appCarry(raw: string, who: { owner: string; app: string },
   env: { PERSON_ACCESS?: Partial<ReservedAppRecords>; ESTATE_ID?: string; CHAIN_ID?: string }): Promise<Response> {
-  const home = personHomeOf(env), body = parsed(raw) as { client_id?: unknown; command?: unknown } | null;
+  const home = privateSignInHomeOf(env), body = parsed(raw) as { client_id?: unknown; command?: unknown } | null;
   if (!home || !env.PERSON_ACCESS?.appCarry) return answer(null);
   const q = appCarryRequest.safeParse({ iss: home.iss, chainId: home.chainId, owner: who.owner.toLowerCase(), app: who.app.toLowerCase(),
     client_id: body?.client_id, command: body?.command });

@@ -156,6 +156,11 @@ it('after deployment, hands the records only to the key the runtime verified, an
   const res = await appCarry(JSON.stringify({ client_id, owner: f.owner, app: f.owner, command: { op: 'list' } }), { owner: f.actor, app }, env);
   expect(res.status).toBe(200);
   expect(seen).toHaveBeenCalledWith(expect.objectContaining({ owner: f.actor, app }));
+  // Every sign-in Home, whether or not it has a person-service issuer. Another estate's chain is not one.
+  const at = (ESTATE_ID: string, CHAIN_ID: string) => appCarry(JSON.stringify({ client_id, command: { op: 'list' } }), { owner: f.actor, app }, { ...env, ESTATE_ID, CHAIN_ID });
+  expect((await at('ap3-estate', '3436996')).status).toBe(200);
+  expect(seen).toHaveBeenLastCalledWith(expect.objectContaining({ iss: 'https://ap3.agenticprimitives.net', chainId: 3436996 }));
+  expect((await at('ap3-estate', '3432073')).status).toBe(503);
 });
 
 it('needs the person’s own live session, a fresh review and a registered app', async t => {

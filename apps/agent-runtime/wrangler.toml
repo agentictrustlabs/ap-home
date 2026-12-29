@@ -2366,6 +2366,12 @@ id = "361daaaae7654123adf0689207112cdc"
 binding = "MCP"
 service = "ap3-estate-vault"
 
+# App records before deployment (spec 471). AP3 has no person-service row, so every other use of this binding refuses.
+[[env.ap3-estate.services]]
+binding = "PERSON_ACCESS"
+service = "ap3-estate-private-agent"
+entrypoint = "PersonAccessGate"
+
 [[env.ap3-estate.services]]
 binding = "DISCOVERY_MCP"
 service = "demo-discovery-mcp-faithnet"

@@ -8,6 +8,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { buildVaultKeyAuthorization, buildVaultKeyVerifier, resolvePersonVault, verifyAndStoreBinding } from '../src/vault-key.js';
 import { akcsVaultKeyRef, selectVaultKeyProvider } from '@agenticprimitives/key-custody';
 import { enrolled } from '@ap-home/shared/private-agent';
+import { privateSignInHomes } from '@ap-home/shared/private-agent';
 import { personProfileDigest, personProfileTerms, reservedAuthorization, reservedHolder, reservedTerms, type PersonProfileRequest } from '@ap-home/shared/person-access';
 import { checkedPersonProfileReply, personProfileCommand } from '@ap-home/shared/person-profile';
 import { createDemoVault } from '../src/vault.js';
@@ -880,11 +881,19 @@ for (const which of ['authorization', 'enrollment']) it('rechecks the ' + which 
   expect(removed).toBe(true);
 });
 
-it('keeps an app’s records sealed in its own folder, versioned, bounded and tied to the enrollment (spec 471)', async t => {
-  const chain = reservedTerms.chainId, f = setup(chain, 'ap1-estate'); t.onTestFinished(() => f.sqlite.close());
+it.for(Object.values(privateSignInHomes))('keeps an app’s records sealed in its own folder, versioned, bounded and tied to the enrollment at $estate (spec 471)', async ({ estate, chainId: chain, iss }, t) => {
+  const f = setup(chain, estate); t.onTestFinished(() => f.sqlite.close());
   const v = f.vault({ CHAIN_ID: String(chain) }), pin = { ...enrollment, plan: { ...enrollment.plan, chainId: chain } }, ref = accountDigest(pin);
   expect(await v.put(owner, ref, pin)).toBe(true);
   const expires = Math.floor(Date.now() / 1000) + 30;
+  // The permission itself is kept here first, and only for this Home's own origin and chain.
+  const permission = (over: object = {}) => ({ grant: { profile: 'ap-reserved-app-access-v1', iss, chainId: chain, owner, enrollment: ref,
+    initializationDigest: pin.plan.initializationDigest, method: 'email', controller: null, client_id: 'seed-bible-reader', app: '0x' + '77'.repeat(20),
+    folder: 'seed-bible', operations: ['record.read', 'record.save'], nonce: hash(9), created: expires - 60, expires: expires - 60 + 7 * 24 * 3600, ...over }, wrapper: '0x01' });
+  const keep = (p: object) => v.put(owner, accountDigest(p), p);
+  expect(await keep(permission({ iss: 'https://other.example' }))).toBe(false);
+  expect(await keep(permission({ chainId: chain + 1 }))).toBe(false);
+  expect(await keep(permission())).toBe(true);
   const ask = (command: object, over: object = {}) => v.app({ owner, enrollment: ref, client_id: 'seed-bible-reader', folder: 'seed-bible', expires, command, ...over } as never);
   const name = 'highlights/JHN/3.jsonld', text = 'For God so loved';
   expect(await ask({ op: 'read', name })).toEqual({ op: 'read', record: null });
