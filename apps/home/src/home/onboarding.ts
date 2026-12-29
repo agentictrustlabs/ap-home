@@ -7,7 +7,10 @@
 // the server signs with — see spec 235). The operations are via-parameterized so the journey
 // branches on the chosen credential.
 import { OWNER_CHOOSES_HOME_ROUTE } from '../lib/home-routing';
-import { PREVIOUS_GENERATION } from '../lib/chain';
+import { CHAIN, CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL, MOVED_CONTRACTS, PREVIOUS_GENERATION, PREVIOUS_PERMISSIONS } from '../lib/chain';
+import { createPublicClient, http } from 'viem';
+import { accepted, stillGiven, underCurrentContracts, type PermissionReader } from '../lib/renewed-permission';
+import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import { rememberAppRequest, takeAppRequestReturn } from '../lib/app-request';
 import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
@@ -1999,6 +2002,31 @@ export async function refreshStewardedGrantCoverage(input: {
   return { checked: orgs.map((o) => o.agent), failed };
 }
 
+/** What the person and an agent they look after allow each other, signed again where it names contracts that were
+ *  replaced (`renewed-permission.ts`), and saved to the person's own record. Returns how many were renewed. */
+export async function renewLinkPermissions(row: { agent: Address; stewardshipDelegation?: unknown; membershipDelegation?: unknown }, person: Address, token: string,
+  sign: (giver: Address) => Promise<(hash: Hex) => Promise<Hex>>, base = '', rpcUrl = DEFAULT_RPC_URL): Promise<number> {
+  if (!PREVIOUS_PERMISSIONS) return 0;
+  const reader = createPublicClient({ chain: CHAIN, transport: http(rpcUrl) }) as unknown as PermissionReader;
+  const renewed: Record<string, DelegationWire> = {};
+  for (const key of ['stewardshipDelegation', 'membershipDelegation'] as const) {
+    const old = row[key] as DelegationWire | undefined;
+    const giver = String(old?.delegator ?? '').toLowerCase();
+    // Only what this person can sign for: the agent they look after, or themselves.
+    if (!old?.caveats || (giver !== row.agent.toLowerCase() && giver !== person.toLowerCase())) continue;
+    const next = underCurrentContracts(old, MOVED_CONTRACTS);
+    if (!next || !(await stillGiven(old, { reader, chainId: CHAIN_ID, previousManager: PREVIOUS_PERMISSIONS.manager, previousTimestamp: PREVIOUS_PERMISSIONS.timestamp }))) continue;
+    const hash = hashDelegation({ ...next, salt: BigInt(next.salt) } as unknown as Delegation, CHAIN_ID, CONTRACTS.delegationManager);
+    const signed = { ...next, signature: await (await sign(old.delegator))(hash) };
+    if (!(await accepted(signed, { reader, chainId: CHAIN_ID, manager: CONTRACTS.delegationManager }))) throw new Error('the account did not accept the renewed permission, so it was not saved');
+    renewed[key] = signed;
+  }
+  if (!Object.keys(renewed).length) return 0;
+  const res = await fetch(`${base}/connect/related-orgs`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ person, orgAgent: row.agent, ...renewed }) });
+  if (!res.ok) throw new Error(String(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `the renewed permission was not saved (HTTP ${res.status})`));
+  return Object.keys(renewed).length;
+}
+
 /**
  * EVERY AGENT A PERSON STEWARDS MOVES WITH THEM (Ring 0 spec 447), on an estate whose contracts were replaced in place.
  * Treasuries, services, workspaces and teams included: the coverage check above looks at organizations only. An agent
@@ -2006,17 +2034,21 @@ export async function refreshStewardedGrantCoverage(input: {
  * check above: a device is asked when its owner next uses that agent (`signHashFor` moves it first).
  */
 export async function moveStewardedAgents(input: {
-  token: string; via: Via; promptless: boolean;
-  list: (token: string) => Promise<Array<{ agent: Address; relationship?: string }>>;
+  token: string; via: Via; promptless: boolean; person?: Address;
+  list: (token: string) => Promise<Array<{ agent: Address; relationship?: string; stewardshipDelegation?: unknown; membershipDelegation?: unknown }>>;
   sign?: typeof signHashFor; activate?: typeof activateInteractionsIfNeeded;
   status?: (agent: Address) => Promise<{ granted?: boolean; current?: boolean }>;
 }): Promise<{ failed: Array<{ agent: Address; error: string }> }> {
   if (!PREVIOUS_GENERATION || !input.promptless) return { failed: [] };
   const status = input.status ?? (async (a) => (await fetch(`/a2a/interactions/${a.toLowerCase()}/status`)).json());
   const failed: Array<{ agent: Address; error: string }> = [];
-  for (const { agent } of (await input.list(input.token)).filter((r) => (r.relationship ?? 'steward') === 'steward')) {
+  const sign = (agent: Address) => (input.sign ?? signHashFor)(input.via, agent, { token: input.token });
+  // Another name of the person's own (`self`) is theirs to sign for too.
+  for (const row of (await input.list(input.token)).filter((r) => (r.relationship ?? 'steward') !== 'member')) {
+    const { agent } = row;
     try {
-      await (input.sign ?? signHashFor)(input.via, agent, { token: input.token });
+      await sign(agent);
+      if (input.person) await renewLinkPermissions(row, input.person, input.token, sign);
       const st = await status(agent);
       if (!st.granted || st.current !== false) continue;
       const r = await (input.activate ?? activateInteractionsIfNeeded)(agent, input.via, { token: input.token }, false, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS);

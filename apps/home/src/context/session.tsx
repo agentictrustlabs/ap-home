@@ -292,7 +292,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       await inPlace; // her agents are listed from her vault
       const r = await refreshStewardedGrantCoverage({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
       for (const f of r.failed) console.warn(`[interactions] ${f.agent}: grant coverage not refreshed:`, f.error);
-      const m = await moveStewardedAgents({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
+      const m = await moveStewardedAgents({ token: session.token, via, promptless, person: addr as Address, list: (t) => listManagedAgents(t, 'any') });
       for (const f of m.failed) console.warn(`[contracts] ${f.agent}: not updated to the current contracts yet:`, f.error);
     })().catch(() => undefined);
     // Legacy routing only. Spec 470 keeps the choice independent of login, repair and recovery.

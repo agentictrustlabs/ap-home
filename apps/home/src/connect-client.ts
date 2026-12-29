@@ -1705,6 +1705,7 @@ export interface ManagedAgent {
    * and revocable — and the endpoint already returns it.
    */
   stewardshipDelegation?: unknown;
+  membershipDelegation?: unknown;
   /** spec 342 — projected lifecycle status (absent = active). See `lib/org-lifecycle.ts`. */
   status?: OrgLifecycleStatus;
   /** spec 344/424 — for a governed `.workspace`, the ORGANIZATION that governs it (`aporg:governedBy`). A
@@ -2264,7 +2265,7 @@ export async function listManagedAgentsFor(sessionToken: string, persona: string
   return managedAgentsFrom(b, surface);
 }
 
-type RelatedOrgsRows = { orgs?: Array<{ orgAgent: Address; orgName: string; kind?: string; parent?: Address; governor?: Address; createdAt: number | null; proofHash?: string; relationship?: string; stewardshipDelegation?: unknown; status?: string; purpose?: string; nameIsLocal?: boolean }> };
+type RelatedOrgsRows = { orgs?: Array<{ orgAgent: Address; orgName: string; kind?: string; parent?: Address; governor?: Address; createdAt: number | null; proofHash?: string; relationship?: string; membershipDelegation?: unknown; stewardshipDelegation?: unknown; status?: string; purpose?: string; nameIsLocal?: boolean }> };
 
 function managedAgentsFrom(b: RelatedOrgsRows, surface: OrgSurface): ManagedAgent[] {
   const rows = (b.orgs ?? []).map((o) => ({
@@ -2277,6 +2278,7 @@ function managedAgentsFrom(b: RelatedOrgsRows, surface: OrgSurface): ManagedAgen
     relationship: (o.relationship === 'member' ? 'member' : o.relationship === 'self' ? 'self' : 'steward') as 'steward' | 'member' | 'self',
     ...(o.purpose ? { purpose: o.purpose } : {}),
     ...(o.stewardshipDelegation ? { stewardshipDelegation: o.stewardshipDelegation } : {}),
+    ...(o.membershipDelegation ? { membershipDelegation: o.membershipDelegation } : {}),
     ...(o.status ? { status: o.status as OrgLifecycleStatus } : {}),
     ...(o.governor ? { governor: o.governor } : {}),
     ...(o.nameIsLocal ? { nameIsLocal: true } : {}),

@@ -18,6 +18,7 @@
 //
 // Reviewed public records are maintained in deployments/ independently of npm ABI releases.
 
+import { movedAddresses, type MovedAddresses } from './renewed-permission';
 import frontRange from '../../../../deployments/json/fr-town-2.json';
 import hn from '../../../../deployments/json/hn-town.json';
 import { contractsGenerationOf } from '@agenticprimitives/agent-account';
@@ -185,6 +186,14 @@ export const CONTRACTS = {
 export const PREVIOUS_GENERATION: { bridge: Address; factory: Address } | null = (() => {
   const d = DEPLOYED as unknown as { generation5Bridge?: Address; previousGeneration?: { agentAccountFactory?: Address } };
   return d.generation5Bridge && d.previousGeneration?.agentAccountFactory ? { bridge: d.generation5Bridge, factory: d.previousGeneration.agentAccountFactory } : null;
+})();
+
+/** The contracts that move replaced, old address to new. Empty on an estate that never moved. */
+export const MOVED_CONTRACTS: MovedAddresses = movedAddresses((DEPLOYED as unknown as { previousGeneration?: Record<string, unknown> }).previousGeneration, DEPLOYED as unknown as Record<string, unknown>);
+/** Where a permission from before that move is asked about: the manager that recorded withdrawals, and its time limit. */
+export const PREVIOUS_PERMISSIONS: { manager: Address; timestamp?: Address } | null = (() => {
+  const p = (DEPLOYED as unknown as { previousGeneration?: { delegationManager?: Address; timestampEnforcer?: Address } }).previousGeneration;
+  return p?.delegationManager ? { manager: p.delegationManager, timestamp: p.timestampEnforcer } : null;
 })();
 
 /** Spec 445 (audit RUNC-1) — the contracts the organization's OVERSIGHT wire is built from, in the shape
