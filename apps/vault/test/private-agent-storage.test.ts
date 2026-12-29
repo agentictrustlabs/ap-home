@@ -761,6 +761,37 @@ it('opens the two pinned records concurrently and audits two unwraps for a compl
   expect(f.calls).toEqual([unwrap, unwrap]); // no unpaired retry
 });
 
+it.runIf(process.env.AP_WORKSPACE_TIMINGS === '20')('measures encrypted workspace status with audited key calls', async t => {
+  const f = await workspaceFixture(t);
+  const kms = globalThis.fetch;
+  const auditCount = () => f.audit().filter(e => e.action === 'key-custody.envelope.unwrap').length;
+  for (const keyDelayMs of [0, 12]) {
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (keyDelayMs) await new Promise(resolve => setTimeout(resolve, keyDelayMs));
+      return kms(url, init);
+    });
+    for (let i = 0; i < 3; i++) expect(await f.status()).toMatchObject({ owner: f.actor, active: true });
+    f.calls.length = 0;
+    const before = auditCount();
+    const samples: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const start = performance.now();
+      const status = await f.status();
+      samples.push(performance.now() - start);
+      expect(status).toMatchObject({ owner: f.actor, active: true });
+    }
+    expect(f.calls).toEqual(Array(2 * samples.length).fill('/v1/data-keys/unwrap'));
+    expect(auditCount() - before).toBe(f.calls.length);
+    samples.sort((a, b) => a - b);
+    process.stdout.write('Encrypted workspace status ' + JSON.stringify({
+      keyDelayMs, count: samples.length, medianMs: (samples[9]! + samples[10]!) / 2,
+      p95Ms: samples[18], unwrapsPerCheck: f.calls.length / samples.length,
+    }) + '\n');
+  }
+  f.state.failure = true;
+  expect(await f.status()).toBeNull();
+}, 30_000);
+
 it('refuses substituted workspace pins, another owner, wrong keys and an expired proof', async t => {
   const f = await workspaceFixture(t);
   const pin = f.record.proof.enrollment;
