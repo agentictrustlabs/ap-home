@@ -46,7 +46,7 @@ export async function browserBundle() {
         export const WorkingBar=()=>null, PersonalEmailCredentials=forbidden, CredentialRequests=forbidden, TodayView=()=>null, AgentSwitcher=forbidden, AlertBell=forbidden, useOwnPhoto=forbidden, useAvatar=()=>null,
           AUD='fixture', cacheConnectionCustodian=forbidden, declareEstate=forbidden, listManagedAgents=forbidden,
           exchangeCode=forbidden, estateCredentialsBegun=forbidden, finishEstateCredentials=forbidden,
-          requestEstateCredentials=forbidden, parseAgentSubdomain=forbidden, setSsoCookie=forbidden,
+          requestEstateCredentials=forbidden, parseAgentSubdomain=forbidden, setSsoCookie=()=>window.performSetup ? undefined : forbidden(), // only once the account is set up
           readSsoCookie=()=>null, clearSsoCookie=forbidden, isAllowedRelyingOrigin=forbidden,
           clientAllowsRedirect=forbidden, clientAllowsTemplate=forbidden, getClient=forbidden,
           ensurePlaybook=forbidden, activateInteractionsIfNeeded=forbidden, activateVaultIfNeeded=forbidden,
