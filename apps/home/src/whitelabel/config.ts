@@ -1132,6 +1132,9 @@ const faithImpact: WhiteLabelConfig = {
       // reader-a2a's asking key (`READER_ASK_PRIVATE_KEY` on seed-bible-reader-a2a-faithnet) — a revocable delegate.
       ask_delegate: (process.env.NEXT_PUBLIC_SEED_BIBLE_READER_ASK_DELEGATE || '0xb77a627a4ad23af518f9626186F7bE4D2cC4BFf1') as `0x${string}`,
       ask_with_login: true,
+      // Spec 471 — works for a person whose account is not deployed: their marks are kept in the `seed-bible` folder at
+      // their Home under a separate 7-day permission. The private gate's own list must name this app too.
+      reserved_records: true,
       libraryFolders: ['seed-bible'],
       // Spec 412 W6 — the reader shows the person's HOME profile (first and last name, photo) as theirs: a read-only,
       // revocable grant for the vault profile alone, minted in the same sign-in. A change made in the reader is

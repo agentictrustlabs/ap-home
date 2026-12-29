@@ -1,5 +1,6 @@
 'use client';
 // Keep the same page hierarchy without mounting deployed-only readers.
+import { ReservedApps } from '../ReservedAppConsent';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSession } from '../../context/session';
 import { requestPerson } from '../../home/person-request';
@@ -128,6 +129,7 @@ export function ReservedGrants({ session, personName }: Props & { personName?: s
       <List><Row href="/workspace-access" title="Manage workspace access"
         meta="Review active workspace sessions and withdraw access. Completed actions stay in place." /></List>
     </Section>
+    <ReservedApps session={session} />
     <ProfileAccess key={session.agent + '/' + session.method + '/' + session.expires} session={session} />
     {session.method !== 'email' && <Unavailable>
       <Section title="Share your display name">

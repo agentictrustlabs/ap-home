@@ -7,7 +7,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { PrivateAgentGate } from '@ap-home/shared/private-agent';
 
-const ACTS = ['open', 'state', 'act', 'archive', 'workspace'] as const;
+const ACTS = ['open', 'state', 'act', 'archive', 'workspace', 'apps'] as const;
 // A record's body is at most 32 KiB; the rest is the proof, the title and the envelope.
 const MAX_BODY = 96 * 1024;
 const json = (status: number, body: unknown): Response =>

@@ -11,6 +11,9 @@ const loginFields = new Set(['client_id', 'redirect_uri', 'response_type', 'scop
 const loginTemplates = new Set(['site-login', 'ask-as-me']);
 const templateOf = (q: URLSearchParams) => q.get('delegation_template') ?? q.get('template') ?? '';
 
+/** The one shape of app request that may outlast a sign-in. The server checks it again. */
+export const appRequestPath = (path: unknown) => requestAt(path);
+
 function requestAt(path: unknown): string | null {
   if (typeof path !== 'string' || !path.startsWith('/?') || path.length > 8192 || path.includes('#')) return null;
   const q = new URLSearchParams(path.slice(2));
@@ -55,7 +58,8 @@ export function setupFeature(path: string) {
   if (path === '/security/sign-in') return { path, label: 'Manage sign-in methods' };
   return null;
 }
-export type SetupTarget = { path: string; label: string; app?: boolean };
+/** `reserved`: the app also works before deployment (spec 471), so setup is offered and never required. */
+export type SetupTarget = { path: string; label: string; app?: boolean; reserved?: boolean };
 
 /** Resolve the registered app and exact redirect before showing any setup offer. */
 export async function setupApp(path: string): Promise<SetupTarget | null> {
@@ -69,7 +73,8 @@ export async function setupApp(path: string): Promise<SetupTarget | null> {
         !clientAllowsTemplate(client, templateOf(q)) || !client.delegate ||
         (q.has('delegate') && q.get('delegate')!.toLowerCase() !== client.delegate.toLowerCase()) ||
         (q.has('scope') && q.get('scope')!.split(' ').some(s => !client.allowed_scopes.includes(s)))) return null;
-    return { path, label: client.name || new URL(redirect).host, app: true };
+    return { path, label: client.name || new URL(redirect).host, app: true,
+      ...(client.reserved_records && templateOf(q) === 'ask-as-me' && client.ask_delegate && { reserved: true }) };
   } catch { return null; }
 }
 

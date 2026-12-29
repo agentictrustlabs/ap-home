@@ -9,6 +9,7 @@ import { verificationElapsed, signalPrivateChange } from '../../lib/private-sign
 import { forgetAppRequest, googleSetupPath, setupApp, setupFeature, waitingAppRequest, type SetupTarget } from '../../lib/app-return';
 import { DEPLOYMENT_EPOCH } from '../../lib/chain';
 import { FullHomeSetup } from '../FullHomeSetup';
+import { ReservedAppConsent } from '../ReservedAppConsent';
 import { personRouteAvailable } from './person-availability';
 import { Button, Card, LinkButton, PageHead, Toolbar } from '../../ui';
 import { useSession, ReservedSessionProvider } from '../../context/session';
@@ -112,6 +113,8 @@ function ActivationRequest({ session, children }: { session: ReservedSession; ch
   const [returning] = useState(() => googleSetupPath(session, DEPLOYMENT_EPOCH));
   const [path] = useState(() => returning ?? waitingAppRequest(session.agent));
   const [target, setTarget] = useState<SetupTarget | null>();
+  // Deployment is this person's choice when the app works without it (spec 471). Google's return means they chose it.
+  const [deploy, setDeploy] = useState(!!returning);
   useEffect(() => {
     if (!path) {
       // An error response, a different destination or a stale session cannot
@@ -141,6 +144,9 @@ function ActivationRequest({ session, children }: { session: ReservedSession; ch
   if (path !== '/' && target === undefined) return <p role="status">Checking the request…</p>;
   if (target === null) return <main className="portal-main"><PageHead title="Could not verify this request" />
     <Card><p>No changes were made. Open the app to try again.</p><Button onClick={decline}>Back to Home</Button></Card>
+  </main>;
+  if (target?.reserved && !deploy) return <main className="portal-main">
+    <ReservedAppConsent session={session} target={target} setUp={() => setDeploy(true)} cancel={decline} />
   </main>;
   return <main className="portal-main">
     <FullHomeSetup session={session} target={target} returning={!!returning} cancel={decline} />

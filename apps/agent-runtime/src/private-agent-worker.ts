@@ -2,6 +2,7 @@
 // a deployment port, a raw signing endpoint or a caller-selected object ID.
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { checkedPersonReply, personInteraction, type PersonAccessGate as PersonAccess, type PersonInteraction } from '@ap-home/shared/person-access';
+import type { AppCarryRequest, AppRecordRequest, ReservedAppRecords } from '@ap-home/shared/app-access';
 import type { PrivateAgentGate } from '@ap-home/shared/private-agent';
 import { createPrivateAgentGate } from './private-agent-gate.js';
 import { pinnedEpoch } from './private-agent-reader.js';
@@ -12,6 +13,8 @@ import { membershipSql } from './organization-member-sql.js';
 type Env = PrivateAgentStorageEnv & {
   PRIVATE_AGENT_ESTATE: string;
   PRIVATE_WORKSPACE_CLIENTS?: string;
+  /** Spec 471: the apps a person may let keep their records before deployment. Absent: none. */
+  PRIVATE_APPS?: string;
   PRIVATE_AGENT_ACCOUNT: AccountService;
   PRIVATE_AGENTS: DurableObjectNamespace<PrivateAgentDO>;
 };
@@ -21,7 +24,7 @@ const station = 'private-personal-agents-v1';
 type Query<K extends keyof PrivateAgentGate> = Parameters<NonNullable<PrivateAgentGate[K]>>[0];
 
 export class PrivateAgentDO extends DurableObject<Env> {
-  #gate: PrivateAgentGate & PersonAccess;
+  #gate: PrivateAgentGate & PersonAccess & ReservedAppRecords;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     if (!ctx.id.equals(env.PRIVATE_AGENTS.idFromName(station))) throw Error('private_agent_station');
@@ -34,11 +37,15 @@ export class PrivateAgentDO extends DurableObject<Env> {
       custodian: privateCustodyPort(reader, settings),
       ...(env.PRIVATE_WORKSPACE_CLIENTS && { workspace: { town: settings.town,
         epoch: pinnedEpoch(settings.chainId) ?? '', clients: env.PRIVATE_WORKSPACE_CLIENTS } }),
+      ...(env.PRIVATE_APPS && { apps: env.PRIVATE_APPS }),
       ...privateAgentStorage(env, sql, settings, reader),
     });
   }
   workspace(q: Query<'workspace'>) { return this.#gate.workspace!(q); }
   interact(q: PersonInteraction) { return this.#gate.interact(q); }
+  apps(q: Query<'apps'>) { return this.#gate.apps!(q); }
+  appRecord(q: AppRecordRequest) { return this.#gate.appRecord(q); }
+  appCarry(q: AppCarryRequest) { return this.#gate.appCarry(q); }
   open(q: Query<'open'>) { return this.#gate.open(q); }
   state(q: Query<'state'>) { return this.#gate.state(q); }
   act(q: Query<'act'>) { return this.#gate.act(q); }
@@ -47,6 +54,7 @@ export class PrivateAgentDO extends DurableObject<Env> {
 export default class HomePrivateAgent extends WorkerEntrypoint<Env> implements PrivateAgentGate {
   get #station() { return this.env.PRIVATE_AGENTS.getByName(station); }
   workspace(q: Query<'workspace'>) { return this.#station.workspace(q); }
+  apps(q: Query<'apps'>) { return this.#station.apps(q); }
   open(q: Query<'open'>) { return this.#station.open(q); }
   state(q: Query<'state'>) { return this.#station.state(q); }
   // Home may maintain a session. Only the person runtime binding may
@@ -59,7 +67,10 @@ export default class HomePrivateAgent extends WorkerEntrypoint<Env> implements P
 }
 
 // Bound to the person runtime only. It cannot mint a login or read archives.
-export class PersonAccessGate extends WorkerEntrypoint<Env> implements PersonAccess {
+export class PersonAccessGate extends WorkerEntrypoint<Env> implements PersonAccess, ReservedAppRecords {
+  // Spec 471. The app's signature is checked at the station. The runtime only carries it.
+  appRecord(q: AppRecordRequest) { return this.env.PRIVATE_AGENTS.getByName(station).appRecord(q); }
+  appCarry(q: AppCarryRequest) { return this.env.PRIVATE_AGENTS.getByName(station).appCarry(q); }
   async interact(q: PersonInteraction) {
     try {
       const input = personInteraction.parse(q);

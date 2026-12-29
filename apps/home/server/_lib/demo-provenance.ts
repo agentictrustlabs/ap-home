@@ -69,7 +69,15 @@ const b64url = (bytes: Uint8Array): string => {
  *  the marked form is built here with the SAME header, payload fields and signature scheme (JWS, alg pinned to the
  *  signer's key), so every verifier of an id_token verifies a marked one unchanged. */
 export async function mintIdTokenWithProvenance(input: MintInput, signer: Signer, demo: boolean): Promise<string> {
-  if (!demo) return mintIdToken(input, signer);
+  return demo ? mintMarkedIdToken(input, signer, { made_by: DEMO_MARK }) : mintIdToken(input, signer);
+}
+
+/** Spec 471: the account this token names has no code on the network. The Home's own routes refuse such a token as a
+ *  bearer (person-bearer.ts), and an app must not treat its subject as a deployed account. */
+export const RESERVED_ACCOUNT = { account_state: 'reserved' } as const;
+
+/** The same header, fields and signature scheme as `mintIdToken`, plus the marks. */
+export async function mintMarkedIdToken(input: MintInput, signer: Signer, marks: Readonly<Record<string, string>>): Promise<string> {
   const nowSec = Math.floor((input.now?.() ?? Date.now()) / 1000);
   const payload = {
     iss: input.iss,
@@ -82,7 +90,7 @@ export async function mintIdTokenWithProvenance(input: MintInput, signer: Signer
     ...(input.agentName ? { agent_name: input.agentName } : {}),
     ...(input.email ? { email: input.email } : {}),
     ...(input.name ? { name: input.name } : {}),
-    made_by: DEMO_MARK,
+    ...marks,
   };
   const header = { alg: signer.alg, kid: signer.kid, typ: 'JWT' };
   const enc = new TextEncoder();

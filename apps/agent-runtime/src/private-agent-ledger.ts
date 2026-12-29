@@ -37,6 +37,14 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
   run('CREATE INDEX IF NOT EXISTS private_agent_active ON private_agent_grants(account,withdrawn,expires)');
   run('CREATE INDEX IF NOT EXISTS private_agent_ttl ON private_agent_sessions(expires)');
   run('CREATE INDEX IF NOT EXISTS private_agent_replay_ttl ON private_agent_uses(expires)');
+  // Spec 471. One live permission per person and app. This row IS the withdrawal: no row, no access. If this store were
+  // lost, every app would be refused until the person approves again.
+  run(`CREATE TABLE IF NOT EXISTS private_agent_app_reviews (scope TEXT PRIMARY KEY, session TEXT NOT NULL,
+    nonce TEXT NOT NULL, created INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)`);
+  run(`CREATE TABLE IF NOT EXISTS private_agent_apps (scope TEXT PRIMARY KEY, account TEXT NOT NULL, client TEXT NOT NULL,
+    ref TEXT NOT NULL, app TEXT NOT NULL, plan TEXT NOT NULL, expires INTEGER NOT NULL,
+    minute INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0)`);
+  run('CREATE INDEX IF NOT EXISTS private_agent_apps_account ON private_agent_apps(account)');
   const pin = (account: Hex) => run('SELECT subject,plan,frozen FROM private_agent_pins WHERE account=?', account)[0];
   const same = (account: Hex, plan: Hex) => {
     const p = pin(account);
@@ -121,6 +129,53 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
         run(`UPDATE private_agent_ask SET consumed=1 WHERE session=? AND proposal=? AND consumed=0
           AND sealed IS NOT NULL AND deadline>? RETURNING request,assignment,sealed,deadline`, id, proposal, now())[0]
         : undefined);
+    },
+    prepareApp(id: Hex, account: Hex, plan: Hex, scope: Hex, nonce: Hex, created: number) {
+      return db.transaction(() => {
+        if (!session(id, account, plan)) return false;
+        run('DELETE FROM private_agent_app_reviews WHERE created<=?', now() - 120);
+        run('INSERT OR REPLACE INTO private_agent_app_reviews(scope,session,nonce,created) VALUES (?,?,?,?)', scope, id, nonce, created);
+        return true;
+      });
+    },
+    // Spent once, whatever happens next. A second try needs a second review.
+    claimApp(id: Hex, account: Hex, plan: Hex, scope: Hex, nonce: Hex) {
+      return db.transaction(() => {
+        if (!session(id, account, plan)) return null;
+        const row = run(`UPDATE private_agent_app_reviews SET claimed=1 WHERE scope=? AND session=? AND nonce=? AND claimed=0
+          AND created<=? AND created>? RETURNING created`, scope, id, nonce, now(), now() - 120)[0];
+        return row ? Number(row.created) : null;
+      });
+    },
+    // A withdrawal during signing removes the review, so a late approval cannot bring the access back.
+    enableApp(id: Hex, account: Hex, plan: Hex, scope: Hex, nonce: Hex, client: string, ref: Hex, app: Hex, expires: number) {
+      return db.transaction(() => {
+        if (!session(id, account, plan) || expires <= now() ||
+            !run('DELETE FROM private_agent_app_reviews WHERE scope=? AND session=? AND nonce=? AND claimed=1 RETURNING scope',
+              scope, id, nonce).length) return false;
+        run('INSERT OR REPLACE INTO private_agent_apps(scope,account,client,ref,app,plan,expires) VALUES (?,?,?,?,?,?,?)',
+          scope, account, client, ref, app, plan, expires);
+        return true;
+      });
+    },
+    app(scope: Hex, account: Hex, ref: Hex, app: Hex) {
+      const row = run('SELECT plan,expires FROM private_agent_apps WHERE scope=? AND account=? AND ref=? AND app=? AND expires>?',
+        scope, account, ref, app, now())[0];
+      return row && same(account, row.plan as Hex) ? { plan: row.plan as Hex, expires: Number(row.expires) } : null;
+    },
+    useApp(scope: Hex, max: number) {
+      const minute = Math.floor(now() / 60);
+      return run(`UPDATE private_agent_apps SET used=CASE WHEN minute=? THEN used+1 ELSE 1 END, minute=?
+        WHERE scope=? AND (minute<>? OR used<?) RETURNING scope`, minute, minute, scope, minute, max).length === 1;
+    },
+    apps(account: Hex) {
+      return run('SELECT client,expires FROM private_agent_apps WHERE account=? AND expires>? ORDER BY client LIMIT 32', account, now());
+    },
+    withdrawApp(scope: Hex) {
+      db.transaction(() => {
+        run('DELETE FROM private_agent_app_reviews WHERE scope=?', scope);
+        run('DELETE FROM private_agent_apps WHERE scope=?', scope);
+      });
     },
     canOpenProfile(id: Hex) {
       return run('SELECT session FROM private_agent_profile_open WHERE session=?', id).length === 1;
@@ -220,6 +275,8 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
       db.transaction(() => {
         run('UPDATE private_agent_pins SET frozen=1 WHERE account=?', account);
         run('UPDATE private_agent_grants SET withdrawn=1 WHERE account=? OR recipient=?', account, account);
+        run('DELETE FROM private_agent_app_reviews WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
+        run('DELETE FROM private_agent_apps WHERE account=?', account);
         run('DELETE FROM private_agent_join WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_ask WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_profile_open WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);

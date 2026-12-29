@@ -71,7 +71,7 @@ function setup(testChain = chainId, tenant = service.ESTATE_ID) {
       const keyId = keys.get(req.purpose);
       const address = req.purpose.slice('vault-kek:'.length);
       const privateStorage = req.aadContext.owner === 'eip155:' + testChain + ':' + address &&
-        /^(private-agent:0x[a-f0-9]{64}|vault:content\.artifact\.private-home\.[a-z]+\.[a-f0-9-]{36})$/.test(req.aadContext.resource) &&
+        /^(private-agent:0x[a-f0-9]{64}|vault:content\.artifact\.private-home\.[a-z]+\.[a-f0-9-]{36}|vault:content\.artifact\.private-app\.[a-z-]+\.[a-z-]+\/[A-Za-z0-9_.~/-]+)$/.test(req.aadContext.resource) &&
         req.aadContext.classification === 'secret.high';
       const contact = tenant === 'ap1-estate' && req.aadContext.owner === address &&
         ['vault:impact-profile','vault:archetype.assignment'].includes(req.aadContext.resource) && req.aadContext.classification === 'internal';
@@ -831,4 +831,32 @@ for (const which of ['authorization', 'enrollment']) it('rechecks the ' + which 
   });
   expect(await f.read()).toBeNull();
   expect(removed).toBe(true);
+});
+
+it('keeps an app’s records sealed in its own folder, versioned, bounded and tied to the enrollment (spec 471)', async t => {
+  const chain = reservedTerms.chainId, f = setup(chain, 'ap1-estate'); t.onTestFinished(() => f.sqlite.close());
+  const v = f.vault({ CHAIN_ID: String(chain) }), pin = { ...enrollment, plan: { ...enrollment.plan, chainId: chain } }, ref = accountDigest(pin);
+  expect(await v.put(owner, ref, pin)).toBe(true);
+  const expires = Math.floor(Date.now() / 1000) + 30;
+  const ask = (command: object, over: object = {}) => v.app({ owner, enrollment: ref, client_id: 'seed-bible-reader', folder: 'seed-bible', expires, command, ...over } as never);
+  const name = 'highlights/JHN/3.jsonld', text = 'For God so loved';
+  expect(await ask({ op: 'read', name })).toEqual({ op: 'read', record: null });
+  expect(await ask({ op: 'save', name, revision: 0, text })).toEqual({ op: 'save', record: { name, revision: 1 } });
+  expect(await ask({ op: 'save', name, revision: 0, text: 'other' })).toEqual({ refused: 'conflict' });
+  expect(await ask({ op: 'save', name, revision: 1, text: text + '!' })).toEqual({ op: 'save', record: { name, revision: 2 } });
+  expect(await ask({ op: 'read', name })).toEqual({ op: 'read', record: { name, revision: 2, text: text + '!' } });
+  expect(await ask({ op: 'list' })).toEqual({ op: 'list', records: [{ name, revision: 2 }] });
+  // Another app, another folder and another enrollment see nothing of it.
+  expect(await ask({ op: 'list' }, { client_id: 'seed-bible' })).toEqual({ op: 'list', records: [] });
+  expect(await ask({ op: 'read', name }, { folder: 'seed' })).toEqual({ op: 'read', record: null });
+  expect(await ask({ op: 'read', name }, { enrollment: hash(5) })).toBeNull();
+  expect(await ask({ op: 'read', name }, { expires: expires - 60 })).toBeNull();
+  expect(JSON.stringify([f.rows(), f.audit()])).not.toContain(text);
+  // Tampering with the stored version or moving the row to another name is refused, not served.
+  f.sqlite.prepare("UPDATE vault_objects SET resource=replace(resource,'JHN/3','JHN/4') WHERE resource LIKE '%JHN/3%'").run();
+  expect(await ask({ op: 'read', name: 'highlights/JHN/4.jsonld' })).toBeNull();
+  // The person's enrollment gone: no read, no list, no save.
+  f.sqlite.prepare("UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE resource LIKE 'private-agent:%'").run();
+  for (const c of [{ op: 'list' }, { op: 'read', name }]) expect(await ask(c)).toBeNull();
+  expect(await ask({ op: 'save', name: 'a', revision: 0, text })).not.toMatchObject({ op: 'save' });
 });

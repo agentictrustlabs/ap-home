@@ -1,4 +1,5 @@
 import { networkSite } from '@ap-home/shared/network-mandate';
+import { appCarry, appRecords, boundedText } from './app-access-routes.js';
 import { receiptOf } from './receipt.js';
 import { approveEstateBadge, federatedHome, type FederatedHomeEnv } from './federated-home-bindings.js';
 import { askRelay, type FederationRelay } from './relay-nudge.js';
@@ -467,7 +468,7 @@ export interface Env extends NetworkEnv, FederatedHomeEnv, OrganizationMemberHom
   INFERENCE_APP_KEY?: string;
   /** Spec 434 §10.2 — the estate's heartbeat to its town: the one token the town holds; the estate's id as the town lists it. */
   TOWN_HEARTBEAT_TOKEN?: string;
-  PERSON_ACCESS?: import('@ap-home/shared/person-access').PersonAccessGate;
+  PERSON_ACCESS?: import('@ap-home/shared/person-access').PersonAccessGate & Partial<import('@ap-home/shared/app-access').ReservedAppRecords>;
   ESTATE_ID?: string;
   /** From the declaration: whether demo people may act here. */
   DEMO_PERSONAS_ENABLED?: string;
@@ -1339,6 +1340,8 @@ app.use('*', async (c, next) => {
   // It is not a signing oracle: one canonical body, never a caller-supplied digest.
   // Spec 395 — the public provenance projection takes no credentials and returns only anchored digests: no CSRF, like the attestation.
   if (c.req.path === '/peer-attest' || c.req.path === '/provenance/public') return next();
+  // Spec 471 — an app's own key signs the exact request; there is no cookie to defend. The private gate decides.
+  if (c.req.path === '/app-access/records') return next();
   // Spec 400 W1b — a runtime's two moves on a pairing code: no browser, no cookie; the code is the credential and
   // the custodian's own object decides (single use, minutes-lived, first key wins).
   if (c.req.path === '/runtime/pair/claim' || c.req.path === '/runtime/pair/take') return next();
@@ -2191,6 +2194,18 @@ async function verifyAppDelegation(env: Env, url: string, auth: string, raw: str
   if (!wrapped) return {ok:false,status:401,error:'an app ask requires a session delegate'};
   return { ok: true, sa, caip: `eip155:${chainId}:${sa}`, app: true, delegate: wrapped.wire.delegate.toLowerCase() };
 }
+
+// Spec 471 step 2 — an app's records for a person whose account is not deployed. The private gate verifies everything.
+app.post('/app-access/records', (c) => appRecords(c.req.raw, c.env.PERSON_ACCESS));
+// …and, once the account IS deployed, what the app kept before: read under the person's own revocable delegation.
+app.post('/app-access/carry', async (c) => {
+  const raw = await boundedText(c.req.raw);
+  if (raw === null) return c.json({ ok: false, error: 'invalid_request' }, 400);
+  const who = await principalFromAppDelegation(c, raw);
+  if (!who) return c.json({ ok: false, error: 'an A2A-Session app delegation is required' }, 401);
+  if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
+  return appCarry(raw, { owner: who.sa, app: (who as { delegate: string }).delegate }, c.env);
+});
 
 /** Spec 397 W3 — WHO IS ASKING on the ask surface's READ routes (records, runs, progress): the person's Home session
  *  in the body, or the person THROUGH A CLIENT (an `A2A-Session` assertion over their ask-as-me wire, bound to this

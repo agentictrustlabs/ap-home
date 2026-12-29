@@ -105,6 +105,8 @@ export async function verifyIdTokenForRelyingClient(
   if (!iss || !isOwnIss(iss) || !aud || !(await resolveClient(env, aud))) return null;
   const r = await verifyIdToken(token, { keys, expectedIss: iss, expectedAud: aud, expectedNonce: nonce });
   if (!r.ok) return null;
+  // Spec 471: a token for an account that is not deployed proves who signed in to the app, and opens nothing here.
+  if ('account_state' in r.claims) return null;
   const sub = (r.claims.canonical_agent_id ?? r.claims.sub ?? '') as string;
   const person = sub.match(/0x[0-9a-fA-F]{40}$/)?.[0]?.toLowerCase();
   return person && !(await sessionEnded(env.AUTH_CODES, person, r.claims.iat)) ? person : null;
