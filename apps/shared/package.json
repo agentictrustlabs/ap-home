@@ -25,6 +25,10 @@
       "types": "./src/person-access.ts",
       "import": "./src/person-access.ts"
     },
+    "./workspace-session": {
+      "types": "./src/workspace-session.ts",
+      "import": "./src/workspace-session.ts"
+    },
     "./private-agent": {
       "types": "./src/private-agent.ts",
       "import": "./src/private-agent.ts"

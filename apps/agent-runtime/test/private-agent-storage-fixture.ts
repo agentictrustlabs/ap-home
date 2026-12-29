@@ -16,7 +16,7 @@ const owner = '0x1111111111111111111111111111111111111111', actor = '0x222222222
 export const displayName = 'Maya • editorial team';
 
 export { settings };
-export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']) {
+export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault'], workspace?: PrivateAgentPorts['workspace']) {
   const sql = testMembershipSql(() => db);
   const state = { deployed: false, tamper: '', interrupt: undefined as undefined | (() => void), offset: 0 };
   const now = () => Math.floor(Date.now() / 1000) + state.offset;
@@ -33,6 +33,10 @@ export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']
       if (controller.kind !== 'key' || controller.signer !== data) return null;
       return { address, chainId: settings.chainId, factory: settings.factory, factoryCalldata: data,
         initializationDigest: keccak256(data) };
+    },
+    async verifyAt(input) {
+      return await service.verify(input) && !state.deployed ?
+        { block: 120, checkedAt: now(), epoch: 'ep_c7b8e40c8ce63342' } : null;
     },
     async verify({ plan, wrapper, digest }) {
       const v = parseErc6492Signature(wrapper);
@@ -57,7 +61,7 @@ export function fixture(db: DatabaseSync, realVault?: PrivateAgentPorts['vault']
   };
   const storage = privateAgentStorage({ PRIVATE_AGENT_VAULT: realVault ?? vault }, sql, settings, service, now);
   const gate = createPrivateAgentGate({ ...settings, reader: service, custodian: privateCustodyPort(service),
-    ...storage, sql, now });
+    ...storage, sql, now, ...(workspace && { workspace }) });
   async function person(agent: Hex, method: 'email' | 'google' = 'email') {
     const scope = { iss: settings.issuer, aud: settings.audience, chainId: settings.chainId, agent };
     const hash = [...subjects].find(([, account]) => account === agent)![0];

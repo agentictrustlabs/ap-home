@@ -10,6 +10,7 @@ import { sealEnvelope, openEnvelope } from '@agenticprimitives/vault';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { addr, enrolled, signedGrant, privateRecordCommand, privateRecordKind, privateRecordCapacity, privateRecord,
   type PrivateRecordCommand, type PrivateRecordMeta, type PrivateRecordReply } from '@ap-home/shared/private-agent';
+import { workspaceAuthorization } from '@ap-home/shared/workspace-session';
 import { personHomeOf, reservedAuthorization, reservedHolder, personAskAssignmentReply, personAskAssignmentRequest, personAskProposal,
   type PersonAskAssignmentRequest, type PersonAskAssignmentReply, personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
 import type { PersonProfileReply } from '@ap-home/shared/person-profile';
@@ -87,6 +88,13 @@ function scoped(env: Env, owner: Hex, id: Hex) {
       if (!home || file.owner !== owner || accountDigest(file) !== id)
         throw Error('invalid_member_record');
       return file;
+    }
+    const workspace = workspaceAuthorization.safeParse(raw);
+    if (workspace.success) {
+      const { proof } = workspace.data;
+      if (proof.owner !== owner || proof.chainId !== chain || proof.created > now() || proof.expires <= now() ||
+          accountDigest(workspace.data) !== id) throw Error('invalid_workspace_approval');
+      return workspace.data;
     }
     const approval = reservedAuthorization.safeParse(raw);
     if (approval.success) {

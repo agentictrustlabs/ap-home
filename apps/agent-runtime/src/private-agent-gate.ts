@@ -17,6 +17,7 @@ import type { PersonProfileReply } from '@ap-home/shared/person-profile';
 import { custodyDigest, emailCustody, type CustodySubject } from './private-agent-principal.js';
 import { privateMember, heldMember } from './private-agent-member.js';
 import { askRequestRef, privateAgentAsk } from './private-agent-ask.js';
+import { reservedWorkspace } from './reserved-workspace.js';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
 import type { PrivatePurpose } from './private-agent-ap1.js';
@@ -43,11 +44,13 @@ const ttl = 900;
 const canOpenProfile = (method: PrivateMethod) => method === 'email' || method === 'google';
 
 export interface PrivateAgentReader {
+  verifyAt?(input: Parameters<PrivateAgentReader['verify']>[0]): Promise<{ block: number; epoch: string; checkedAt: number } | null>;
   state(address: Hex): Promise<'deployed' | 'undeployed' | 'unavailable'>;
   describe(input: { address: Hex; controller: Controller }): Promise<Plan | null>;
   verify(input: { plan: Plan; purpose: 'account-signature' | 'delegation-grant'; digest: Hex; wrapper: Hex }): Promise<boolean>;
 }
 export interface PrivateAgentPorts {
+  workspace?: { town: string; epoch: string; clients: string };
   issuer: string; audience: string; chainId: number; factory: Hex; agreementDigest: Hex; manager: Hex;
   enforcers: Parameters<typeof buildMethodAuthorityCaveats>[0]['enforcers'];
   sql: MembershipSql; now(): number;
@@ -124,6 +127,7 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
   const inScope = (q: { iss: string; chainId: number; agent: Hex }) =>
     q.iss === iss && q.chainId === chainId && addr.safeParse(q.agent).success;
   const gate: PrivateAgentGate & PersonAccessGate = {
+    workspace: reservedWorkspace(p, { ledger, account, sessionId, load, wrap }),
     // This operation is reachable only through the person's scoped
     // InteractionsDO service. It is absent from the sign-in entrypoint.
     async interact(raw) {

@@ -169,7 +169,7 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
     // A block can advance between the first and last read. Repeat only
     // on a genuinely newer verified head, with all dependencies pinned
     // again. Never retry a failed signature or a same-height mismatch.
-    async function inspect(point: Checkpoint, retry: boolean): Promise<'deployed' | 'undeployed'> {
+    async function inspect(point: Checkpoint, retry: boolean): Promise<{ state: 'deployed' | 'undeployed'; point: Checkpoint }> {
       const advance = async (next: Checkpoint | null) => {
         fresh(next, profile.epoch);
         requireValid(retry && next.height > point.height && next.timestamp >= point.timestamp && next.hash !== point.hash);
@@ -236,7 +236,7 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
         exit.stateRoot === point.stateRoot);
       if (retry && ahead(current)) return catchUp();
       atHead(current, point);
-      return deployed ? 'deployed' as const : 'undeployed' as const;
+      return { state: deployed ? 'deployed' : 'undeployed', point };
     }
   }
   async function bounded<T>(work: () => Promise<T>, denied: T): Promise<T> {
@@ -251,29 +251,33 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
     } catch { return denied; }
     finally { clearTimeout(timer); }
   }
+  // Return only the very checkpoint on which the factory, code, signature and revocation checks agreed.
+  async function verifyAt(input: Parameters<PrivateAgentReader['verify']>[0]) {
+    return bounded(async () => {
+      const q = verify.parse(input);
+      const { args, signature } = unpack(q, profile);
+      const simulation = concatHex([probe, encodeAbiParameters(constructorArgs,
+        [factory.address, q.plan.address, ...args, q.digest, signature])]);
+      const grant = q.purpose === 'delegation-grant' ? q.digest : undefined;
+      const { state, point } = await observe(q.plan.address, args, grant, simulation);
+      return state === 'undeployed' ? { block: point.height, epoch: point.epoch, checkedAt: Math.floor(Date.now() / 1000) } : null;
+    }, null);
+  }
   return {
+    verifyAt,
     state(agent) {
-      return bounded(() => observe(addr.parse(agent)), 'unavailable' as const);
+      return bounded(async () => (await observe(addr.parse(agent))).state, 'unavailable' as const);
     },
     describe(input) {
       return bounded(async () => {
         const { address, controller } = describe.parse(input);
         const args = initialization(controller);
-        requireValid(await observe(address, args) === 'undeployed');
+        requireValid((await observe(address, args)).state === 'undeployed');
         const factoryCalldata = encodeFunctionData({ abi, functionName: 'createAgentAccount', args });
         return { address, factory: factory.address, chainId: profile.chainId, factoryCalldata,
           initializationDigest: keccak256(factoryCalldata) };
       }, null);
     },
-    verify(input) {
-      return bounded(async () => {
-        const q = verify.parse(input);
-        const { args, signature } = unpack(q, profile);
-        const simulation = concatHex([probe, encodeAbiParameters(constructorArgs,
-          [factory.address, q.plan.address, ...args, q.digest, signature])]);
-        const grant = q.purpose === 'delegation-grant' ? q.digest : undefined;
-        return await observe(q.plan.address, args, grant, simulation) === 'undeployed';
-      }, false);
-    },
+    async verify(input) { return (await verifyAt(input)) !== null; },
   };
 }

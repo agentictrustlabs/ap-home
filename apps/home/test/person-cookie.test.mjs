@@ -39,3 +39,24 @@ test('passes session only to the broker, explicit setup and scoped person A2A', 
   }
   assert.match(request('/connect/nonce',{'x-home-setup':'deploy-v1'},'GET').headers.get('cookie'),/secret/);
 });
+
+test('only marked browser workspace approvals can reach the private credential', () => {
+  const base = '/connect/workspace-session/';
+  const person = '__Host-ap-private=secret';
+  function inspect(path, method = 'POST', marker = 'reserved-v1', cookies = 'ordinary=one; ' + person) {
+    const request = new Request('https://home.example' + path, {
+      method, headers: { cookie: cookies, 'x-home-private': marker },
+    });
+    return scopePersonCookie(request).headers.get('cookie');
+  }
+  for (const op of ['review', 'approve', 'withdraw']) {
+    assert.equal(inspect(base + op), person);
+    assert.equal(inspect(base + op, 'POST', 'reserved-v1', person + '; ' + person), person + '; ' + person);
+    assert.doesNotMatch(inspect(base + op, 'GET'), /secret/);
+    assert.doesNotMatch(inspect(base + op, 'POST', 'other'), /secret/);
+    assert.doesNotMatch(inspect(base + op + '/other'), /secret/);
+  }
+  for (const path of ['/workspace-access', base + 'token', base + 'status', base + 'related-orgs']) {
+    assert.doesNotMatch(inspect(path), /secret/);
+  }
+});
