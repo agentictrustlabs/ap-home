@@ -140,6 +140,7 @@ zone_name = "faithnet.ai"
 binding = "AI"
 
 [env.faithnet.vars]
+FEDERATED_HOME_ORIGIN = "https://www.faithnet.me"
 MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:faithnet"
 MAILBOX_RECEIPT_ORIGIN = "https://www.faithnet.me"
 MAILBOX_RECEIPT_ESTATE = "faithnet"

@@ -1,8 +1,9 @@
-// AP1 and AP3 are development estates. Both ends of the private account binding
+// AP1, AP3 and Faithnet are development estates. Both ends of the private account binding
 // compile the same scope. No request can supply a chain, manager or domain.
 import { z } from 'zod';
 import { CONTRACTS } from '@ap-home/deployments/fr-town-2';
 import { CONTRACTS as HN } from '@ap-home/deployments/hn-town';
+import { CONTRACTS as FAITHCHAIN } from '@ap-home/deployments/faithchain-5';
 import { addr, privateDisplayName } from '@ap-home/shared/private-agent';
 import { accountDigest as digest } from '@agenticprimitives/verifiable-credentials/account';
 import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
@@ -10,7 +11,7 @@ import type { Hex } from 'viem';
 import type { PrivateAgentPorts, PrivateAgentReader } from './private-agent-gate.js';
 
 const lower = (address: string) => addr.parse(address.toLowerCase());
-function estateSettings(estate: 'ap1-estate' | 'ap3-estate', town: string, issuer: string, contracts: typeof CONTRACTS | typeof HN) {
+function estateSettings(estate: 'ap1-estate' | 'ap3-estate' | 'faithnet', town: string, issuer: string, contracts: typeof CONTRACTS | typeof HN | typeof FAITHCHAIN) {
   const audience = 'demo-sso', chainId = contracts.chainId;
   return Object.freeze({
     issuer, audience, chainId,
@@ -22,9 +23,11 @@ function estateSettings(estate: 'ap1-estate' | 'ap3-estate', town: string, issue
 }
 export const settings = estateSettings('ap1-estate', 'fr-town-2', 'https://ap1.agenticprimitives.net', CONTRACTS);
 export const ap3Settings = estateSettings('ap3-estate', 'hn-town', 'https://ap3.agenticprimitives.net', HN);
+export const faithnetSettings = estateSettings('faithnet', 'faithchain', 'https://www.faithnet.me', FAITHCHAIN);
 export function privateSettings(id: string | undefined) {
   if (id === 'ap1-estate') return settings;
   if (id === 'ap3-estate') return ap3Settings;
+  if (id === 'faithnet') return faithnetSettings;
   throw Error('private_account_scope');
 }
 export const principal = z.strictObject({ hash: z.string().regex(/^[a-f0-9]{64}$/), rotation: z.literal(0) });

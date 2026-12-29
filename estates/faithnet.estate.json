@@ -161,5 +161,12 @@
         "attestation": "0xc91825afafa9bdce0cfb358390a7365153d864e99e83a22febd716d7bd158ab6"
       }
     ]
+  },
+  "releaseBindings": {
+    "runtime": {
+      "vars": {
+        "FEDERATED_HOME_ORIGIN": "https://www.faithnet.me"
+      }
+    }
   }
 }

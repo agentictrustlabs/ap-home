@@ -12,6 +12,7 @@ import { kv } from './kv';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { d1Broker, type BrokerDB } from './broker-d1';
 import { mailboxGatewayBinding } from './mailbox-gateway';
+import { privateAgentGatewayBinding } from './private-agent-gateway';
 
 function authStore() {
   if (process.env.AP_HOME_STORAGE === 'd1') {
@@ -31,7 +32,8 @@ const t = (v: string | undefined): string | undefined => (v == null ? v : v.trim
 // a release accidentally drops the service binding. Leave legacy Homes alone.
 function privateGate() {
   const gate = process.env.AP_HOME_STORAGE === 'd1'
-    ? (getCloudflareContext().env as unknown as Pick<Env, 'PRIVATE_AGENT_GATE'>).PRIVATE_AGENT_GATE : undefined;
+    ? (getCloudflareContext().env as unknown as Pick<Env, 'PRIVATE_AGENT_GATE'>).PRIVATE_AGENT_GATE
+    : privateAgentGatewayBinding(t(process.env.PRIVATE_AGENT_GATE_URL), t(process.env.PRIVATE_AGENT_GATE_TOKEN));
   if (!gate && process.env.AP_PRIVATE_AGENT_REQUIRED) throw Error('private_agent_binding_required');
   return gate;
 }

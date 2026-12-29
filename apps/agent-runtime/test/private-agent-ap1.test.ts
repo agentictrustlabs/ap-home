@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { generatePrivateKey } from 'viem/accounts';
 import { recoverMessageAddress } from 'viem';
 import { ap1Signer } from '../src/private-agent-account.js';
-import { ap3Settings, privateSettings, settings, privateCustodyPort, messageFor, type AccountService } from '../src/private-agent-ap1.js';
+import { ap3Settings, faithnetSettings, privateSettings, settings, privateCustodyPort, messageFor, type AccountService } from '../src/private-agent-ap1.js';
 import type { Env } from '../src/index.js';
 import { realChainEnv } from './helpers/audit-store.js';
 
@@ -63,5 +63,8 @@ it('binds the same email purpose to different estate accounts and rejects unknow
   expect(ap3Settings.chainId).toBe(3436996);
   expect(ap3Settings.issuer).toBe('https://ap3.agenticprimitives.net');
   const sign = (s: typeof settings) => messageFor(subject, { ...purpose, nonce: purpose.nonce as `0x${string}` }, 101, s);
-  expect(sign(ap3Settings)).not.toEqual(sign(settings));
+  expect(privateSettings('faithnet')).toBe(faithnetSettings);
+  expect(faithnetSettings.chainId).toBe(34348);
+  expect(faithnetSettings.issuer).toBe('https://www.faithnet.me');
+  expect(new Set([settings, ap3Settings, faithnetSettings].map(sign)).size).toBe(3);
 });

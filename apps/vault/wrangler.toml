@@ -58,6 +58,7 @@ workers_dev = true
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.faithnet.vars]
+ESTATE_ID = "faithnet"
 MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:faithnet"
 MAILBOX_RECEIPT_ORIGIN = "https://www.faithnet.me"
 MAILBOX_RECEIPT_ESTATE = "faithnet"

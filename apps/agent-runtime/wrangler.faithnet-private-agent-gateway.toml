@@ -1,0 +1,14 @@
+# The private gate for a Home outside this account: src/private-agent-gateway.ts. It holds no key and no storage.
+name = "faithnet-private-agent-gateway"
+main = "src/private-agent-gateway.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+CALLER_SHA256 = "d88158b91d81f8c834e7fc460edae366af0e4bbce89d5e05aa0f5e448d550208"
+
+[[services]]
+binding = "PRIVATE_AGENT_GATE"
+service = "faithnet-private-agent"

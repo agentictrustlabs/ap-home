@@ -10,10 +10,13 @@ import { addr, descriptor } from '@ap-home/shared/private-agent';
 import { finalitySource, type Checkpoint, type Finality } from '@ap-home/shared/verified-chain';
 import type { PrivateAgentPorts, PrivateAgentReader } from './private-agent-gate.js';
 import { ap3 } from './private-agent-reader-ap3.js';
+import { faithnet } from './private-agent-reader-faithnet.js';
 import { ap1, type CodePin } from './private-agent-reader-ap1.js';
 import { probe } from './private-agent-reader-probe.js';
 
 type Settings = Pick<PrivateAgentPorts, 'chainId' | 'factory' | 'agreementDigest' | 'manager' | 'enforcers'>;
+type Profile = typeof ap1 | typeof ap3 | typeof faithnet;
+const profiles: readonly Profile[] = [ap1, ap3, faithnet];
 type Env = { RPC_URL?: string; TOWN_FINALITY?: Finality };
 const probeHash = '0xcd7f6882c12f23ea1bb4bf9dc9e24a990c78449a07ec1f243c6a8b379a7474d8';
 const slot = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
@@ -55,7 +58,7 @@ function initialization(c: z.output<typeof describe>['controller']) {
 
 // Rebuild the exact call from the single initial controller. This rejects a
 // second custodian, altered time locks, nonzero salt and noncanonical bytes.
-function unpack(q: z.output<typeof verify>, pins: typeof ap1 | typeof ap3) {
+function unpack(q: z.output<typeof verify>, pins: Profile) {
   const { plan, wrapper } = q;
   requireValid(plan.chainId === pins.chainId && plan.factory === pins.factory.address &&
     keccak256(plan.factoryCalldata) === plan.initializationDigest && wrapper.endsWith(suffix));
@@ -132,7 +135,9 @@ function checkPins(all: CodePin[], answers: unknown[]) {
 }
 
 export function createPrivateAgentReader(env: Env, config: Settings): PrivateAgentReader {
-  const profile = config.chainId === ap3.chainId ? ap3 : ap1;
+  const known = profiles.find(p => p.chainId === config.chainId);
+  requireValid(known);
+  const profile: Profile = known;
   const { factory, manager, bootstrap, implementation: target, custody } = profile;
   requireValid(config.chainId === profile.chainId && config.factory === factory.address &&
     config.manager === manager.address && hash.safeParse(config.agreementDigest).success &&
