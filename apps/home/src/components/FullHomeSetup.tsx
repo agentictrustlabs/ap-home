@@ -3,7 +3,8 @@ import { useRef, useState } from 'react';
 import { sendPrivateCode, type ReservedSession } from '../home/private-sign-in';
 import { Button, Card, ErrorNote, Section, Toolbar } from '../ui';
 
-export function FullHomeSetup({ session, cancel }: { session: ReservedSession; cancel:()=>void }) {
+/** `app`: the app whose request waits for this account (lib/app-return.ts). */
+export function FullHomeSetup({ session, cancel, app }: { session: ReservedSession; cancel:()=>void; app?: string }) {
   const [consent, setConsent] = useState(false), [sent, setSent] = useState(false);
   const [email, setEmail] = useState(''), [code, setCode] = useState('');
   const [busy, setBusy] = useState(''), [failure, setFailure] = useState('');
@@ -29,8 +30,9 @@ export function FullHomeSetup({ session, cancel }: { session: ReservedSession; c
         'Setup could not be confirmed. Check your sign-in details. If deployment started, sign in from Home to check its status before trying again.');
     } finally { setBusy(''); lock.current=false; }
   }
-  return <Section title="Set up full Home">
+  return <Section title={app ? `Set up your account for ${app}` : 'Set up full Home'}>
     <Card>
+      {app && <p>{app} asks for a permission that is recorded on the network, so your agent needs its account there. After this, Home returns you to {app}.</p>}
       <p>Keep your agent address and deploy its account on the public network. This can submit transactions and incur fees. Deployment is permanent.</p>
       <p>Home will prepare your vault and request eligible estate credentials. Your estate connection may become discoverable. You can choose a name later.</p>
       <p>{mail ? 'Use the same email and a fresh code. Submitting the code approves deployment.' :
@@ -50,7 +52,7 @@ export function FullHomeSetup({ session, cancel }: { session: ReservedSession; c
           <Button variant="primary" type="submit" disabled={!consent || !!busy}>
             {mail && !sent ? 'Send setup code' : 'Verify and deploy'}
           </Button>
-          <Button type="button" disabled={!!busy} onClick={cancel}>Keep using private agent</Button>
+          <Button type="button" disabled={!!busy} onClick={cancel}>{app ? 'Not now' : 'Keep using private agent'}</Button>
         </Toolbar>
       </form>
       {busy && <p role="status">{busy}</p>}

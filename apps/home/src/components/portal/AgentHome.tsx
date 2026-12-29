@@ -6,6 +6,10 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import type { PrivateRecordKind } from '@ap-home/shared/private-agent';
 import { closePrivateSession, resumePrivateSession, type ReservedSession } from '../../home/private-sign-in';
 import { verificationElapsed, signalPrivateChange } from '../../lib/private-sign-in';
+import { forgetAppRequest, waitingAppRequest } from '../../lib/app-return';
+import { knownRelyingClient } from '../../lib/relying-clients';
+import { whitelabel } from '../../whitelabel/config';
+import { FullHomeSetup } from '../FullHomeSetup';
 import { personRouteAvailable } from './person-availability';
 import { Button, Card, LinkButton, PageHead, Toolbar } from '../../ui';
 import { useSession, ReservedSessionProvider } from '../../context/session';
@@ -94,8 +98,26 @@ export function ReservedGate({ children }: { children: ReactNode }) {
     </Toolbar></Card>
   </main>;
   return <ReservedSessionProvider key={session.agent} reserved={session} signOut={signOut}>
-    {children}
+    <AppWaiting session={session}>{children}</AppWaiting>
   </ReservedSessionProvider>;
+}
+
+/** An app sent this person here and needs a deployed account: set it up and go back, or decline and use Home. */
+function AppWaiting({ session, children }: { session: ReservedSession; children: ReactNode }) {
+  const [app, setApp] = useState<string | null>(null);
+  useEffect(() => { const path = waitingAppRequest(); setApp(path && appNameOf(path)); }, []);
+  if (!app) return children;
+  const decline = () => { forgetAppRequest(); if (window.location.search) window.location.replace('/'); else setApp(null); };
+  return <main className="portal-main"><PageHead title={app} />
+    {session.method === 'google'
+      ? <Card><p>{app} needs a deployed account. Open {app} again and choose Google there to set one up.</p>
+          <Toolbar><Button onClick={decline}>Not now</Button></Toolbar></Card>
+      : <FullHomeSetup session={session} app={app} cancel={decline} />}
+  </main>;
+}
+function appNameOf(path: string): string {
+  const q = new URL(path, window.location.origin).searchParams, id = q.get('client_id')!;
+  return (whitelabel.relyingApps.find((a) => a.client_id === id) ?? knownRelyingClient(id))?.name ?? new URL(q.get('redirect_uri')!, window.location.origin).host;
 }
 
 export function PersonPageGuard({ children }: {children: ReactNode}) {

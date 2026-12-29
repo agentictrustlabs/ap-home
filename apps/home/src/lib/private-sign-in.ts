@@ -1,4 +1,5 @@
 // Shared by Home's private page and the same-origin ceremonies.
+import { keepAppRequest } from './app-return';
 export const PRIVATE_SIGN_IN_HEADER = 'x-home-private';
 export const PRIVATE_SIGN_IN = 'reserved-v1';
 export const SETUP_HEADER = 'x-home-setup';
@@ -18,6 +19,7 @@ export function reservedSignIn(result: unknown, ok: boolean, started: number): b
   if (!ok || Object.keys(r).length !== 2 || typeof r.agent !== 'string' || !/^0x(?!0{40}$)[a-f0-9]{40}$/.test(r.agent))
     throw Error('Use private sign-in at /private-agent.');
   try { sessionStorage.setItem(timingKey, String(started)); } catch { /* Timing is optional. */ }
+  keepAppRequest(); // an app that is waiting for this person (app-return.ts)
   signalPrivateChange();
   window.location.replace('/');
   return true;

@@ -11,6 +11,7 @@ import { setupCall, closePrivateSession, type ReservedSession } from './private-
 import { bootstrapWithPasskey, bootstrapWithWallet, derivePasskeySa, deriveEoaSa,
   fetchProfile, isAgentDeployed, passkeyLogin, siweLogin } from '../connect-client';
 import { secureHomeNoName } from './onboarding';
+import { afterSetup } from '../lib/app-return';
 import { SESSION_KEY, forgetActingAsReturn } from '../context/session';
 
 const fail = (): never => { throw Error('full_home_setup_unconfirmed'); };
@@ -73,5 +74,5 @@ export async function setUpFullHome(session: ReservedSession, email: string, otp
   forgetActingAsReturn();
   const via = method === 'siwe-eoa' ? 'wallet' : method;
   localStorage.setItem(SESSION_KEY, JSON.stringify({token, via, deploymentEpoch:DEPLOYMENT_EPOCH}));
-  window.location.replace('/');
+  window.location.replace(afterSetup());
 }

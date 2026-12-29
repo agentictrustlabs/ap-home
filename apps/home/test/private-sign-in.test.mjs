@@ -145,7 +145,9 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
   const browser = await chromium.launch();
   t.after(()=>browser.close());
   const origin = 'https://home.example.test', agent = '0x'+'a'.repeat(40), other = '0x'+'b'.repeat(40);
-  for (const outcome of ['different-agent','denied','unconfirmed','verified']) {
+  // `app`: an app's request is waiting in this tab, and setup goes back to it instead of Today.
+  const request = '/?client_id=church&redirect_uri=https%3A%2F%2Fchurch.example%2F&code_challenge=c1&state=s1';
+  for (const outcome of ['different-agent','denied','unconfirmed','verified','app']) {
     const page = await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:844}});
     page.setDefaultTimeout(5000);
     const calls = [], errors = [];
@@ -153,8 +155,8 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
     await page.context().addCookies([{ name:'__Host-ap-private', value:'fixture', secure:true, httpOnly:true, sameSite:'Strict', url:origin }]);
     await page.route('**/*',async route=>{
       const r = route.request(), path = new URL(r.url()).pathname;
-      assert.equal(r.url(),origin+path);
-      if (path === '/private-agent' || path === '/you')
+      assert.equal(r.url(),origin+(outcome==='app' && path==='/' ? request : path));
+      if (path === '/private-agent' || path === '/')
         return route.fulfill({contentType:'text/html',body:'<meta name="referrer" content="same-origin"><div id="root"></div>'});
       const headers = await r.allHeaders(), body=r.postDataJSON();
       assert.equal(headers.origin,origin);
@@ -192,6 +194,7 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
       return {agent:'eip155:34348:'+agent,deployed:outcome!=='unconfirmed'};
     });
     await page.goto(origin+'/private-agent');
+    if (outcome==='app') await page.evaluate(path=>sessionStorage.setItem('ap:app-request',JSON.stringify({path,at:Date.now()})),request);
     await page.addScriptTag({content:script});
     const click = name=>page.getByRole('button',{name,exact:true}).click();
     await click('Review deployment');
@@ -204,8 +207,8 @@ test('setting up full Home needs a new code, a deliberate deployment approval an
     await page.getByLabel('New six-digit code').fill('123456');
     assert.deepEqual(calls,['summary','/connect/email/start']);
     await click('Verify and deploy');
-    if (outcome === 'verified') {
-      await page.waitForURL(origin+'/you');
+    if (outcome === 'verified' || outcome === 'app') {
+      await page.waitForURL(origin+(outcome==='app' ? request : '/'));
       assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('agenticprimitives:demo-sso:session'))),
         {token:'setup-token',via:'email',deploymentEpoch:'fixture1'});
       assert.deepEqual(calls,['summary','/connect/email/start','/connect/email/verify','deploy','confirmed','logout']);
