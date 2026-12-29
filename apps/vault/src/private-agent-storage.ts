@@ -10,7 +10,8 @@ import { sealEnvelope, openEnvelope } from '@agenticprimitives/vault';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { addr, enrolled, signedGrant, privateRecordCommand, privateRecordKind, privateRecordCapacity, privateRecord,
   type PrivateRecordCommand, type PrivateRecordMeta, type PrivateRecordReply } from '@ap-home/shared/private-agent';
-import { personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
+import { personAskAssignmentReply, personAskAssignmentRequest, personAskProposal,
+  type PersonAskAssignmentRequest, type PersonAskAssignmentReply, personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
 import type { PersonProfileReply } from '@ap-home/shared/person-profile';
 import { accessProfile, validGoogleEnrollment, validProfileAccess, type ProfileEnv } from './person-profile-vault.js';
 import { z } from 'zod';
@@ -77,6 +78,14 @@ function scoped(env: Env, owner: Hex, id: Hex) {
       if (accountDigest(access.data) !== id || !validProfileAccess(env, owner, access.data)) throw Error('profile_access_invalid');
       return access.data;
     }
+    const proposal = personAskProposal.safeParse(raw);
+    if (proposal.success) {
+      const p = proposal.data;
+      if (env.ESTATE_ID !== 'ap1-estate' || p.iss !== 'https://ap1.agenticprimitives.net' ||
+          p.owner !== owner || p.chainId !== chain || chain !== 3432073 || p.created > now() ||
+          p.expires <= now() || accountDigest(p) !== id) throw Error('ask_proposal_invalid');
+      return p;
+    }
     const record = signedGrant.parse(raw);
     const enforcers = {
       allowedMethods: addr.parse(env.ALLOWED_METHODS_ENFORCER.toLowerCase()),
@@ -109,6 +118,8 @@ function scoped(env: Env, owner: Hex, id: Hex) {
 
   async function put(input: object) {
     const data = validate(input);
+    const guard = 'profile' in data && data.profile === 'ap-person-ask-proposal-v1'
+      ? { resource: 'private-agent:' + data.enrollment, rev: 0 } : undefined;
     const existing = await read();
     if (existing) return accountDigest(existing) === accountDigest(data);
     if ('plan' in data) {
@@ -122,7 +133,7 @@ function scoped(env: Env, owner: Hex, id: Hex) {
         owner_address: scope.owner, resource: scope.resource, classification,
         ciphertext_b64: base64(sealed.ciphertext), wrapped_dek_b64: base64(sealed.wrappedDek),
         crypto_meta: JSON.stringify(sealed.envelope.crypto),
-      }, { expectRev: -1 });
+      }, { expectRev: -1, ...(guard && { guard }) });
     } catch (e) {
       if (!(e instanceof VaultRevConflictError)) throw e;
     }
@@ -208,10 +219,48 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     const pin = enrolled.parse(await read());
     return accessProfile(env, input, wrapper, pin);
   }
-  return { read, put, personal, profile };
+  // Private binding only. A tombstone, unreadable envelope or invalid key
+  // state is not evidence that the person has no assigned playbook.
+  async function assignment(input: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null> {
+    const { expires } = input;
+    const fresh = () => now() < expires && expires <= now() + 905;
+    if (env.ESTATE_ID !== 'ap1-estate' || chain !== 3432073 || !fresh() ||
+        await env.PRIVATE_AGENT_ACCOUNT?.state(owner) !== 'undeployed') return null;
+    enrolled.parse(await read());
+    const resource = 'vault:archetype.assignment';
+    const row = await getVaultObjectRowAny(env.DB, owner, resource);
+    let data: unknown = null;
+    if (row) {
+      if (row.owner_address !== owner || row.resource !== resource || row.deleted_at !== null ||
+          row.classification !== 'internal' || !Number.isSafeInteger(row.rev) || row.rev < 0) return null;
+      const crypto = JSON.parse(row.crypto_meta);
+      if (crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || !crypto.dekKid ||
+          !/^[1-9][0-9]*$/.test(crypto.keyVersion)) return null;
+      data = await openEnvelope({ envelope: { owner, resource, classification: 'internal', crypto }, wrapper,
+        ciphertext: bytes(row.ciphertext_b64), wrappedDek: bytes(row.wrapped_dek_b64) });
+      if (!data) return null;
+    }
+    const current = await env.DB.prepare(`SELECT 1 AS ok WHERE unixepoch() < ?
+      AND EXISTS (SELECT 1 FROM vault_objects WHERE owner_address=? AND resource=? AND rev=0
+        AND classification='secret.high' AND deleted_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM vault_key_bindings WHERE owner_address=?)
+      AND NOT EXISTS (SELECT 1 FROM vault_key_revocations WHERE owner_address=?)
+      AND COALESCE((SELECT CASE WHEN deleted_at IS NULL THEN rev ELSE -2 END FROM vault_objects
+        WHERE owner_address=? AND resource=?),-1)=?`)
+      .bind(expires, scope.owner, scope.resource, owner, owner, owner, resource, row?.rev ?? -1).first<{ok: number}>();
+    if (current?.ok !== 1 || !fresh()) return null;
+    return personAskAssignmentReply.parse({ ok: true, assignment: data });
+  }
+  return { read, put, personal, profile, assignment };
 }
 
 export class HomePrivateAgentVault extends WorkerEntrypoint<Env> {
+  async assignment(raw: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null> {
+    try {
+      const input = personAskAssignmentRequest.parse(raw);
+      return await scoped(this.env, input.owner, input.enrollment).assignment(input);
+    } catch { return null; }
+  }
   async profile(raw: PersonProfileRequest): Promise<PersonProfileReply | null> {
     try {
       const input = personProfileRequest.parse(raw);

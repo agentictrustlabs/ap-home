@@ -100,9 +100,12 @@ export class PlaybookRefusedError extends Error {
  * THE ONE LOADER (aims-w2 H7): harness `createPlaybookLoader` over the agent's record port, the deployment's pinned
  * digests (`isApproved`), the corpus-follows-default read, and an EXPLICIT `missingAdapter` policy. Answers the
  * harness's outcome — `loaded` (aliases applied) | `none` | `refused` — and says every refusal on `console.error`
- * whatever `log` the caller passed: a refusal is never quiet.
+ * whatever `log` the caller passed: a refusal is never quiet. The scoped person Ask reader can require an exact
+ * snapshot (no registry refresh or recomposition). Both modes use the same approval, adapter and alias checks.
  */
-export async function loadPlaybookOutcome(read: Read, agent: string, log: Log = console.log): Promise<PlaybookLoadOutcome> {
+export async function loadPlaybookOutcome(
+  read: Read, agent: string, log: Log = console.log, mode: 'follow-current' | 'snapshot' = 'follow-current',
+): Promise<PlaybookLoadOutcome> {
   if (!read) {
     const out = { kind: 'refused', reason: 'record-unreadable', detail: 'no record port is bound for this agent (no vault)' } as const;
     console.error(`[playbook] REFUSED ${agent}: ${out.reason} — ${out.detail}`);
@@ -112,7 +115,7 @@ export async function loadPlaybookOutcome(read: Read, agent: string, log: Log = 
     const raw = await read(subject, key);
     return key === 'archetype.assignment' ? withCurrentDefault(raw, String(agent), log) : raw;
   });
-  const loader = createPlaybookLoader({ readSubjectRecord: following, isApproved, log, missingAdapter: MISSING_ADAPTER_POLICY });
+  const loader = createPlaybookLoader({ readSubjectRecord: mode === 'snapshot' ? read : following, isApproved, log, missingAdapter: MISSING_ADAPTER_POLICY });
   const out = await loader(String(agent));
   if (out.kind === 'loaded') return { kind: 'loaded', playbook: withCapabilityAliases(out.playbook) };
   if (out.kind === 'refused') console.error(`[playbook] REFUSED ${agent}: ${out.reason} — ${out.detail}${out.missingAdapters?.length ? ` (acts without an adapter: ${out.missingAdapters.join(', ')})` : ''}`);

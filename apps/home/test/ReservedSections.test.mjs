@@ -70,8 +70,20 @@ test('Credentials, Grants and Security keep the Home controls within a reserved 
     assert.ok(await page.locator('.home-unavailable[aria-disabled=true]').count());
     assert.equal(await page.locator('.home-unavailable :is(button:enabled,a[href])').count(), 0);
   }
-  await show('Credentials');
-  for (const label of ['Check now', 'Verify my email', 'Claim a name', 'Check membership', 'Share'])
+  for (const [method, proof] of [
+    ['email', 'Your email code'], ['google', 'Google'], ['passkey', 'Your passkey'],
+    ['siwe-eoa', 'Your signature from MetaMask or another Ethereum app'],
+  ]) {
+    await show('Credentials', method);
+    const member = page.locator('.ui-card').filter({ hasText: 'Estate Member' });
+    await expect(member).toContainText(proof + ' verified your sign-in.');
+    await expect(member).toContainText('the estate must accept you as a member');
+    await expect(member).toContainText('Your account hasn’t been deployed');
+    await expect(member.locator('button, a')).toHaveCount(0);
+    await expect(button('Check now')).toHaveCount(0);
+    await expect(button('Review deployment')).toHaveCount(0);
+  }
+  for (const label of ['Verify my email', 'Claim a name', 'Check membership', 'Share'])
     await expect(button(label)).toBeDisabled();
   await expect(button('Import credential')).toBeEnabled();
   await expect(button('Review a request')).toBeEnabled();

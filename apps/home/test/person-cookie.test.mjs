@@ -9,13 +9,13 @@ test('passes session only to the broker, explicit setup and scoped person A2A', 
     method, headers: { cookie: 'regular=one; __Host-ap-private=secret', ...headers },
     body: method === 'POST' ? '{"recordType":"impact-profile"}' : null,
   }));
-  for (const path of ['/wallet-agent/agent','/wallet-issuer/configuration','/a2a/mcp/x','/mcp-bind/bind',base+'other',base+'profile.open.other']) {
+  for (const path of ['/wallet-agent/agent','/wallet-issuer/configuration','/a2a/mcp/x','/mcp-bind/bind',base+'other',base+'ask.begin',base+'ask.consume',base+'ask.stage',base+'ask.current',base+'person.ask.x',base+'profile.open.other']) {
     assert.equal(request(path,selected).headers.get('cookie'),'regular=one');
   }
   assert.equal(request(base+'record.put').headers.get('cookie'),'regular=one');
   assert.equal(request(base+'profile.open').headers.get('cookie'),'regular=one');
   assert.equal(request(base+'profile.open',selected,'GET').headers.get('cookie'),'regular=one');
-  for (const op of ['profile.status','profile.open','profile.prepare','profile.disable','profile.enable','record.put','record.get','personal.record','personal.grant']) {
+  for (const op of ['profile.status','profile.open','profile.prepare','profile.disable','profile.enable','record.put','record.get','personal.record','personal.grant','person.ask','person.confirm']) {
     const r=request(base+op,selected);
     assert.equal(r.headers.get('cookie'),'__Host-ap-private=secret');
     assert.equal(await r.text(),'{"recordType":"impact-profile"}');

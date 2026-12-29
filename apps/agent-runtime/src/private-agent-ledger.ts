@@ -24,6 +24,12 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
   // Positive, single-use eligibility only for fresh custodian sign-ins.
   // Existing sessions have no entry, including ones withdrawn before rollout.
   run('CREATE TABLE IF NOT EXISTS private_agent_profile_open (session TEXT PRIMARY KEY)');
+  // Ask keeps only digests and time bounds. The selected note, assignment,
+  // candidate text and original request stay out of session storage.
+  run(`CREATE TABLE IF NOT EXISTS private_agent_ask (
+    session TEXT NOT NULL, request TEXT NOT NULL, started INTEGER NOT NULL,
+    assignment TEXT, proposal TEXT, deadline INTEGER, sealed TEXT, consumed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(session,request), UNIQUE(session,proposal))`);
   run('CREATE INDEX IF NOT EXISTS private_agent_active ON private_agent_grants(account,withdrawn,expires)');
   run('CREATE INDEX IF NOT EXISTS private_agent_ttl ON private_agent_sessions(expires)');
   run('CREATE INDEX IF NOT EXISTS private_agent_replay_ttl ON private_agent_uses(expires)');
@@ -43,6 +49,42 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
     pin, same, session, grants, active,
     expiry(id: Hex) {
       return Number(run('SELECT expires FROM private_agent_sessions WHERE id=?', id)[0]?.expires);
+    },
+    // A begin or consume request is spent before any assignment or note read.
+    // Failed attempts count too. Never roll back a request on an RPC failure.
+    askRequest(id: Hex, account: Hex, plan: Hex, request: Hex) {
+      return db.transaction(() => {
+        const t = now();
+        return session(id, account, plan) &&
+          Number(run('SELECT count(*) AS total FROM private_agent_ask WHERE session=? AND started>?', id, t - 60)[0]?.total) < 12 &&
+          run(`INSERT INTO private_agent_ask(session,request,started) VALUES (?,?,?)
+            ON CONFLICT(session,request) DO NOTHING RETURNING request`, id, request, t).length === 1;
+      });
+    },
+    readyAsk(id: Hex, account: Hex, plan: Hex, request: Hex, assignment: Hex) {
+      return db.transaction(() => session(id, account, plan) &&
+        run(`UPDATE private_agent_ask SET assignment=? WHERE session=? AND request=?
+          AND assignment IS NULL AND started<=? AND started>? RETURNING request`,
+          assignment, id, request, now(), now() - 300).length === 1);
+    },
+    reserveProposal(id: Hex, account: Hex, plan: Hex, request: Hex, proposal: Hex, deadline: number) {
+      return db.transaction(() => session(id, account, plan) && deadline > now() && deadline <= now() + 300 &&
+        run(`UPDATE private_agent_ask SET proposal=?,deadline=? WHERE session=? AND request=?
+          AND assignment IS NOT NULL AND proposal IS NULL AND started<=? AND started>? RETURNING request`,
+          proposal, deadline, id, request, now(), now() - 300).length === 1);
+    },
+    sealProposal(id: Hex, account: Hex, plan: Hex, request: Hex, proposal: Hex, sealed: Hex) {
+      return db.transaction(() => session(id, account, plan) &&
+        run(`UPDATE private_agent_ask SET sealed=? WHERE session=? AND request=? AND proposal=?
+          AND sealed IS NULL AND deadline>? RETURNING request`, sealed, id, request, proposal, now()).length === 1);
+    },
+    // One reader may release the reviewed bytes. A lost or refused answer
+    // cannot be retried as another approval, even under a fresh request ID.
+    consumeProposal(id: Hex, account: Hex, plan: Hex, proposal: Hex) {
+      return db.transaction(() => session(id, account, plan) ?
+        run(`UPDATE private_agent_ask SET consumed=1 WHERE session=? AND proposal=? AND consumed=0
+          AND sealed IS NOT NULL AND deadline>? RETURNING request,assignment,sealed,deadline`, id, proposal, now())[0]
+        : undefined);
     },
     canOpenProfile(id: Hex) {
       return run('SELECT session FROM private_agent_profile_open WHERE session=?', id).length === 1;
@@ -95,6 +137,7 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
       return db.transaction(() => {
         const t = now();
         run('DELETE FROM private_agent_uses WHERE expires<=?', t);
+        run('DELETE FROM private_agent_ask WHERE session IN (SELECT id FROM private_agent_sessions WHERE expires<=?)', t);
         run('DELETE FROM private_agent_profile_open WHERE session IN (SELECT id FROM private_agent_sessions WHERE expires<=?)', t);
         run('DELETE FROM private_agent_profiles WHERE session IN (SELECT id FROM private_agent_sessions WHERE expires<=?)', t);
         run('DELETE FROM private_agent_sessions WHERE expires<=?', t);
@@ -129,6 +172,7 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
     logout(id: Hex) {
       db.transaction(() => {
         run('DELETE FROM private_agent_sessions WHERE id=?', id);
+        run('DELETE FROM private_agent_ask WHERE session=?', id);
         run('DELETE FROM private_agent_profile_open WHERE session=?', id);
         run('DELETE FROM private_agent_profiles WHERE session=?', id);
       });
@@ -138,6 +182,7 @@ export function privateAgentLedger(db: MembershipSql, now: () => number, configu
       db.transaction(() => {
         run('UPDATE private_agent_pins SET frozen=1 WHERE account=?', account);
         run('UPDATE private_agent_grants SET withdrawn=1 WHERE account=? OR recipient=?', account, account);
+        run('DELETE FROM private_agent_ask WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_profile_open WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_profiles WHERE session IN (SELECT id FROM private_agent_sessions WHERE account=?)', account);
         run('DELETE FROM private_agent_sessions WHERE account=?', account);

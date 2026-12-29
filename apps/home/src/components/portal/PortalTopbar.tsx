@@ -1,6 +1,7 @@
 'use client';
 // Persistent topbar: brand (shield + name, links home) + the workspace switcher (spec 315 —
 // person / org / app, scopes the left nav) + the identity chip (who am I) on the right.
+import type { Ref } from 'react';
 import { BASIS_CAPTION } from '@agenticprimitives/ontology/participant-vocabulary';
 import { useSession } from '../../context/session';
 import { unavailableReason } from './person-availability';
@@ -16,9 +17,10 @@ import { AlertBell } from './AlertBell';
 // and the identity chip whose menu holds Sign out (on every width — top right, beside Ask). The brand name and
 // the workspace action are desktop furniture — with them, the Ask button was the thing squeezed off a 390px screen (`.portal-topbar-*` rules
 // in globals.css).
-export function PortalTopbar({ brandName, askOpen, onToggleAsk, menuOpen, onMenuOpenChange }: { brandName: string; askOpen?: boolean; onToggleAsk?: () => void; menuOpen?: boolean; onMenuOpenChange?: (open: boolean) => void }) {
+export function PortalTopbar({ brandName, askOpen, onToggleAsk, askToggleRef, menuOpen, onMenuOpenChange }: { brandName: string; askOpen?: boolean; onToggleAsk?: () => void; askToggleRef?: Ref<HTMLButtonElement>; menuOpen?: boolean; onMenuOpenChange?: (open: boolean) => void }) {
   const { reserved, personName } = useSession();
-  const askActive = !reserved && !!askOpen;
+  const askActive = !!askOpen && !!onToggleAsk;
+  const askDisabled = !!reserved && !onToggleAsk;
   return (
     <header className="portal-topbar" role="banner">
       <div className="portal-topbar-l">
@@ -52,9 +54,10 @@ export function PortalTopbar({ brandName, askOpen, onToggleAsk, menuOpen, onMenu
         {/* Ask the realm you are standing in — the addressee follows the switcher, never a second picker. */}
         {(reserved || onToggleAsk) && (
           <button
-            type="button" className={`portal-ask-btn${reserved ? ' home-unavailable' : askActive ? ' on' : ''}`} data-testid="ask-toggle"
-            aria-label="Ask this agent" aria-pressed={askActive} title={reserved ? unavailableReason : 'Ask this agent'}
-            disabled={!!reserved} aria-disabled={!!reserved} onClick={reserved ? undefined : onToggleAsk}
+            ref={askToggleRef} type="button" className={`portal-ask-btn${askDisabled ? ' home-unavailable' : askActive ? ' on' : ''}`} data-testid="ask-toggle"
+            aria-label="Ask this agent" aria-pressed={askActive} title={askDisabled ? 'Open Home directly to ask your agent.' : 'Ask this agent'}
+            aria-haspopup={reserved ? 'dialog' : undefined} aria-controls={reserved && askActive ? 'person-ask' : undefined}
+            disabled={askDisabled} aria-disabled={askDisabled} onClick={onToggleAsk}
           >
             {/* LABELLED, like the workspace action beside it. A bare glyph in a circle asks the person to
                 guess, and this control is the one place they can talk to the agent — it says what it is. */}

@@ -11,10 +11,11 @@ import { HOME_SIWE_STATEMENT, addr, command, descriptor, enrolled, googleCustody
 import { agentAccountFactoryAbi } from '@agenticprimitives/agent-account';
 import {
   checkedPersonReply, personInteraction, personProfileAccess, personProfileDigest, personProfileGrant, personProfileTerms,
-  type PersonAccessGate, type PersonProfileRequest,
+  type PersonAccessGate, type PersonProfileRequest, type PersonAskAssignmentRequest, type PersonAskAssignmentReply,
 } from '@ap-home/shared/person-access';
 import type { PersonProfileReply } from '@ap-home/shared/person-profile';
 import { custodyDigest, emailCustody, type CustodySubject } from './private-agent-principal.js';
+import { askRequestRef, privateAgentAsk } from './private-agent-ask.js';
 import { privateAgentLedger } from './private-agent-ledger.js';
 import { verifyPrivatePasskey } from './private-agent-passkey.js';
 import type { PrivatePurpose } from './private-agent-ap1.js';
@@ -57,6 +58,7 @@ export interface PrivateAgentPorts {
     put(owner: Hex, id: Hex, data: object): Promise<boolean>;
     read(owner: Hex, id: Hex): Promise<unknown>;
     // Separate from the immutable plans and grants. No caller-selected paths.
+    assignment?(input: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null>;
     profile?(input: PersonProfileRequest): Promise<PersonProfileReply | null>;
     personal?(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null>;
   };
@@ -139,12 +141,19 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
           ledger.disableProfile(id);
           return { op: cmd.op, enabled: false, expires: null };
         }
-        if (!vault.profile) return null;
+        // Reject replay and excess traffic before any Vault or chain RPC.
+        if ((cmd.op === 'ask.begin' || cmd.op === 'ask.consume') &&
+            !ledger.askRequest(id, me, hash.parse(pin.plan), askRequestRef(id, cmd.requestId))) return null;
         const active = await load(agent);
         if (!active) return null;
         const current = () => ledger.session(id, me, active.ref);
         if (!current()) return null;
         const expires = ledger.expiry(id);
+        if (cmd.op === 'ask.begin' || cmd.op === 'ask.stage' || cmd.op === 'ask.consume' || cmd.op === 'ask.current') {
+          return await privateAgentAsk({ owner: agent, iss, chainId, sessionId: id, account: me, enrollment: active.ref,
+            ledger, vault, reader, expires, now, current }, cmd);
+        }
+        if (!vault.profile) return null;
         const { plan, method } = active;
         if (cmd.op === 'profile.open' && !canOpenProfile(method)) return null;
         const controller = method === 'siwe-eoa' ?

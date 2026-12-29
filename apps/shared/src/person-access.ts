@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Hex } from 'viem';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import {
-  addr, checkedPrivateRecordReply, command, privateRecordCommand, privateRecordReply, reply, summary,
+  addr, privateRecord, privateRecordId, checkedPrivateRecordReply, command, privateRecordCommand, privateRecordReply, reply, summary,
 } from './private-agent.js';
 import { checkedPersonProfileReply, personProfileCommand, personProfileReply } from './person-profile.js';
 
@@ -42,13 +42,63 @@ export const personProfileRequest = z.strictObject({
   q.expires === q.authorization.grant.expires);
 export type PersonProfileRequest = z.infer<typeof personProfileRequest>;
 
+const requestId = privateRecordId;
+const askRecord = z.strictObject({
+  kind: z.enum(['note', 'task']), title: privateRecord.shape.title, body: privateRecord.shape.body,
+});
+const assignment = z.record(z.string(), z.unknown()).nullable();
+export const personAskAssignmentRequest = z.strictObject({
+  owner: addr, enrollment: hash, sessionId: hash, requestId, expires: time,
+});
+export type PersonAskAssignmentRequest = z.infer<typeof personAskAssignmentRequest>;
+export const personAskAssignmentReply = z.strictObject({ ok: z.literal(true), assignment });
+export type PersonAskAssignmentReply = z.infer<typeof personAskAssignmentReply>;
+export const personAskProposal = z.strictObject({
+  profile: z.literal('ap-person-ask-proposal-v1'), owner: addr, iss: z.string(), chainId: time,
+  enrollment: hash, sessionId: hash, requestId, proposalId: requestId, created: time, expires: time,
+  record: askRecord, playbookDigest: hash,
+}).refine(p => p.expires > p.created && p.expires <= p.created + 300 && p.requestId !== p.proposalId);
+export type PersonAskProposal = z.infer<typeof personAskProposal>;
+
+// These four operations exist only on the private service binding.
+const askGateCommand = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('ask.begin'), requestId, noteId: requestId.optional() }),
+  z.strictObject({ op: z.literal('ask.stage'), requestId, proposalId: requestId, playbookDigest: hash, record: askRecord }),
+  z.strictObject({ op: z.literal('ask.consume'), requestId, proposalId: requestId }),
+  z.strictObject({ op: z.literal('ask.current') }),
+]);
+const askGateReply = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('ask.begin'), expires: time, assignment,
+    note: privateRecord.pick({ title: true, body: true }).optional() }),
+  z.strictObject({ op: z.literal('ask.stage'), proposalId: requestId }),
+  z.strictObject({ op: z.literal('ask.consume'), record: askRecord, playbookDigest: hash, assignment }),
+  z.strictObject({ op: z.literal('ask.current'), expires: time }),
+]);
+const plainText = z.string().trim().min(1).refine(s => !/[\p{Cs}\p{Cc}]/u.test(s.replace(/[\r\n\t]/g, '')));
+export const personAskCommand = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('person.ask'), requestId, message: plainText.max(2000), noteId: requestId.optional() }),
+  z.strictObject({ op: z.literal('person.confirm'), requestId, proposalId: requestId }),
+]);
+export type PersonAskCommand = z.infer<typeof personAskCommand>;
+export const personAskReply = z.strictObject({
+  op: z.enum(['person.ask', 'person.confirm']), requestId,
+  kind: z.enum(['answer', 'clarify', 'proposal', 'done', 'unavailable']),
+  text: plainText.max(8000), playbook: plainText.max(160), proposalId: requestId.optional(),
+}).refine(r => (r.kind === 'proposal') === !!r.proposalId &&
+  (r.kind === 'unavailable' || (r.op === 'person.confirm') === (r.kind === 'done')));
+export type PersonAskReply = z.infer<typeof personAskReply>;
+export function checkedPersonAskReply(cmd: PersonAskCommand, raw: unknown): PersonAskReply | null {
+  const r = personAskReply.safeParse(raw);
+  return r.success && r.data.op === cmd.op && r.data.requestId === cmd.requestId ? r.data : null;
+}
+
 const actions = ['delegate', 'withdraw', 'read'] as const;
 const personalGrant = command.refine((c): c is Extract<z.infer<typeof command>, { action: typeof actions[number] }> =>
   c.action === 'delegate' || c.action === 'withdraw' || c.action === 'read');
 const personalGrantReply = reply.refine((r): r is Extract<z.infer<typeof reply>, { action: typeof actions[number] }> =>
   r.action === 'delegate' || r.action === 'withdraw' || r.action === 'read');
 export const personCommand = z.union([
-  personProfileCommand,
+  askGateCommand, personProfileCommand,
   z.strictObject({ op: z.literal('profile.status') }),
   z.strictObject({ op: z.literal('profile.open') }),
   z.strictObject({ op: z.literal('profile.prepare') }),
@@ -65,7 +115,7 @@ const status = z.strictObject({
   (!r.manual || (r.op === 'profile.status' && !r.enabled)) &&
   (r.op === 'profile.status' || r.enabled === (r.op === 'profile.enable' || r.op === 'profile.open')));
 export const personReply = z.union([
-  personProfileReply, status,
+  askGateReply, personProfileReply, status,
   z.strictObject({ op: z.literal('profile.prepare'), grant: personProfileGrant, digest: hash })
     .refine(r => personProfileDigest(r.grant) === r.digest),
   z.strictObject({ op: z.literal('personal.record'), result: privateRecordReply }),

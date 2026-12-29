@@ -68,7 +68,7 @@ export const definitions: Record<RecordKind, Definition> = {
   },
   playbook: {
     heading: 'Playbook', subject: 'playbook', titleLabel: 'Title', example: 'Prepare a meeting agenda',
-    description: 'Draft instructions for your agent. Saving a playbook here leaves it inactive and grants no permissions.',
+    description: 'Ask uses your approved playbook, or Person Steward when none is assigned. Drafts saved here stay inactive and grant no permissions.',
     fields: [
       { key:'goal', label:'Goal', placeholder:'What should the result look like?' },
       { key:'when', label:'When to use', placeholder:'Before the weekly team meeting' },

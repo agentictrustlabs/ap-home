@@ -1,6 +1,6 @@
 # Person Ask before account deployment
 
-**Design proposal for Spec 470.** AP1 currently accepts private records and profile interactions from an undeployed person. Ask remains disabled in that session. This proposal extends the existing person harness and Home interface.
+**Spec 470.** AP1 extends the person harness and Home interface to undeployed accounts. The table and acceptance criteria describe the broader design. The implementation scope below identifies the actions available today.
 
 ## What the person experiences
 
@@ -21,7 +21,7 @@ A **question** requests an answer. An **intent** describes a desired outcome. Th
 * [Home Ask](../apps/home/src/home/ask.ts) posts to `/a2a/harness/ask`. The [runtime](../apps/agent-runtime/src/index.ts) checks a session or an app delegation before entering the harness. The [reserved transport](../apps/home/src/home/person-request.ts) carries a host-bound cookie to the person's own A2A interactions. That cookie has no general Ask or app privileges.
 * [The harness](../apps/agent-runtime/src/harness-run.ts) calls [loadPlaybookOutcome](../apps/agent-runtime/src/playbook-aliases.ts) against the agent's `archetype.assignment`. The loader checks approved definitions and adapter support. The [profile grant](470-person-profile-access.md) covers just `vault:impact-profile`. It cannot authorize reading this assignment.
 
-## Proposed flow
+## Target flow
 
 1. Reuse the Home Ask flyout. Send the owner's message and a fresh request ID to the person's authenticated A2A endpoint. Derive the principal and addressee from the verified owner session. Reject mismatched routes, app requests, supplied plans, caller-selected keys, other agents and unrelated run references. Leave ordinary app delegation and public A2A admission unchanged.
 2. Give the person service a separate grant to read the owner's active assignment. Bind it to the session, service, resource, operation and expiry. Check the account proof with ERC-6492 before deployment and ERC-1271 after deployment. Check entitlements, expiry, revocation and controller state independently. Recheck the grant at Vault. Never forward the Home cookie to a model or tool.
@@ -37,3 +37,11 @@ A **question** requests an answer. An **intent** describes a desired outcome. Th
 * A scoped note read can help draft an agenda. Withhold note access and verify that no note reaches the model. An attempted send remains a proposal without messaging authority. A repeated approved send has one effect.
 * Verify that a stored credential never becomes a presentation through Ask alone. Test that no credential is disclosed by a profile grant.
 * Show the same Ask experience before and after deployment. Confirm no transaction, name claim or deployment during an undeployed turn. Measure time to first reply separately from sign-in, assignment resolution, model time and tool time.
+
+## AP1 implementation scope
+
+The reserved Home session exposes only `person.ask` and `person.confirm` on its own person A2A interactions. The private gate checks the authenticated enrollment and issues a per-request internal entitlement to read the owner's assignment through the private Vault binding. It never turns the profile grant into an Ask grant. Only a confirmed absence selects the approved Person Steward default. The gate can retrieve one explicitly selected note. The model receives only verified playbook guidance, the question and any selected note. Each turn stands alone. Count questions use only the requested collection index.
+
+The first executable intents create one new Library note or Work task. Stage the exact record in encrypted storage for confirmation for at most five minutes. Pin owner, enrollment, session, request, assignment and approved definition digest. Consume once and check the current session, current playbook and ordinary owner record rules before a create-only save. Cancel discards the confirmation in Home. Refuse external actions, deployments and edits. Keep existing deployed Home behavior. This slice has one approved person definition. Multiple assignments and other tools require additional approved definitions and separate access checks.
+
+The reserved Ask turn uses the existing orchestration loop with one advisory step and a bounded model adapter. The current AP1 route permits Gemini only. Unavailable budget, unverified assignment or unavailable owner session stops the affected operation. No generated answer can call a tool. Confirmation uses a fresh request ID. Each session permits up to twelve turn starts and confirmations per minute. Encrypted proposal storage is immutable. The five-minute limit applies to acceptance, not ciphertext retention. Closing or cancelling removes the confirmation control. No note or task appears in the collection until a successful save.

@@ -72,7 +72,7 @@ function setup(testChain = chainId, tenant = service.ESTATE_ID) {
         /^(private-agent:0x[a-f0-9]{64}|vault:content\.artifact\.private-home\.[a-z]+\.[a-f0-9-]{36})$/.test(req.aadContext.resource) &&
         req.aadContext.classification === 'secret.high';
       const contact = tenant === 'ap1-estate' && req.aadContext.owner === address &&
-        req.aadContext.resource === 'vault:impact-profile' && req.aadContext.classification === 'internal';
+        ['vault:impact-profile','vault:archetype.assignment'].includes(req.aadContext.resource) && req.aadContext.classification === 'internal';
       if (!keyId || (!privateStorage && !contact)) throw Error('bad context');
       const wrappedDataKey = random(), plaintextDataKey = random();
       wraps.set(wrappedDataKey, { keyId, aad, plaintextDataKey });
@@ -550,4 +550,36 @@ it('requires a fresh ordinary VaultKeyBinding after deployment and opens the sam
   expect(f.rows().filter(row => row.owner_address === owner)).toHaveLength(1);
   f.checks.deployed = false;
   expect(await f.gate.profile(prior)).toBeNull();
+});
+
+it('reads the single owner assignment and distinguishes absence, failed reads and tombstones', async t => {
+  const f = await profileFixture(t);
+  const read = () => f.person.interact({ op: 'ask.begin', requestId: crypto.randomUUID() });
+  expect(await read()).toMatchObject({ op: 'ask.begin', assignment: null });
+  const resource = 'vault:archetype.assignment', data = { definitionDigest: hash(8), label: 'isolated example' };
+  await f.standard.write({ owner, resource, data });
+  expect(await read()).toMatchObject({ op: 'ask.begin', assignment: data });
+  expect(JSON.stringify(f.rows())).not.toContain(data.label);
+  f.checks.deployed = true;
+  expect(await read()).toBeNull();
+  f.checks.deployed = false;
+  f.state.failure = true;
+  expect(await read()).toBeNull();
+  f.state.failure = false;
+  await f.standard.tombstone(owner, resource);
+  expect(await read()).toBeNull();
+});
+
+it('seals a pending proposal for the enrolled session and gates a single confirmation', async t => {
+  const f = await profileFixture(t);
+  const requestId = crypto.randomUUID(), proposalId = crypto.randomUUID();
+  const record = { kind: 'note', title: 'private draft example', body: 'sample text' } as const;
+  const playbookDigest = hash(7);
+  expect(await f.person.interact({ op: 'ask.begin', requestId })).toMatchObject({ assignment: null });
+  expect(await f.person.interact({ op: 'ask.stage', requestId, proposalId, record, playbookDigest }))
+    .toEqual({ op: 'ask.stage', proposalId });
+  expect(JSON.stringify(f.rows())).not.toContain(record.title);
+  const confirm = () => f.person.interact({ op: 'ask.consume', requestId: crypto.randomUUID(), proposalId });
+  expect(await confirm()).toEqual({ op: 'ask.consume', record, playbookDigest, assignment: null });
+  expect(await confirm()).toBeNull();
 });

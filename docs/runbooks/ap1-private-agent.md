@@ -18,11 +18,17 @@ AP1 development estate · 28 December 2026 · [Spec 470 release scope](../../spe
 * **Continue with Google** is scoped to the direct Home root. It stays disabled until `ap1-estate-home` has the registered client's `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in encrypted Worker settings. The public origin is `https://ap1.agenticprimitives.net`. The callback is `https://ap1.agenticprimitives.net/oidc/google/callback`, derived from the declared Home origin. An explicit server override must match exactly. Keep all secrets out of public build inputs. A fresh GET of `/connect/private-agent` should then return `enabled` and `google` both true. This checks configuration only. Validate the actual Google return separately. A Google subject has its own agent even when the same email is used elsewhere. Deployment through Google and moving Google sign-in to another Home remain unavailable.
 * [Spec 470 interface](../../specs/470-home-interface.md) covers the primary Home and service boundaries. The timing tables below describe earlier releases.
 
+## Ask your person agent
+
+Open **Ask** from Today. Ask “What can you help me with?” to see the approved playbook. An owner with no assignment uses Person Steward. A draft in Playbook stays inactive. Each turn stands alone. Only a question and an explicitly attached Library note can supply personal content to the configured Gemini model. Choose a single note and try “Summarize this note.” The answer does not create a record.
+
+Try “Create a task to review the agenda” or “Save a note about Friday’s planning session.” Review the exact proposed item before confirming. The confirmation is single use and expires within five minutes. After an uncertain response, check Work or Library before trying again. An encrypted proposal can remain in Vault after the confirmation has expired. Private Ask cannot send a message, share a credential, grant access or deploy an account.
+
 ## Release boundaries
 
 The [personal Home](../../specs/470-agent-home-portal.md) session can manage encrypted [owner records](../../specs/470-private-home-records.md), read its own summary, sign out and exercise the scoped display-name grant. A profile and preferences each have one live record. Each other collection has up to 50 records with a 32 KiB body limit. Personal contacts are private entries and playbooks are drafts. After deployment, the same agent can access the read-only archive in **Records** with a current custody-grade session.
 
-The display-name grant permits a single read for 15 minutes. Only an email owner can issue one. Passkey, Google and SIWE agents can receive one. A session conveys no general delegation, signing or vault access. The gate stores signed grants and enrollment records encrypted in the estate vault. Private sign-in alone does not issue credentials. The separate [public Home routing policy](private-home-routing.md) still governs ordinary Home publication.
+The display-name grant permits a single read for 15 minutes. Only an email owner can issue one. Passkey, Google and SIWE agents can receive one. A session conveys no general delegation, signing or vault access. The gate stores signed grants and enrollment records encrypted in the estate vault. Private sign-in alone does not issue credentials. The current Estate Member issuer checks deployed custody. See [the proposed enrollment policy](../../specs/470-reserved-estate-member.md). The separate [public Home routing policy](private-home-routing.md) still governs ordinary Home publication.
 
 The gate asks the runtime for a verified town checkpoint. Every account proof runs on pinned chain state through a read-only simulation. If the node advances while seals are checked, the runtime can wait for a newer verified checkpoint and repeat all checks once. A stale or conflicting observation, denied signature or missing service withholds the operation. No operator should submit a transaction as a retry. Only the initial account configuration can be used before deployment.
 
@@ -53,7 +59,7 @@ Release `d094419a` updated Home, the private service and the person runtime. The
 
 Chromium opened Profile through Settings with a synthetic email address. Two fresh sessions saw the same agent, one automatic grant per session and no approval prompt. Settings to visible form took 11.59 and 11.07 seconds. A save persisted through reload and sign-out. After the owner turned off access, a reload left it off. The test verified empty account code and removed the temporary mailbox route. Google reached the provider login page. Tests of its return and automatic opening used a simulated provider.
 
-A separate synthetic wallet session imported a signed test credential through the person's A2A `personal.record` operation, reloaded Credentials, inspected an identical copy marked Unverified and removed it. No issuer trust, proof verification or presentation was exercised by that storage check. The [person Ask proposal](../../specs/470-person-ask.md) describes the remaining work for an active playbook and conversational intents.
+A separate synthetic wallet session imported a signed test credential through the person's A2A `personal.record` operation, reloaded Credentials, inspected an identical copy marked Unverified and removed it. No issuer trust, proof verification or presentation was exercised by that storage check. The [person Ask scope](../../specs/470-person-ask.md) describes the playbook and actions available for this session.
 
 ## Home sign-in release on 28 December 2026
 

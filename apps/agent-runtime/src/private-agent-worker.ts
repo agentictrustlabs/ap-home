@@ -1,7 +1,7 @@
 // Spec 470. Private service binding. Never expose a public fetch endpoint,
 // a deployment port, a raw signing endpoint or a caller-selected object ID.
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import { checkedPersonReply, type PersonAccessGate as PersonAccess, type PersonInteraction } from '@ap-home/shared/person-access';
+import { checkedPersonReply, personInteraction, type PersonAccessGate as PersonAccess, type PersonInteraction } from '@ap-home/shared/person-access';
 import type { PrivateAgentGate } from '@ap-home/shared/private-agent';
 import { createPrivateAgentGate } from './private-agent-gate.js';
 import { privateAgentStorage, type PrivateAgentStorageEnv } from './private-agent-storage.js';
@@ -53,7 +53,16 @@ export default class HomePrivateAgent extends WorkerEntrypoint<Env> implements P
 // Bound to the person runtime only. It cannot mint a login or read archives.
 export class PersonAccessGate extends WorkerEntrypoint<Env> implements PersonAccess {
   async interact(q: PersonInteraction) {
-    try { return checkedPersonReply(q.command, await this.env.PRIVATE_AGENTS.getByName(station).interact(q)); }
-    catch { return null; }
+    try {
+      const input = personInteraction.parse(q);
+      const response = await this.env.PRIVATE_AGENTS.getByName(station).interact(input);
+      const reply = checkedPersonReply(input.command, response);
+      if (reply && 'op' in reply) {
+        const cmd = input.command;
+        if (reply.op === 'ask.begin' && (cmd.op !== reply.op || !!reply.note !== !!cmd.noteId)) return null;
+        if (reply.op === 'ask.stage' && (cmd.op !== reply.op || cmd.proposalId !== reply.proposalId)) return null;
+      }
+      return reply;
+    } catch { return null; }
   }
 }

@@ -23,6 +23,12 @@ function Unavailable({ children }: { children: ReactNode }) {
 }
 
 export function ReservedCredentials({ session, membershipEnabled }: Props & { membershipEnabled?: boolean }) {
+  const proof = {
+    'siwe-eoa': 'Your signature from MetaMask or another Ethereum app',
+    email: 'Your email code',
+    google: 'Google',
+    passkey: 'Your passkey',
+  }[session.method];
   return <SectionShell title="Credentials" description={credentialsDescription}>
     <Unavailable>
       <Section title="Credential requests">
@@ -30,9 +36,10 @@ export function ReservedCredentials({ session, membershipEnabled }: Props & { me
         <Toolbar><Button disabled>Share</Button><Button disabled>Say no</Button></Toolbar>
       </Section>
       <section aria-label="Your credentials" style={{ marginBottom: 'var(--sp-5)' }}>
-        <Card title="Estate Member" head={<Meta>Requires deployment</Meta>}>
-          <p>Proof of your membership in this estate.</p>
-          <Button disabled>Check now</Button>
+        <Card title="Estate Member" head={<Meta>Unavailable</Meta>}>
+          <p>{proof} verified your sign-in.</p>
+          <p>To issue this credential, the estate must accept you as a member and check on the network
+            that you control your agent’s account. Your account hasn’t been deployed, so the estate can’t make that check.</p>
         </Card>
         <Card title="Email Verified" head={<Meta>Requires deployment</Meta>}>
           <p>Proof that you control an email address.</p>

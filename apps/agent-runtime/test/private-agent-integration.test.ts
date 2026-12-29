@@ -70,6 +70,9 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
           cmd.action !== 'list' || cmd.kind !== 'note') return null;
       return emptyNotes;
     };
+    vault.assignment = async ({ owner, enrollment, expires }) =>
+      expires > chain.clock.now && rows.has('eip155:' + chainId + ':' + owner + '/private-agent:' + enrollment)
+        ? { ok: true, assignment: null } : null;
     vault.profile = async ({ owner, enrollment, expires, command, authorization }) => {
       // The Vault suite checks real storage. Here, a second read-only proof
       // verifies that all four methods authorize the same exact resource.
@@ -183,6 +186,19 @@ it.runIf(core)('reconnects reserved people, honors private withdrawal and ends a
       if (who === pk || who === siwe) expect(await who.interact(automatic)).toBeNull();
       expect(await who.interact(profile)).toEqual({ ok: true, revision: 0, record: null });
       expect(await who.interact({ op: 'profile.disable' })).toMatchObject({ enabled: false });
+      expect(await who.interact(profile)).toBeNull();
+      // Ask has its own request scope after explicit profile withdrawal. The
+      // record is encrypted in the owner vault before it can be confirmed.
+      const requestId = crypto.randomUUID(), proposalId = crypto.randomUUID(), playbookDigest = random();
+      const record = { kind: 'note', title: 'Chairs', body: 'Bring two extra chairs.' } as const;
+      expect(await who.interact({ op: 'ask.begin', requestId })).toMatchObject({ op: 'ask.begin', assignment: null });
+      expect(await who.interact({ op: 'ask.stage', requestId, proposalId, playbookDigest, record }))
+        .toEqual({ op: 'ask.stage', proposalId });
+      expect(JSON.stringify([...rows.values()])).not.toContain(record.body);
+      const take = { op: 'ask.consume', requestId: crypto.randomUUID(), proposalId } as const;
+      expect(await who.interact(take)).toEqual({ op: 'ask.consume', record, assignment: null, playbookDigest });
+      expect(await who.interact({ ...take, requestId: crypto.randomUUID() })).toBeNull();
+      expect(await who.interact({ op: 'ask.current' })).toMatchObject({ op: 'ask.current' });
       expect(await who.interact(profile)).toBeNull();
     }
     const archive = { iss, chainId, agent: maya.agent, command: listNotes };
