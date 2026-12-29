@@ -226,3 +226,16 @@ describe('private trust Worker installation', () => {
     expect(paired.env.TRUST_NAME_GRANTS!.resolveProtectedRole).not.toHaveBeenCalled();
   });
 });
+
+it('accepts only the name publisher when Home issues email locally', async () => {
+  const {env,n,e}=await installation(true);
+  const {TRUST_FACETS,TRUST_GRANTS,TRUST_HEADS,TRUST_PUBLICATIONS,TRUST_REVISIONS,...named}=env;
+  const only = {...named, FEDERATED_CREDENTIALS_PROFILE:JSON.stringify({audience,profiles:{NameRegistered:n.profile}}),
+    FEDERATED_TRUST_PINS:JSON.stringify({NameRegistered:n.pin})} as TrustWorkerEnv;
+  const handler=createTrustWorker(only,now);
+  expect((await handler.fetch(post('facet',{keyId:n.profile.keyId,context:n.context}))).status).toBe(200);
+  expect((await handler.fetch(post('facet',{keyId:e.profile.keyId,context:e.context}))).status).toBe(403);
+  expect((await handler.fetch(post('status',{url:e.profile.revocationList}))).status).toBe(403);
+  expect(()=>createTrustWorker({...only,TRUST_GRANTS},now)).toThrow();
+  expect(()=>createTrustWorker({...only,TRUST_OWNERS:undefined},now)).toThrow();
+});

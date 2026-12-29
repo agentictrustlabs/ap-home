@@ -38,7 +38,9 @@ export interface HomeOfferReaders {
 // Mailbox verification is independently deployable. Adding naming must
 // never be implied by the presence of the federation email issuer.
 // The member type is the naming issuer's second type (spec 465 §4).
-export type IssuerProfiles<T> = { EmailVerified: T; NameRegistered?: T; EstateMember?: T };
+export type IssuerProfiles<T> =
+  | { EmailVerified: T; NameRegistered?: T; EstateMember?: T }
+  | { EmailVerified?: never; NameRegistered: T; EstateMember?: never };
 /** What a relying estate asks the issuer's grant to cover, per type. One table
  * for the verifier and the private reader, so the two cannot drift. */
 export function grantScope(type: BadgeType) {
