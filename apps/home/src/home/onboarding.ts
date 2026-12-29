@@ -47,7 +47,9 @@ import {
   AUD,
   type SignHash,
   typedTldForKind,
+  buildApproveHashCall,
 } from '../connect-client';
+import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { writeGovernancePair, governanceGaps, governorOf, workspaceOperatingScope, WORKSPACE_CONTENT_SCOPE, WORKSPACE_GOVERNOR_RECORD, type GovernanceGrant } from '../lib/workspace-governor';
 import type { ConnectionKind } from '@agenticprimitives/agent-naming';
 import { keepAppRequest } from '../lib/app-return';
@@ -321,6 +323,24 @@ async function buildBatchedPersonPlaneGrants(sa: Address): Promise<{ digests: He
     },
   };
 }
+/** A wallet or passkey account about to be deployed by itself (full-home.ts): the storage permissions go into the SAME
+ *  signature as the deployment. Without them the account exists and nothing it is asked to keep has anywhere to go. */
+export async function storageWithDeploy(sa: Address): Promise<{ callData?: Hex; store: (via: Via, auth: Auth) => Promise<void> }> {
+  const g = await buildBatchedPersonPlaneGrants(sa);
+  return {
+    ...(g.digests.length ? { callData: buildExecuteBatchCallData(g.digests.map((d) => buildApproveHashCall(d, sa))) } : {}),
+    store: async (via, auth) => {
+      await g.submit();
+      await flushPendingPlaneGrants(sa, auth.token!);
+      if (!g.vaultFolded) {
+        const bound = await activateVaultIfNeeded(sa, via, auth);
+        if (!bound.ok) console.warn('[home-create] vault key not activated (activate later from Security):', bound.error);
+      }
+      await bornWithPlaybook(sa, auth);
+    },
+  };
+}
+
 /**
  * spec 323 — front-load EVERY person-plane capability at home creation, so the member never meets a
  * cold "activate your vault key / enable storage" prompt later (profile save, inbox, channels all

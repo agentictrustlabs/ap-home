@@ -407,6 +407,8 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
         const { grant_id: askGrantId, delegate: askDelegate } = await beginEnrollmentGrant(enroll, home.name);
         const askAuth: Auth | undefined = token ? { token } : undefined;
         const signHash = await signHashFor(viaLower as Via, home.address, askAuth);
+        // An agent with nowhere to keep things cannot do what this app will ask of it. Already set up: two reads.
+        if (askAuth && relyingApp?.ask_with_login) await ensureAgentStorage(home.address, viaLower as Via, askAuth).catch((e: unknown) => console.warn('[enroll] agent storage skipped:', e));
         const wire = await issueAskAsMeDelegation(home.address, askDelegate, signHash);
         // Spec 412 W6 — the app's declared read grant rides the same ceremony (best-effort, said).
         await issueAppReadGrantIfDeclared(enroll.aud, home.address, signHash);
