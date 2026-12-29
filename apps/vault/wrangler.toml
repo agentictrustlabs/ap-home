@@ -58,6 +58,10 @@ workers_dev = true
 crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
 
 [env.faithnet.vars]
+MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:faithnet"
+MAILBOX_RECEIPT_ORIGIN = "https://www.faithnet.me"
+MAILBOX_RECEIPT_ESTATE = "faithnet"
+MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"O2D0YPTNRw44BaZtc3lafv6xxUh8locp_vHRSv6zZXo","y":"weszJ96YWBmkteEqyYt_81TsumPQE0vuxBioPDzZXyA"}'
 AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"  # spec 441 posture — matches the runtime; the vault states it too
 UNIVERSAL_SIGNATURE_VALIDATOR = "0x325a3E9b40687d4Ef96Aa7637317739924598af1"
 DELEGATION_MANAGER = "0xce989BAc7A99F33d4101768F2B09AeA2a1358345"

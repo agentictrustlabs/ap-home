@@ -67,7 +67,11 @@
     "WARM_AGENTS": "0x3cec0ed189bfc688072dacf689f689f350a03ed1,0xdd38a35cad4fb6b48be4759263a325836886486b",
     "ORCHESTRATION_LLM": "gemini,anthropic",
     "READER_PASS": "{\"issuer\":\"0xcab776281f18151d7fcaec035d9b871769e2d6db\",\"treasury\":\"0xed3383cad2d7b95f29586d2037326b029ba82b69\",\"priceUnits\":\"1000000\",\"days\":30,\"demoFund\":true,\"audience\":\"https://scripture.faithnet.io\"}",
-    "READER_HUDDLE_PRINCIPAL": "0x5dd5f3db5085604b0f6a907bbb35ae645afd307f"
+    "READER_HUDDLE_PRINCIPAL": "0x5dd5f3db5085604b0f6a907bbb35ae645afd307f",
+    "MAILBOX_RECEIPT_JWK": "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"O2D0YPTNRw44BaZtc3lafv6xxUh8locp_vHRSv6zZXo\",\"y\":\"weszJ96YWBmkteEqyYt_81TsumPQE0vuxBioPDzZXyA\"}",
+    "MAILBOX_RECEIPT_ESTATE": "faithnet",
+    "MAILBOX_RECEIPT_ORIGIN": "https://www.faithnet.me",
+    "MAILBOX_RECEIPT_AUDIENCE": "urn:ap:estate-issuance:faithnet"
   },
   "runtimeSettings": {
     "SESSION_PROVENANCE_CUTOVER": "1796243167",
@@ -157,5 +161,12 @@
         "attestation": "0xc91825afafa9bdce0cfb358390a7365153d864e99e83a22febd716d7bd158ab6"
       }
     ]
+  },
+  "releaseBindings": {
+    "home": {
+      "vars": {
+        "ESTATE_EMAIL_CREDENTIAL": "true"
+      }
+    }
   }
 }

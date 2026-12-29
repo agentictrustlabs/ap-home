@@ -97,5 +97,15 @@
     },
     "release": "01a2af80-f58d-7d00-8781-718a8da48276"
   },
-  "signing": "direct"
+  "signing": "direct",
+  "mailbox": {
+    "publicKeyJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "O2D0YPTNRw44BaZtc3lafv6xxUh8locp_vHRSv6zZXo",
+      "y": "weszJ96YWBmkteEqyYt_81TsumPQE0vuxBioPDzZXyA"
+    },
+    "audience": "urn:ap:estate-issuance:faithnet",
+    "signer": "worker-key"
+  }
 }
