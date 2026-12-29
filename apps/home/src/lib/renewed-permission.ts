@@ -45,3 +45,21 @@ export async function stillGiven(wire: DelegationWire, at: { reader: PermissionR
 /** Does the account that gave it accept the signature, asked on the chain before anything is saved? */
 export const accepted = async (wire: DelegationWire, at: { reader: PermissionReader; chainId: number; manager: Address }): Promise<boolean> =>
   (await at.reader.readContract({ address: wire.delegator as Address, abi: ABI, functionName: 'isValidSignature', args: [hashAt(wire, at.chainId, at.manager), wire.signature] })) === '0x1626ba7e';
+
+export interface LinkRow { agent: Address; relationship?: string; stewardshipDelegation?: unknown; membershipDelegation?: unknown }
+/** Which of a person's agents still wait for a signature after a contract move. For someone who signs with a device, who is
+ *  asked nothing on a page load: the Home lists these and they start it (`ContractMoveOffer`). Only a permission this person
+ *  can sign for, that depends on a replaced contract, and that was neither withdrawn nor ended. Reads only. */
+export async function awaitingRenewal<T extends LinkRow>(rows: readonly T[], person: string,
+  ask: { moved: MovedAddresses; stillGiven: (wire: DelegationWire) => Promise<boolean>; custodies: (account: string) => Promise<boolean> }): Promise<T[]> {
+  const waits = await Promise.all(rows.map(async (row) => {
+    if ((row.relationship ?? 'steward') === 'member') return false;
+    for (const old of [row.stewardshipDelegation, row.membershipDelegation] as Array<DelegationWire | undefined>) {
+      const giver = String(old?.delegator ?? '').toLowerCase();
+      if (!old?.caveats || (giver !== row.agent.toLowerCase() && giver !== person.toLowerCase()) || !underCurrentContracts(old, ask.moved)) continue;
+      if (await ask.stillGiven(old) && await ask.custodies(old.delegator)) return true;
+    }
+    return false;
+  }));
+  return rows.filter((_, i) => waits[i]);
+}

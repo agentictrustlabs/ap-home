@@ -8,6 +8,7 @@ import { usePathname } from 'next/navigation';
 import { ReadyProvider } from '../../src/ui/ready';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { SessionProvider, useSession } from '../../src/context/session';
+import { ContractMoveOffer } from '../../src/components/portal/ContractMoveOffer';
 import { GrantScopeOfferHost } from '../../src/components/portal/GrantScopeOfferHost';
 import { activateVaultIfNeeded } from '../../src/home/onboarding';
 import { EntryExperience } from '../../src/components/onboarding/EntryExperience';
@@ -202,6 +203,7 @@ function Gate({ children }: { children: ReactNode }) {
       {content}
       {/* REVIEW2 HOME-integration B1 — the one offer to re-issue an organization's grant that predates a record scope. */}
       {phase === 'authed' && !focusedApproval && !settingUp && <GrantScopeOfferHost />}
+      {phase === 'authed' && !focusedApproval && !settingUp && <ContractMoveOffer />}
     </>
   );
 }
