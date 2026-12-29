@@ -201,7 +201,14 @@ for (const d of decls) {
   }
   // An estate that declares an issuer carries the runtime sender's pins (public; written by the issuer-host step).
   // Without a declared issuer the same row is a setting nobody classified.
-  const issuerVars = (d as { issuer?: unknown }).issuer ? ['ISSUER_SENDER'] : [];
+  const issuerVars = (d as { issuer?: unknown }).issuer ? ['ISSUER_SENDER', 'ESTATE_NAME'] : [];
+  if (issuerVars.length && vault.ESTATE_ISSUER_HOST) {
+    const name = runtime.ESTATE_NAME ?? d.id;
+    let approvedName: unknown;
+    try { approvedName = JSON.parse(vault.ESTATE_ISSUER_HOST).estateName; } catch { /* report drift without printing the pins */ }
+    if (!name || name.trim() !== name || name !== approvedName)
+      add(d.id, 'derived', 'ESTATE_NAME', 'the runtime and vault would build different membership badges. Check the issuer-host configuration');
+  }
   if (issuerVars.length && !runtime.ISSUER_SENDER) add(d.id, 'derived', 'ISSUER_SENDER', 'the estate declares an issuer and the runtime has no sender pins: run the builder with --only issuer-host');
   const known = new Set([...Object.keys(deriveVars(d)), ...Object.keys(POSTURE), ...REQUIRED_KEY_IDS, ...Object.keys(d.extras ?? {}), ...Object.keys(releaseVars), ...issuerVars]);
   for (const k of Object.keys(runtime)) {

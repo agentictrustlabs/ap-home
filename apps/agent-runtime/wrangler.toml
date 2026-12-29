@@ -2273,6 +2273,8 @@ PAYMENT_ENFORCER = "0xe3018011ED0Cbe7799c1752380cBDa6f6cf1E465"
 MOCK_USDC = "0x7d1Ab1AD86c0F49Ba19d59dE8aE515E78BA98018"
 FEDERATED_HOME_ORIGIN = "https://ap3.agenticprimitives.net"
 ISSUER_SENDER = '{"issuer":"0x8a3d9b8d980030b37cdaddae487d184918d92990","chainId":3436996,"resolver":"0x4c2440d3af6882275371202c70ecb69377ff2c64","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x9cd442b601a5794acfb6cafa865ced57fa13b37c","townEpoch":"ep_dca0781823f96c45","callerSha256":"326371759a29fb360e0ab031d9c9cb899b2bc811c62fd8ddbc6498ce660a5ae6"}'
+ESTATE_NAME = 'hopenet.me'
+
 
 
 [env.ap3-estate.durable_objects]

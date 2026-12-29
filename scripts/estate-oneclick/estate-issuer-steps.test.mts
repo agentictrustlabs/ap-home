@@ -143,6 +143,10 @@ test('issuer-host: the plan stages this estate’s vault and runtime blocks once
   assert.ok(runtime.includes(`[[env.hope.services]]\nbinding = "${ISSUER_PUBLISHED.binding}"\nservice = "hope-vault"\nentrypoint = "${ISSUER_PUBLISHED.entrypoint}"\n`));
   assert.ok(runtime.includes('binding = "ESTATE_MEMBERSHIP_ISSUER"\nservice = "hope-vault"\nentrypoint = "EstateMembershipHost"'));
   assert.equal(stageIssuerRuntime(runtime, plan.runtime), runtime);
+  assert.equal(/^ESTATE_NAME = '(.*)'$/m.exec(runtime)?.[1], plan.hostPins.estateName);
+  assert.throws(() => stageIssuerRuntime(runtime, { ...plan.runtime, estateName: 'hope' }), /conflicting_issuer_runtime_name/);
+  assert.throws(() => stageIssuerRuntime(runtimeToml, { ...plan.runtime, estateName: 'Bad\nName' }), /invalid_issuer_runtime_name/);
+  assert.doesNotMatch(stageIssuerRuntime(runtimeToml, { ...plan.runtime, estateName: 'hope' }), /ESTATE_NAME/);
   // Only this estate's block changed.
   assert.ok(runtime.includes('[env.blue]\nname = "blue-runtime"\n[env.blue.vars]\nESTATE_ID = "blue"\n'));
   assert.doesNotMatch(runtime.slice(runtime.indexOf('[env.blue]'), runtime.indexOf('[[env.hope.services]]')), /ISSUER|FINALITY/);
