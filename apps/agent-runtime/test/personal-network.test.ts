@@ -223,8 +223,24 @@ describe('Salt Exchange personal agents', () => {
       expect((await preflight(path)).get('access-control-allow-origin')).toBeNull();
   });
 
+  it('admits only SaltExchange at the AP3 network path and still needs an AP3 user', async () => {
+    const env = { ESTATE_ID: 'ap3-estate', CHAIN_ID:'3436996', ALLOWED_ORIGINS:'https://ap3.agenticprimitives.net' };
+    const runtime = 'https://ap3-estate-runtime.richardpedersen3.workers.dev';
+    const request = (path = '/network', from = origin, method = 'OPTIONS') => new Request(runtime + path, {
+      method, headers: { origin: from, 'access-control-request-method':'POST', 'access-control-request-headers':'authorization,content-type' },
+    });
+    const headers = (await app.fetch(request(), env as never)).headers;
+    expect(headers.get('access-control-allow-origin')).toBe(origin);
+    expect(headers.has('access-control-allow-credentials')).toBe(false);
+    for (const r of [request('/network/peer'), request('/network?fake=1'), request('/network', origin + '.invalid')])
+      expect((await app.fetch(r, env as never)).headers.has('access-control-allow-origin')).toBe(false);
+    const post = () => request('/network', origin, 'POST');
+    expect((await app.fetch(post(), env as never)).status).toBe(401);
+    expect((await app.fetch(post(), {...env,CHAIN_ID:'34348'} as never)).status).toBe(403);
+  });
+
   it('exposes only the two authorized post handlers and refuses unauthenticated browser replay', async () => {
-    const env = { ESTATE_ID: 'faithnet', NETWORK_HOST: hosts[0], ALLOWED_ORIGINS: 'https://home.test' };
+    const env = { ESTATE_ID: 'faithnet', CHAIN_ID:'34348', NETWORK_HOST: hosts[0], ALLOWED_ORIGINS: 'https://home.test' };
     const request = (path: string) =>
       new Request(hosts[0] + path, {
         method: 'POST',

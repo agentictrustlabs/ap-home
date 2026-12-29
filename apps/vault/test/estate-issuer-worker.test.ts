@@ -12,7 +12,8 @@ import { estateIssuerWorker, type EstateIssuerEnv, type ListPublisherSeams } fro
 import { createEstatePublication, createRevisionBroker, ESTATE_PUBLICATION_PATH, ledgerAllows, revisionCommitment, type EstatePublicationPorts, type PublicationSignRequest, type RevisionBrokerPins } from '../../agent-runtime/src/evidence/estate-publication-broker.js';
 import { statusCommitmentCall } from '../src/issuer-publication-journal.js';
 import { estateIssuerPins, type EstateIssuerPins } from '../src/estate-issuer-composition.js';
-import { ESTATE_CREDENTIAL_TYPES } from '../../agent-runtime/src/estate-credential-types.js';
+import * as reservedEvidence from '../../agent-runtime/src/reserved-evidence.js';
+import { ESTATE_CREDENTIAL_TYPES, estateCredentialType } from '../../agent-runtime/src/estate-credential-types.js';
 import { estateCredential } from '../../agent-runtime/src/estate-membership-issuer.js';
 import { mailboxReceiptSigningInput, type MailboxChallengeReceiptV1 } from '@ap-home/shared/mailbox-receipt';
 import { pinnedChainPort } from '@ap-home/shared/verified-chain';
@@ -34,19 +35,23 @@ const opened: ReturnType<typeof sqliteVault>[] = [];
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(T0); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); for (const d of opened.splice(0)) d.sqlite.close(); });
 
-async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisherSeams = {}) {
+async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisherSeams = {}, ap1 = false) {
+  const chainId = ap1 ? 3432073 : 41;
+  const issuer = ap1 ? '0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799' as const : hex('1');
+  const estate = ap1 ? 'ap1-estate' : 'hope';
+  const origin = ap1 ? 'https://ap1.agenticprimitives.net' : 'https://home.hope.example';
   const store = sqliteVault();
   opened.push(store);
-  const town = chainSim(41, 'ep_town', T0 / 1000 - 5), commons = chainSim(42, 'ep_commons', T0 / 1000 - 5);
+  const town = chainSim(chainId, 'ep_town', T0 / 1000 - 5), commons = chainSim(42, 'ep_commons', T0 / 1000 - 5);
   town.s.custodians.add(eoa);
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', keys.publicKey) as { kty: 'EC'; crv: 'P-256'; x: string; y: string };
   const pins: EstateIssuerPins = {
-    estate: 'hope', estateName: 'Hope', homeOrigin: 'https://home.hope.example', chainId: 41, issuer, keyId: 'issuer-key:vc-jose:hope-connect-1', akcsKeyId: 'k',
-    facets: ['issuer-key:vc-jose:hope-connect-1', 'issuer-key:sd-jwt:hope-connect-1'], publicKeyJwk: { kty, crv, x, y },
+    estate, estateName: ap1 ? 'AP1' : 'Hope', homeOrigin: origin, chainId, issuer, keyId: 'issuer-key:vc-jose:' + estate + '-connect-1', akcsKeyId: 'k',
+    facets: ['issuer-key:vc-jose:' + estate + '-connect-1', 'issuer-key:sd-jwt:' + estate + '-connect-1'], publicKeyJwk: { kty, crv, x, y },
     resolver: hex('2'), predicate: hex('1', 64) as Hex32, entryPoint: hex('e'), observerId, townEpoch: 'ep_town', commonsEpoch: 'ep_commons',
     callerSha256: await sha256(tokens.caller), approverSha256: await sha256(tokens.approver), operatorSha256: await sha256(tokens.operator),
-    accreditation: { uid: hex('5', 64) as Hex32, chainId: 41 }, rootDigest: hex('6', 64) as Hex32,
+    accreditation: { uid: hex('5', 64) as Hex32, chainId }, rootDigest: hex('6', 64) as Hex32,
   };
   // What leaves the Worker, by destination. The silent-issuance gate compares these before and after an issuance.
   const out = { observer: [] as { path: string; body: string }[], sent: [] as string[], accreditation: 0, opens: [] as string[] };
@@ -95,7 +100,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
     return stamped;
   }, { wait: async () => {}, ...seams });
   const env: EstateIssuerEnv = {
-    ESTATE_ISSUER_HOST: JSON.stringify(pins), RPC_URL: 'https://town-rpc.example', COMMONS_RPC_URL: 'https://commons-rpc.example',
+    ESTATE_ID: estate, CHAIN_ID: String(chainId), ESTATE_ISSUER_HOST: JSON.stringify(pins), RPC_URL: 'https://town-rpc.example', COMMONS_RPC_URL: 'https://commons-rpc.example',
     TOWN_FINALITY: town.finality, COMMONS_FINALITY_URL: undefined, COMMONS_FINALITY: commons.finality, ISSUER_OBSERVER_URL: 'https://observer.example',
     MEMBERSHIP_ACCREDITATION: { resolve: async (q) => { out.accreditation++; return q.rootDigest === pins.rootDigest ? { decision: 'accredited', root: { digest: pins.rootDigest } } : null; } },
     ISSUER_SENDER: { send: async (input) => {
@@ -136,9 +141,10 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
     const input = b64u(JSON.stringify({ alg: 'ES256', typ: 'vc+jwt' })) + '.' + b64u(JSON.stringify(credential));
     return input + '.' + b64u(new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(input))));
   };
-  const settings = { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: 41, issuer, keyId: pins.keyId, akcsKeyId: 'k' };
+  const settings = { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId, issuer, keyId: pins.keyId, akcsKeyId: 'k' };
   /** The runtime's part: open, sign the credential the records require, hand it back. */
-  async function issue(to: string = member, operation: Hex32 = hex('a', 64) as Hex32) {
+  type Issued = { status: number; state: string; operation?: string; credential?: string };
+  async function issue(to: string = member, operation: Hex32 = hex('a', 64) as Hex32): Promise<Issued> {
     const at = Math.floor(Date.now() / 1000);
     const openedReply = await post('/v1/estate-membership/open', { member: to, custody: { kind: 'eoa', address: eoa }, operation, observedAt: at, expiresAt: at + 300 }, tokens.caller);
     if (openedReply.status !== 200) return { status: openedReply.status, state: 'refused' };
@@ -156,7 +162,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
     expect(await (await post('/v1/estate-issuer/enrol', {}, tokens.operator)).json()).toEqual({ state: 'enrolled', sequence: 1 });
   };
   /** The email row, as the runtime relays it: the challenge service's receipt opens it, the same key signs. */
-  async function issueEmail(receipt: string, to: string = member, operation: Hex32 = hex('c', 64) as Hex32) {
+  async function issueEmail(receipt: string, to: string = member, operation: Hex32 = hex('c', 64) as Hex32): Promise<Issued> {
     const at = Math.floor(Date.now() / 1000);
     const openedReply = await post('/v1/estate-membership/open', { type: 'email', member: to, receipt, operation, observedAt: at, expiresAt: at + 300 }, tokens.caller);
     if (openedReply.status !== 200) return { status: openedReply.status, state: 'refused' };
@@ -168,7 +174,7 @@ async function world(change: Partial<EstateIssuerEnv> = {}, seams: ListPublisher
   }
   const outside = () => ({ commitment: town.commitment(), sent: out.sent.length, observer: out.observer.length, commons: commons.s.calls.length,
     schedule: JSON.stringify(store.sqlite.prepare("SELECT rev FROM vault_objects WHERE resource LIKE '%credential.publication:journal:%'").all()) });
-  return { clockStore: storage, store, town, commons, pins, out, reading, sender, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
+  return { sign, settings, clockStore: storage, store, town, commons, pins, out, reading, sender, env, made, clock: () => clock, redeploy, host, post, pass, tick, issue, issueEmail, enrol, outside, waiting, alarmAt: () => alarm };
 }
 
 describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint', () => {
@@ -381,7 +387,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     const w = await world();
     await w.enrol();
     await w.tick();
-    const first = digest(w.reading.readback) as Hex32;
+    const first = digest(w.reading.readback!) as Hex32;
     // The next tick reads again (the observer keeps a reading 110 s), verifies the new witness, and then cannot
     // write the journal's confirmation.
     const write = w.store.vault.writeGuarded.bind(w.store.vault);
@@ -391,7 +397,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
       return write(owner as never, resource, data as never, cond);
     }) as never;
     const stopped = await w.tick();
-    const second = digest(w.reading.readback) as Hex32;
+    const second = digest(w.reading.readback!) as Hex32;
     expect(second).not.toBe(first);
     expect(stopped).toMatchObject({ lastTick: { state: 'published', sequence: 1 }, lastError: 'journal_write_refused' });
     // Both verdicts are kept. The journal still names the first reading, and an issuance is delivered under it.
@@ -410,7 +416,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     expect((retried.nextTickAtMs as number) % 120_000).toBe(0);
     // The retry asked the observer for the same reading and its witness, and sent nothing to the chain.
     expect(w.out.observer.slice(requests).map((c) => c.path)).toEqual(['/v1/observe', '/v1/observation']);
-    expect(digest(w.reading.readback)).toBe(second);
+    expect(digest(w.reading.readback!)).toBe(second);
     expect(w.out.sent).toHaveLength(sent);
     // A verdict past its own limit is not an answer, whoever asks.
     w.pass(300_000);
@@ -736,7 +742,7 @@ describe.runIf(sqliteAvailable)('the estate issuer through its Worker entrypoint
     const keys = { jose: LocalEs256Signer.generate(), sdJwt: LocalEs256Signer.generate(), revision: LocalEs256Signer.generate(), evidence: LocalEs256Signer.generate(), stranger: LocalEs256Signer.generate() };
     const bare = (k: LocalEs256Signer) => { const { x, y } = k.publicJwk(); return { kty: 'EC' as const, crv: 'P-256' as const, x, y }; };
     const facet = (suite: 'es256-vc-jose' | 'es256-sd-jwt', key: LocalEs256Signer, akcsKeyId: string) => ({ suite, akcsKeyId, attestation: hex('9', 64),
-      document: { facet: estateIssuerFacet({ agent: issuer, estate: 'hope', suite, publicKeyJwk: bare(key), validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' as const } });
+      document: { facet: estateIssuerFacet({ homeOrigin: 'https://home.example', agent: issuer, estate: 'hope', suite, publicKeyJwk: bare(key), validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' as const } });
     const record = { type: 'ap.estate-issuer.v1', statusMode: 'vault', agent: issuer, chainId: 41, attestationRegistry: hex('d'), facets: [facet('es256-vc-jose', keys.jose, 'akcs-jose'), facet('es256-sd-jwt', keys.sdJwt, 'akcs-sd')] } as unknown as EstateIssuerV1;
     const calls = { lists: 0, revisions: 0, asked: 0, refusedByKeyService: [] as string[] };
     const sha256hex = async (bytes: Uint8Array) => '0x' + Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
@@ -1205,5 +1211,91 @@ describe.runIf(sqliteAvailable)('account-only Email Verified at the same entrypo
     expect(rows.filter((r) => r.includes('account-email:'))).toHaveLength(2);
     expect((await own.post('/v1/account-email/open', { member, receipt: other.code(member) }, tokens.caller)).status).toBe(403);   // not listed
     await other.stop();
+  });
+});
+
+describe.runIf(sqliteAvailable)('Spec 470 reserved AP1 membership at the issuer vault', () => {
+  const operation = hex('8', 64), receipt = 'a'.repeat(12000);
+  function proposal() {
+    // The person spent 50 seconds inspecting the wallet challenge.
+    const observedAt = Math.floor(Date.now() / 1000) - 50;
+    return { type: 'reserved', member, operation, observedAt, expiresAt: observedAt + 300, receipt };
+  }
+  const path = '/v1/estate-membership/';
+  afterEach(() => vi.restoreAllMocks());
+
+  it('requires both explicit activation and the AP1 installation, keeping deployed issuance intact', async () => {
+    const verifier = vi.spyOn(reservedEvidence, 'reservedVerifier');
+    for (const [ap1, mode] of [[true, undefined], [true, 'v1'], [false, 'v2']] as const) {
+      const w = await world({ RESERVED_ESTATE_MEMBER: mode }, {}, ap1);
+      await w.enrol();
+      await w.tick();
+      expect((await w.post(path + 'open', proposal(), tokens.caller)).status).toBe(403);
+      expect((await w.issue()).state).toBe('delivered');
+    }
+    expect(verifier).not.toHaveBeenCalled();
+  });
+
+  it('opens a private v2 reservation under the accredited definition and its own policy, without a transaction', async () => {
+    // The controller verifier is the sole stand-in for the independent ERC-6492 read here.
+    // Exercise the real AP1 row, encrypted storage, accreditation path, status slots and publication checks.
+    let undeployed = true;
+    const checked = vi.fn(async (o: Parameters<ReturnType<typeof reservedEvidence.reservedVerifier>>[0]) =>
+      undeployed && o.member === member && o.estate === 'ap1-estate' && o.chainId === 3432073 && o.operation === operation &&
+      JSON.stringify(o.evidence) === JSON.stringify({ kind: 'reserved-session', receipt }));
+    vi.spyOn(reservedEvidence, 'reservedVerifier').mockReturnValue(checked);
+    const w = await world({ RESERVED_ESTATE_MEMBER: 'v2' }, {}, true);
+    await w.enrol();
+    await w.tick();
+    const before = w.outside();
+    const open = (body: object) => w.post(path + 'open', body, tokens.caller);
+    const proposed = proposal();
+    for (const wrong of [
+      { receipt: 'a.b.c' }, { receipt: receipt + 'x' }, { receipt: 'different' }, { receipt: '' },
+      { custody: { kind: 'eoa', address: eoa } }, { operation: hex('6', 64) }, { member: hex('f') },
+      { expiresAt: proposed.expiresAt - 1 }, { observedAt: proposed.observedAt - 300, expiresAt: proposed.observedAt },
+    ]) expect((await open({ ...proposed, ...wrong })).status).toBe(403);
+    expect(w.out.opens.filter(x => x.startsWith('write ') && x.includes(':delivery:'))).toEqual([]);
+    const result = await open(proposed);
+    expect(result.status).toBe(200);
+    const { connection, slots } = await result.json() as {
+      connection: { member: string; operation: string; observedAt: number };
+      slots: { list: string; index: number }[];
+    };
+    expect(slots).toHaveLength(2);
+    expect(checked).toHaveBeenCalledWith(expect.objectContaining({ observedAt: proposed.observedAt, operation, member }));
+    const reserved = estateCredentialType('reserved'), deployed = ESTATE_CREDENTIAL_TYPES.member;
+    const v2 = reserved.profile(w.settings.homeOrigin), v1 = deployed.profile(w.settings.homeOrigin);
+    expect(v2.pins.definitionDigest).toBe(v1.pins.definitionDigest);
+    expect(v2.pins.policyDigest).not.toBe(v1.pins.policyDigest);
+    const doc = estateCredential(reserved, w.settings, connection, slots);
+    expect(await w.host().kept(operation, tokens.approver)).toMatchObject({
+      type: 'reserved', evidence: { kind: 'reserved-session', receipt },
+      badge: { credential: doc, policy: v2.policy, reservation: { policyDigest: v2.pins.policyDigest, slots } },
+    });
+    const credential = await w.sign(doc);
+    const record = (credential: string) => w.post(path + 'record', { operation, credential }, tokens.caller);
+    expect((await record(await w.sign(estateCredential(deployed, w.settings, connection, slots)))).status).toBe(403);
+    undeployed = false;
+    expect((await record(credential)).status).toBe(403);
+    undeployed = true;
+    expect(await (await record(credential)).json()).toEqual({ state: 'delivered', operation, credential });
+    expect(await (await open(proposed)).json()).toEqual({ state: 'delivered', operation, credential });
+    // Neither malformed retry evidence nor a transition to a deployed account can retrieve a prior delivery.
+    expect((await open({ ...proposed, receipt: 'invalid' })).status).toBe(403);
+    undeployed = false;
+    expect((await open(proposed)).status).toBe(403);
+    expect((await w.post(path + 'advance', { operation }, tokens.caller)).status).toBe(403);
+    expect(w.outside()).toEqual(before);
+    expect(w.out.opens.some(r => r.includes(member) || r.includes(receipt))).toBe(false);
+    expect(JSON.stringify(doc)).not.toContain(receipt);
+    // Distinct pointers let a fresh deployed v1 operation proceed separately.
+    expect(await w.issue()).toMatchObject({ state: 'delivered', operation: hex('a', 64) });
+    // A stale or corrupted pointer referencing a deployed credential must not return that v1 credential.
+    undeployed = true;
+    const pointer = w.out.opens.find(r => r.startsWith('write ') && r.includes(':delivery:reserved:'))!.slice(6);
+    const row = await w.store.vault.readStored(w.pins.issuer, pointer);
+    await w.store.vault.writeGuarded(w.pins.issuer, pointer, { operation: hex('a', 64) }, { expectRev: row!.rev });
+    expect((await open(proposed)).status).toBe(403);
   });
 });

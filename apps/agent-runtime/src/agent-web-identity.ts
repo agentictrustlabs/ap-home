@@ -85,11 +85,12 @@ export function webZone(env: { AGENT_WEB_ZONE?: string }): string | null {
   agentWebDid(zone); // a malformed setting is an error, never a quiet "off"
   return zone;
 }
-/** The one label before the zone, or null. */
+/** The one label before the zone, or null. `www` is never a person's: at a zone that is also the Home's own domain it is
+ *  the Home, and whoever held the name `www` could speak as it. */
 export function webLabel(host: string, zone: string): string | null {
   if (!host.endsWith('.' + zone)) return null;
   const label = host.slice(0, -zone.length - 1);
-  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) ? label : null;
+  return label !== 'www' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) ? label : null;
 }
 
 export interface WebIdentityPorts {

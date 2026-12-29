@@ -9,18 +9,13 @@ import {
 import { oversightContractsFromEnv } from '@ap-home/shared';
 import { actReadsOf, observedWireChecks, isConfirmedEvidence, type AuthorityEnv } from '@ap-home/shared/authority-observations';
 import { oversightShapeCheck } from '@ap-home/shared/oversight-check';
-import { context, mandateLifetime } from '@ap-home/shared/network-mandate';
+import { context, mandateLifetime, networkSite, type NetworkSite } from '@ap-home/shared/network-mandate';
 import { concatHex, keccak256, type Address, type Hex } from 'viem';
 import { internalHeaders, type InternalMarkerEnv } from './internal-marker.js';
 import { verifyRelyingIdToken } from './custody-oidc.js';
 import { enforcersFromEnv } from './org-wire.js';
 import { vaultServerId } from './vault-server-id.js';
 
-// saltexchange/apps/a2a/wrangler.toml, Faithnet only. Never take these from a query or roster.
-const home = 'https://www.faithnet.me';
-const workspace = '0x5e2c7f46e93e5f7fc4fbce977b6fa16fc8be400d';
-const governor = '0x146295f679bc52b92ce26bfdcca23bbca8de68a8';
-const chainId = 34348;
 export const NETWORK_MEMBER_OP = 'internal.member.networkWitness';
 export class AuthorityUnavailable extends Error {
   constructor(readonly source: 'session' | 'links' | 'chain' = 'chain') { super('Network membership verification unavailable'); }
@@ -49,20 +44,20 @@ interface GrantWitness extends Observation {
 }
 // An owner can retain the digest of the two governor-held proofs, never the member's
 // private grant to the governor. The governor must be reachable to use this reference.
-type RecordedWitness = Observation & { kind: 'record'; issuer: typeof governor; signature?: never };
+type RecordedWitness = Observation & { kind: 'record'; issuer: NetworkSite['governor']; signature?: never };
 export type MembershipWitness = GrantWitness | RecordedWitness;
 
 const account = (a: unknown): a is Address =>
   typeof a === 'string' && /^0x[0-9a-f]{40}$/i.test(a) && !/^0x0{39}[01]$/i.test(a);
 const bytes = (v: unknown, max: number): v is Hex =>
   typeof v === 'string' && v.length <= 2 + 2 * max && /^0x(?:[a-f0-9]{2})+$/i.test(v);
-const validEstate = (env: NetworkMembershipEnv) => env.ESTATE_ID === 'faithnet' &&
-  env.CHAIN_ID === String(chainId) && account(env.DELEGATION_MANAGER) &&
+const validEstate = (env: NetworkMembershipEnv) => networkSite(env) !== null && account(env.DELEGATION_MANAGER) &&
   account(env.TIMESTAMP_ENFORCER) && account(env.VALUE_ENFORCER);
 
 // Recognize the precise organization and workspace access grants issued by Home's membership
 // ceremonies. A person's own grant to the org, an arbitrary document share or a payment cannot qualify.
 function memberShape(env: NetworkMembershipEnv, terms: Hex, acceptance: boolean) {
+  const { governor } = networkSite(env)!;
   const groups = decodeVaultRecordScopeTerms(terms);
   if (groups.length !== 1) return false;
   const { server, resources, ops } = groups[0]!;
@@ -79,6 +74,9 @@ function memberShape(env: NetworkMembershipEnv, terms: Hex, acceptance: boolean)
 
 async function verifiedWire(env: NetworkMembershipEnv, owner: Address, issuer: Address, kind: Kind | 'acceptance',
   grant: DelegationWireLike, checkedAt: number) {
+  const site = networkSite(env);
+  if (!site) return null;
+  const { workspace, governor, chainId } = site;
   const accepting = kind === 'acceptance';
   const delegator = accepting ? owner : issuer;
   const delegate = accepting ? issuer : owner;
@@ -141,6 +139,9 @@ export async function recordedNetworkWitness(
   readMembership: (resource: string) => Promise<unknown>,
   readInvitation: (resource: string) => Promise<unknown>,
 ): Promise<RecordedWitness | null> {
+  const site = networkSite(env);
+  if (!site) return null;
+  const { workspace, governor } = site;
   if (!validEstate(env) || principal !== governor || !account(member) || member !== member.toLowerCase() ||
       member === governor || member === workspace) return null;
   const rec = await readMembership('org.membership:member:' + member) as {
@@ -170,6 +171,9 @@ export async function recordedNetworkWitness(
 }
 
 async function governorWitness(env: NetworkMembershipEnv, member: Address): Promise<RecordedWitness | null> {
+  const site = networkSite(env);
+  if (!site) return null;
+  const { governor } = site;
   if (!env.INTERACTIONS) return null;
   let w: RecordedWitness;
   try {
@@ -198,6 +202,9 @@ async function governorWitness(env: NetworkMembershipEnv, member: Address): Prom
 
 /** Take a fresh reading using the verified Salt app bearer. The token exists only for this request. */
 export async function networkMembership(env: NetworkMembershipEnv, owner: string, token: string): Promise<MembershipWitness|null> {
+  const site = networkSite(env);
+  if (!site) return null;
+  const { workspace, governor, chainId, home } = site;
   if (!validEstate(env) || !account(owner) || env.BROKER_ISS?.replace(/\/$/,'') !== home || !token) return null;
   const who = await verifyRelyingIdToken(token,env);
   if (!who.ok && who.status >= 500) throw new AuthorityUnavailable('session');
@@ -217,7 +224,7 @@ export async function networkMembership(env: NetworkMembershipEnv, owner: string
   if (!Array.isArray(orgs) || orgs.some(row => !row || typeof row !== 'object')) throw new AuthorityUnavailable('links');
   const checkedAt = Date.now();
   let unavailable = false;
-  const rows = orgs.filter(r => typeof r?.orgAgent === 'string' && [workspace,governor].includes(r.orgAgent.toLowerCase()));
+  const rows = orgs.filter(r => typeof r?.orgAgent === 'string' && (workspace === r.orgAgent.toLowerCase() || governor === r.orgAgent.toLowerCase()));
   if (rows.some(r => r.status !== undefined && r.status !== 'active') ||
       new Set(rows.map(r => r.orgAgent!.toLowerCase())).size !== rows.length) return null;
   for (const r of rows) {
@@ -248,7 +255,7 @@ export async function verifyNetworkMembership(env: NetworkMembershipEnv, owner: 
         !Number.isSafeInteger(witness.expiresAt) || Date.now() >= witness.expiresAt ||
         witness.expiresAt > witness.checkedAt + mandateLifetime) return false;
     if (witness.kind === 'record') {
-      if (witness.issuer !== governor) return false;
+      if (witness.issuer !== networkSite(env)?.governor) return false;
       const current = await governorWitness(env,witness.owner);
       return !!current && current.digest === witness.digest && current.expiresAt >= witness.expiresAt;
     }

@@ -79,7 +79,7 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
           actor === order.subject || actor === order.member || order.member === order.subject ||
           config.callers.some(c => c.tokenHash === caller.tokenHash)) throw Error();
       const facets = config.facets.filter(f => f.actor === actor && f.subject === order.subject &&
-        f.kind === order.kind && f.credentialType === order.credentialType &&
+        f.kind === order.kind && f.credentialType === order.credentialType && f.profile === order.profile &&
         f.keyId === order.keyId && f.akcsKeyId === order.akcsKeyId);
       const pins = facets[0]?.badge;
       if (facets.length !== 1 || !pins) throw Error();
@@ -117,7 +117,7 @@ export function createEstateBadgeApprover(ports: EstateApproverPorts) {
       stage = 'accreditation';
       const authorized = await accreditation;
       if (authorized !== true || current() >= expiresAt) throw Error();
-      const row = estateCredentialTypeById(order.credentialType);
+      const row = estateCredentialTypeById(order.credentialType, order.profile);
       if (!row) throw Error();
       // What the child is bound to: this credential, under the pinned type and policy, this facet, the evidence
       // audience and the row's rule. The authority builds the same step from its own pins.

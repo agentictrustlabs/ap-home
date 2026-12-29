@@ -1,4 +1,5 @@
 'use client';
+import { ReservedSecurity, securityDescription } from '../../../src/components/portal/ReservedSections';
 // Security → Overview (spec 422 §2.1) — how protected is this home, and what needs me?
 //
 // The page that was here stacked seven sections (sign-in count, devices, a "coming soon" recovery card, the vault
@@ -34,7 +35,7 @@ const EVENT_WORDS: Partial<Record<HomeControlEventV1['eventType'], string>> = {
   'credential-received': 'A credential was received',
 };
 
-export default function SecurityOverviewPage() {
+function SecurityOverviewPage() {
   const { session, profile, agentAddress } = useSession();
   const personAgent = agentAddress as Address | null;
   const via = session?.via ?? '';
@@ -69,7 +70,7 @@ export default function SecurityOverviewPage() {
   const rotationOk = rotationAvailability();
 
   return (
-    <SectionShell title="Security" description="How this home is protected, what needs you, and what changed — one row per page of the section.">
+    <SectionShell title="Security" description={securityDescription}>
       <Panel
         title="How this home is protected"
         icon={<ShieldIcon size={18} />}
@@ -121,4 +122,9 @@ export default function SecurityOverviewPage() {
       </Panel>
     </SectionShell>
   );
+}
+
+export default function SecurityRoute() {
+  const { reserved } = useSession();
+  return reserved ? <ReservedSecurity session={reserved} /> : <SecurityOverviewPage />;
 }

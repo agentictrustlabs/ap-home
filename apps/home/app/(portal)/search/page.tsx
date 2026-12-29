@@ -1,9 +1,10 @@
 'use client';
+import { withPersonalSection } from '../../../src/components/portal/AgentHome';
 // Search (spec 400 W2, B5) — one box over the person's own work.
 import { SectionShell } from '../../../src/components/portal/SectionShell';
 import { SearchPanel } from '../../../src/components/portal/SearchPanel';
 
-export default function SearchPage() {
+function SearchPage() {
   return (
     <SectionShell
       title="Search"
@@ -13,3 +14,5 @@ export default function SearchPage() {
     </SectionShell>
   );
 }
+
+export default withPersonalSection('search', SearchPage);

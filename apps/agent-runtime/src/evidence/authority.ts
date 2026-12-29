@@ -12,7 +12,7 @@ import {
 } from '@agenticprimitives/delegation';
 import { openAcChallenge } from '@agenticprimitives/privacy-credentials';
 import { prepareApprovedIssue, type IssueClaims } from './prepare.js';
-import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy } from './estate-badge.js';
+import { checkEstateBadge, checkEstateBadgeEvidence, estateBadgeOrder, estateBadgePolicy, reservedSibling, reservedStanding } from './estate-badge.js';
 import { estateCredentialTypeById, type EstateEvidencePorts } from '../estate-credential-types.js';
 import type { EstateBadgeOrder, IssueOrder } from './client.js';
 import { untimed, type StageClock } from './stage-clock.js';
@@ -66,16 +66,22 @@ export const authorityConfig = z.strictObject({
   facets: z.array(z.strictObject({
     kind: z.enum(['wallet', 'membership', 'reader', 'estate-membership']), actor: address, subject: address,
     keyId: facet, akcsKeyId: key.optional(), credentialType: z.string().min(1).max(128),
-    badge: estateBadgePolicy.optional(),
+    profile: z.literal('reserved').optional(), badge: estateBadgePolicy.optional(),
     // Absent on an estate facet, every order for that type is refused: there is no other path for an estate type.
     standing: standingPins.optional(),
   }).refine(f => f.kind === 'estate-membership'
-    ? f.badge && f.akcsKeyId && !!estateCredentialTypeById(f.credentialType) && f.standing?.approver !== f.actor && f.standing?.approver !== f.subject
-    : !f.badge && !f.standing && !estateCredentialTypeById(f.credentialType) && !f.keyId.startsWith('issuer-key:vc-jose:'))),
+    ? f.badge && f.akcsKeyId && !!estateCredentialTypeById(f.credentialType, f.profile) && f.standing?.approver !== f.actor && f.standing?.approver !== f.subject
+    : !f.profile && !f.badge && !f.standing && !estateCredentialTypeById(f.credentialType) && !f.keyId.startsWith('issuer-key:vc-jose:'))),
   callers: z.array(z.strictObject({
     role: z.enum(['issuer', 'holder']), actor: address, tokenHash: digest, expiresAt: seconds, validFrom: seconds,
   })).min(1),
-});
+}).refine(config => config.facets.every(f => {
+  if (f.kind !== 'estate-membership') return true;
+  const peers = config.facets.filter(p => p.actor === f.actor && p.subject === f.subject && p.kind === f.kind &&
+    p.keyId === f.keyId && p.akcsKeyId === f.akcsKeyId && p.credentialType === f.credentialType);
+  if (peers.filter(p => p.profile === f.profile).length !== 1) return false;
+  return !f.profile || reservedSibling(peers.find(p => !p.profile), f);
+}));
 export type AuthorityConfig = z.output<typeof authorityConfig>;
 /** What the evidence signer is shown for one estate credential: everything this authority judged, so the signer
  *  judges the badge and the two wires again against its own pins (estate-evidence-broker.ts). */
@@ -97,6 +103,7 @@ export interface EstateEvidenceRequest {
 export interface EstateJudgement {
   checks(): Promise<MethodAuthorizationChecks>;
   custodies?: EstateEvidencePorts['custodies'];
+  ownsName?: EstateEvidencePorts['ownsName'];
   /** What this judgement is about to read, sent together. It decides nothing and spends nothing. */
   ahead(reads: { order: EstateBadgeOrder; approval: unknown; mandate: z.output<typeof wire>; standing: z.output<typeof wire> }): void;
   settled(): Promise<boolean>;
@@ -115,7 +122,7 @@ export interface ReleasePorts {
   device(keyId: string): Promise<{ sign(bytes: Uint8Array, evidence: { evidenceToken: string; audience: string }): Promise<Uint8Array> }>;
   /** This authority's OWN evidence reads for the estate's types (estate-credential-types.ts): its chain reader for
    *  the custody rule, and its mailbox receipt verifier and single-use ledger. A type whose reader is absent is refused. */
-  estateEvidence?: Pick<EstateEvidencePorts, 'mailbox' | 'custodies'>;
+  estateEvidence?: Pick<EstateEvidencePorts, 'mailbox' | 'custodies' | 'reserved' | 'ownsName'>;
   /** A new view of the chain for one estate judgement. Called once at the start of each, never kept. Absent, a
    *  judgement reads through `checks` and `estateEvidence.custodies`, each with its own block. */
   estateJudgement?(): EstateJudgement;
@@ -254,12 +261,16 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
     const expiresAt = kind === 'estate-membership' ? undefined : request.expiresAt;
     need(subject !== actor && (!expiresAt || expiresAt > start));
     const pins = config.facets.filter(f => f.actor === actor && f.subject === subject && f.keyId === request.keyId &&
-      f.credentialType === credentialType && f.kind === kind && f.akcsKeyId === (kind === 'wallet' ? undefined : request.akcsKeyId));
+      f.credentialType === credentialType && f.kind === kind &&
+      f.profile === (request.kind === 'estate-membership' ? request.profile : undefined) && f.akcsKeyId === (kind === 'wallet' ? undefined : request.akcsKeyId));
     need(pins.length === 1);
     if (kind === 'wallet') {
       need(chainId === 34348 && expiresAt! <= start + 650 && Number.isFinite(Date.parse(request.draft.validFrom)));
     } else if (kind === 'estate-membership') {
       need(request.member !== subject && request.member !== actor && pins[0]?.badge);
+      // Reserved issuance always finishes at the independent signer, which
+      // verifies the reserved proof again before asking for the JOSE signature.
+      if (request.profile === 'reserved') need(ports.estateSignature);
     } else {
       need(request.issuer === 'eip155:' + chainId + ':' + subject &&
         !/statuslist|bitstringstatus/i.test(credentialType) &&
@@ -308,7 +319,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
     async function checkEstate() {
       need(request.kind === 'estate-membership');
       const pin = pins[0]!;
-      const row = estateCredentialTypeById(request.credentialType);
+      const row = estateCredentialTypeById(request.credentialType, request.profile);
       // No pins, no issuance. The pins come from this authority's configuration only.
       need(row && pin.badge && pin.standing);
       const pass = judgements++ ? 'second' as const : 'first' as const;
@@ -334,7 +345,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
       // of the mailbox receipt, spent in its own ledger.
       const badgePins = pin.badge;
       await stages.time(`${pass}_evidence`, () => checkEstateBadgeEvidence(request, chainId, badgePins, receipt.approval,
-        chain ? { ...ports.estateEvidence, custodies: chain.custodies } : ports.estateEvidence, current()));
+        chain ? { ...ports.estateEvidence, custodies: chain.custodies, ...(chain.ownsName ? { ownsName: chain.ownsName } : {}) } : ports.estateEvidence, current()));
       // The checked connection and BOTH slot reservations must stay fixed,
       // even when a change would leave the vc+jwt bytes identical.
       need(!badge || badge.approvalDigest === live.approvalDigest);
@@ -352,6 +363,7 @@ export function createEvidenceAuthority(ports: ReleasePorts) {
         need(settled = await stages.time(`${pass}_exit`, () => chain.settled()));
         return ports.uses.claim(use);
       } } : ports.uses;
+      if (request.profile === 'reserved') need(reservedStanding(standing, enforcers, step));
       const standingPin = pin.standing;
       const decision = await stages.time(`${pass}_delegation`, async () => createIssuanceRelease({
         mandate, standing, issuer: subject, actor, pins: standingPin, enforcers,

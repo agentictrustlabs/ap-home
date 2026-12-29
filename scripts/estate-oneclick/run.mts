@@ -42,10 +42,12 @@ import { sealForOwner, openSealedWith, keyFingerprint } from './custody.mts';
 import { reporter, type StepState } from './progress.mts';
 import { sealState, openState, fetchCheckpoint, fetchApproved, signedGet, signedPost } from './checkpoint.mts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
+import { existingEstate } from './existing-estate.mts';
+import { acceptExistingTenantLabel } from './kms.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { accreditation } from './accredit.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { azArgs, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
+import { azArgs, readStatus, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
 import { ecSigner, parseBuildKey, type Signer } from './signer.mts';
@@ -58,10 +60,10 @@ import { homeFederationEnv } from './env-blocks.mts';
 import { paymasterServiceOf } from '../../apps/shared/src/paymaster-service.ts';
 import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTypesWork, foundedOutcome, issuerHostPlan, operatorRequest, parseOperatorIssuerPins, type EstateIssuerStep, type OperatorAct } from './estate-issuer-steps.mts';
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
-import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
+import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxGatewayConfig, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
-import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
-import { routeIssuerPublication } from './estate-membership.mts';
+import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
+import { issuerHostConfigured, routeIssuerPublication } from './estate-membership.mts';
 import { routeAuthorityConfig } from './estate-issuance-steps.mts';
 import { mintToken } from './kms.mts';
 
@@ -76,6 +78,8 @@ const ISSUING_READ_RPS = 100;
 const argv = process.argv.slice(2);
 const arg = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
 const DRY = argv.includes('--dry-run');
+/** The estate was made before this builder: only its credential steps, by its own names (existing-estate.mts). */
+const EXISTING = argv.includes('--existing');
 const ONLY = arg('only');
 const PART = (arg('part') ?? 'all') as Part;
 if (!['all', 'town', 'estate', 'finish'].includes(PART)) { console.error(`--part must be all, town, estate or finish (not "${PART}")`); process.exit(2); }
@@ -130,10 +134,10 @@ if (request.townRegistryToken && process.env.GITHUB_ACTIONS) console.log(`::add-
 // Checked BEFORE anything uses it: the id becomes file names, Worker and Vercel names, and words in a script run on the
 // KMS machine. A request that is not exactly this shape is not built.
 const die = (msg: string): never => { console.error(msg); process.exit(2); };
-if (typeof request.id !== 'string' || !ID_RE.test(request.id) || RESERVED_IDS.has(request.id)) die(`"${request.id}" is not a usable estate id`);
+if (typeof request.id !== 'string' || !ID_RE.test(request.id) || (RESERVED_IDS.has(request.id) && !EXISTING)) die(`"${request.id}" is not a usable estate id`);
 if (!/^0x[0-9a-f]{40}$/.test(String(request.requestedBy))) die('requestedBy must be a lowercased Smart Agent address');
 if (!/^req_[A-Za-z0-9]{6,40}$/.test(String(request.requestId))) die('requestId is malformed');
-if (request.ownerKey?.kty !== 'RSA' || !request.ownerKey.n || (request.ownerKey as { d?: string }).d) die('ownerKey must be an RSA public key');
+if (!EXISTING && (request.ownerKey?.kty !== 'RSA' || !request.ownerKey.n || (request.ownerKey as { d?: string }).d)) die('ownerKey must be an RSA public key');
 if (request.town) {
   if (!/^https:\/\/[^\s]+$/.test(String(request.town.descriptor))) die('town.descriptor must be an https URL');
   if (request.town.signer !== undefined && !/^0x[0-9a-fA-F]{40}$/.test(String(request.town.signer))) die('town.signer must be an address');
@@ -150,7 +154,15 @@ function useVaultGate(): boolean { return !OWN && namesAtCommons(); }
 // An estate built before the label was bound to its request holds a tenant named `<town>/<id>`. The operator who
 // reviewed it says so on the command; anything but that exact name is refused (kms.mts `reviewedLegacyTenantLabel`).
 const reviewedTenant = process.env.ESTATE_REVIEWED_LEGACY_TENANT;
-const tenantLabel = reviewedTenant ? reviewedLegacyTenantLabel(TOWN.town, request.id, reviewedTenant) : estateTenantLabel(TOWN.town, TOWN.chain.id, request);
+const TOML_OF = (app: App) => readFileSync(TOML_PATHS[app], 'utf8');
+const existing = !EXISTING ? null : (() => {
+  try {
+    return existingEstate({ id: request.id, town: TOWN.town, step: arg('only'), record: JSON.parse(readFileSync(`estates/${request.id}.estate.json`, 'utf8')),
+      tomls: { runtime: TOML_OF('runtime'), vault: TOML_OF('vault'), edge: TOML_OF('edge'), homeMcp: TOML_OF('homeMcp') }, workersSubdomain: process.env.WORKERS_SUBDOMAIN || TOWN.hosted.workersSubdomain });
+  } catch (e) { return die(e instanceof Error ? e.message : String(e)); }
+})();
+if (existing) { process.env.DEPLOYMENT = existing.deployment; acceptExistingTenantLabel(existing.tenant); }
+const tenantLabel = existing ? existing.tenant : reviewedTenant ? reviewedLegacyTenantLabel(TOWN.town, request.id, reviewedTenant) : estateTenantLabel(TOWN.town, TOWN.chain.id, request);
 if (reviewedTenant) console.log(`key service tenant: the operator-reviewed legacy label ${tenantLabel}; no tenant is created under it`);
 if (!['town', 'own'].includes(request.hosting)) die(`hosting must be town or own, not ${request.hosting}`);
 if (OWN && PART === 'all') die('this estate is on its owner\'s own accounts: run --part town, estate or finish');
@@ -276,10 +288,19 @@ function makeCtx(): Ctx {
 // ── state ───────────────────────────────────────────────────────────────────────────────────────────────────
 type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; issuerDeployed?: string; issuerTokenInstalled?: boolean; notes: string[]; operatorNotes: string[] };
 const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : { done: [], notes: [], operatorNotes: [] };
-const save = () => writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+const save = () => {
+  // A preview of a single step can be run in a live checkout. Keep the real build checkpoint intact.
+  if (DRY && ONLY) return;
+  writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+};
 
 const DECL = `estates/${request.id}.estate.json`;
-const decl = (): any => JSON.parse(readFileSync(DECL, 'utf8'));
+const decl = (): any => {
+  const d = JSON.parse(readFileSync(DECL, 'utf8'));
+  // Where an existing estate's Workers answer, readable but never written into its record.
+  if (existing && !d.hosts) Object.defineProperty(d, 'hosts', { value: existing.hosts, enumerable: false });
+  return d;
+};
 const writeDecl = (d: unknown) => writeFileSync(DECL, `${JSON.stringify(d, null, 2)}\n`);
 /** This estate's own sections of every Worker's wrangler.toml, hashed: what a deploy puts live. */
 function deployedDigest(): string {
@@ -293,7 +314,7 @@ function deployedDigest(): string {
   }
   return h.digest('hex');
 }
-const names = workerNames(request.id);
+const names = existing ? existing.names : workerNames(request.id);
 // The operator has reserved the exact hostname and a fresh D1 store for this series.
 // A saved Vercel project always retains its original origin.
 const cloudHome = !OWN && !state.vercelProjectId && /^ap[1-9][0-9]*-estate$/.test(request.id);
@@ -382,7 +403,9 @@ const deployWorker = (app: App) => {
     const lacking = releaseBindingsMissing(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, releaseBindings());
     if (lacking.length) throw new Error(`${TOML_PATHS.runtime} [env.${request.id}] lacks the declared release bindings ${lacking.join(', ')}: a deploy would remove them from ${names.runtime}. Run --only release-bindings first`);
   }
-  return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml'], { cwd: dirname(TOML_PATHS[app]) });
+  // An existing estate's container images stay as they are: a credential step changes settings and bindings, not them.
+  const containers = existing && readFileSync(TOML_PATHS[app], 'utf8').includes(`[[env.${request.id}.containers]]`) ? ['--containers-rollout', 'none'] : [];
+  return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml', ...containers], { cwd: dirname(TOML_PATHS[app]) });
 };
 /** One script on the town's key-custody CVM. */
 const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
@@ -689,6 +712,11 @@ function keepInCustody(name: string, value: string, comment: string) {
 }
 const RECORD = issuanceRecordFile(request.id);
 const issuanceRecord = (): EstateIssuanceRecord => parseIssuanceRecord(existsSync(RECORD) ? readFileSync(RECORD, 'utf8') : undefined, request.id);
+function cloudHomeRelease() {
+  const { home: vars, homeServices } = releaseBindings();
+  const mailbox = issuanceRecord().mailbox ? { binding: 'MAILBOX_CHALLENGE', service: issuanceWorkerNames(request.id).mailbox } : undefined;
+  return { vars, services: mailbox ? [mailbox, ...homeServices] : homeServices, mailbox };
+}
 const writeIssuanceRecord = (r: EstateIssuanceRecord) => writeOrShow(RECORD, `${JSON.stringify(r, null, 2)}\n`);
 /**
  * The operator's public pins (`ESTATE_ISSUER_PINS_FILE`), or null. `paths` names the paths this step reads: a real run
@@ -721,8 +749,8 @@ function releaseInstall(record: ReleaseSignerRecord) {
 }
 /** The estate's credential type rows with the digests the code checks at issuance (apps/agent-runtime estate-credential-types.ts). */
 async function credentialTypeRows(homeOrigin: string): Promise<IssuanceTypeRow[]> {
-  const { ESTATE_CREDENTIAL_ROWS } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
-  return ESTATE_CREDENTIAL_ROWS.map((row) => ({ typeId: row.typeId, ...row.profile(homeOrigin).pins }));
+  const { estateCredentialRowsAt } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
+  return estateCredentialRowsAt(homeOrigin).map((row) => ({ typeId: row.typeId, ...row.profile(homeOrigin).pins }));
 }
 /** The issuer as declared; before the `issuer` step has run, the issuer it WOULD declare from the listener's keys
  *  (facet documents with no signature and no anchor), said as such. */
@@ -734,7 +762,7 @@ async function declaredOrPlannedIssuer(d: any, operator: OperatorIssuerPins | nu
   const l = listenerIssuerKeys(operator);
   console.log('  the issuer is NOT declared yet: what follows is computed from the facets the issuer step would sign');
   return { planned: true, issuer: { type: 'ap.estate-issuer.v1', statusMode: 'vault', agent: agent.toLowerCase(), chainId: TOWN.chain.id, attestationRegistry: String(TOWN.deployment?.attestationRegistry ?? '').toLowerCase(),
-    facets: ESTATE_ISSUER_SUITES.map((suite) => ({ suite, akcsKeyId: l.keys[suite], document: { facet: estateIssuerFacet({ agent, estate: request.id, suite, publicKeyJwk: l.jwks[suite], validFrom: new Date(0).toISOString() }) } })) } };
+    facets: ESTATE_ISSUER_SUITES.map((suite) => ({ suite, akcsKeyId: l.keys[suite], document: { facet: estateIssuerFacet({ homeOrigin: `https://${decl().homeHost}`, agent, estate: request.id, suite, publicKeyJwk: l.jwks[suite], validFrom: new Date(0).toISOString() }) } })) } };
 }
 /** What every party of the issue path pins, from the estate's own settings. `standIns` lists what a dry run made up. */
 async function issuanceFacts(operator: OperatorIssuerPins | null, issuerCallerSha256: string): Promise<{ facts: IssuanceFacts; standIns: string[] }> {
@@ -759,6 +787,18 @@ async function issuanceFacts(operator: OperatorIssuerPins | null, issuerCallerSh
     issuer, actor: operator?.issuance?.actor ?? String(d.agents?.harness ?? ''), types: await credentialTypeRows(homeOrigin), record,
     evidence: { issuer: evidence.issuer, audience: evidence.audience }, issuerCallerSha256,
   };
+  // The separate, public credential.issue grant survives ordinary standing
+  // renewal. Never mint a replacement, infer it from a generated TOML or
+  // silently drop a file that could not be read or validated.
+  {
+    let text: string | undefined;
+    try { text = readFileSync(`estates/${request.id}.reserved-standing.json`, 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (text !== undefined) {
+      const { withReservedStanding } = await import('./estate-reserved-standing.mts');
+      return { facts: withReservedStanding(facts, text), standIns };
+    }
+  }
   return { facts, standIns };
 }
 /** The callers' validity window: kept while more than 7 days of it are left, otherwise 90 days from now. */
@@ -848,7 +888,8 @@ const steps: Record<string, Step> = {
     title: 'Reserve its Home\'s address',
     run: async () => {
       if (cloudHome) {
-        state.homeHost = DRY ? request.id+'.example.org' : await prepareCloudflare(request.id,TOWN.town);
+        const existing = !DRY && existsSync(DECL) ? cloudHomeRelease() : undefined;
+        state.homeHost = DRY ? request.id+'.example.org' : await prepareCloudflare(request.id,TOWN.town,undefined,existing?.services,existing?.vars);
         return;
       }
       // The Home's host is the passkey rpId and cannot change later, so it is read from what Vercel ASSIGNED, never assumed.
@@ -1151,13 +1192,14 @@ const steps: Record<string, Step> = {
       // create databases itself). Connecting it to the Home is what writes the Home's KV_REST_API_* settings.
       // The mailbox challenge (`mailbox-challenge`): once its receipt key is recorded, the Home binds the private
       // Worker and pins that key. Only a Cloudflare Home can bind a Worker.
-      const mailbox = issuanceRecord().mailbox && cloudHome ? { binding: 'MAILBOX_CHALLENGE', service: issuanceWorkerNames(request.id).mailbox } : undefined;
-      if (cloudHome) {
+      const release = cloudHome ? cloudHomeRelease() : undefined;
+      const mailbox = release?.mailbox;
+      if (release) {
         if (DRY) {
-          if (mailbox) ctx.recorded.push(`Cloudflare Home service binding ${mailbox.binding} -> ${mailbox.service}`);
-          for (const [k, v] of Object.entries(releaseBindings().home)) ctx.recorded.push(`Cloudflare Home variable ${k} = ${v}`);
+          for (const { binding, service } of release.services) ctx.recorded.push(`Cloudflare Home service binding ${binding} -> ${service}`);
+          for (const [k, v] of Object.entries(release.vars)) ctx.recorded.push(`Cloudflare Home variable ${k} = ${v}`);
         }
-        else await prepareCloudflare(request.id,TOWN.town,d.homeHost,mailbox ? [mailbox] : [],releaseBindings().home);
+        else await prepareCloudflare(request.id,TOWN.town,d.homeHost,release.services,release.vars);
       } else await homeStore();
       if (!v.BROKER_PRIVATE_JWK || !v.BROKER_KID) throw new Error('the custody file has no Home signing key — re-run from agents');
       // Hosted estates are reachable from the internet. Build no synthetic owners or stewards.
@@ -1190,9 +1232,11 @@ const steps: Record<string, Step> = {
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',
         // Ring 0 spec 469 §4 — the runtime and the Home answer for people's own web addresses together, or neither does.
         ...(d.extras?.AGENT_WEB_ZONE ? { NEXT_PUBLIC_AGENT_WEB_ZONE: d.extras.AGENT_WEB_ZONE } : {}),
-        // Google refuses a Home it has not been told about, so a new Home offers email only until Google is set up
-        // (then delete this setting on the Vercel project). NEXT_PUBLIC_ENABLE_DEMO_PEOPLE is set by demo-people.mts.
-        NEXT_PUBLIC_CREDENTIAL_METHODS: 'email',
+        // Spec 470. Preserve AP1's reviewed build choices on a hosted rebuild.
+        // Google is offered only on direct Home and checked at request time.
+        ...(cloudHome && request.id === 'ap1-estate' && d.homeHost === 'ap1.agenticprimitives.net'
+          ? { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1' }
+          : { NEXT_PUBLIC_CREDENTIAL_METHODS: 'email' }),
         // A hosted rebuild must not restore an earlier demo roster.
         ...deriveHomeVars(d), DEMO_PERSONAS_ENABLED: 'false', DEMO_PERSONA_SYSTEM_SIGNING: 'false', NEXT_PUBLIC_ENABLE_DEMO_PEOPLE: 'false',
         ...gateVars.plain,
@@ -1419,11 +1463,51 @@ const steps: Record<string, Step> = {
       //    from the first declaration, and the runtime gets no `AKCS_ISSUER_TOKEN`.
       const pinned = operatorPins(['publication.keys']);
       const listener = pinned ? listenerIssuerKeys(pinned) : null;
+      // A direct signer can be commissioned before the operator has an accreditation UID.
+      // Register its existing public facets only. No caller token is installed on the runtime.
+      const direct = argv.includes('--direct');
+      if (direct && (ONLY !== 'issuer' || OWN || listener || !TOWN.deployment)) {
+        throw Error('--direct requires --only issuer on a hosted descriptor town without listener pins');
+      }
+      const vaultMode = direct || !!listener;
+      if (!vaultMode && d.issuer?.statusMode === 'vault') {
+        throw Error('A vault issuer needs its publication keys or --only issuer --direct. Refusing to switch to bootstrap.');
+      }
       let vault: IssuerVault;
       let issuerToken: string | undefined;
       if (listener) {
         vault = { keys: listener.keys, caller: true };
         console.log(`  issuing keys: on the isolated listener (${ESTATE_ISSUER_SUITES.map((s) => `${s} ${listener.keys[s]}`).join(', ')}); the shared key service is not asked`);
+      } else if (direct) {
+        const id = request.id;
+        if (DRY) {
+          would(`verify ${id}'s tenant, two issuing keys and revision key, then read the two public keys`);
+          would(`issuerOnChain: declare Connect ${agent} a service and anchor both signed public facets`);
+          would(`deploy ${names.runtime} in vault status mode without a runtime signing token`);
+          return { state: 'done', detail: 'direct signer preview: no credentials, transactions or deployment changes' };
+        }
+        const settings = wranglerVars(TOML_PATHS.runtime, id);
+        const vaultSettings = wranglerVars(TOML_PATHS.vault, id);
+        // The token issuer in the signed descriptor and the key service's public origin
+        // are different identifiers. Both deployed clients must agree on the latter.
+        const base = new URL(settings.AKCS_BASE_URL!);
+        if (base.protocol !== 'https:' || base.origin !== settings.AKCS_BASE_URL ||
+            base.origin !== vaultSettings.AKCS_BASE_URL || settings.AKCS_TENANT_ID !== id || vaultSettings.AKCS_TENANT_ID !== id)
+          throw Error('direct issuer key service or tenant differs between the runtime and vault');
+        const st = readStatus(cvm, TOWN.kms, id);
+        if (!st.tenant || st.label !== tenantLabel || !settings.AKCS_INTERACTIONS_KEY_ID || !settings.AKCS_RELAY_KEY_ID ||
+            settings.AKCS_INTERACTIONS_KEY_ID !== st.keys[id + '-interactions-session'] || settings.AKCS_RELAY_KEY_ID !== st.keys[id + '-relay'])
+          throw Error('direct issuer custody does not match the approved request');
+        const { estateIssuerKeyId } = await import('../../apps/shared/src/estate-issuer-names.ts');
+        const facets = [estateIssuerKeyId(id, 'es256-vc-jose'), estateIssuerKeyId(id, 'es256-sd-jwt')] as const;
+        const shape = { estate: id, tenantId: id, facets, publicationKeyId: `issuer-publication:${facets[0].split(':').at(-1)}` };
+        const keys = publicationKeyWork(parsePublicationKeyState(cvm(publicationKeyCommands(TOWN.kms, shape).status)), {
+          ...shape, declared: { jose: st.keys[estateIssuerKeyName(id, 'es256-vc-jose')]!, sdJwt: st.keys[estateIssuerKeyName(id, 'es256-sd-jwt')]! },
+        });
+        if (!keys.revision || !keys.jose || !keys.sdJwt || new Set([keys.jose, keys.sdJwt, keys.revision]).size !== 3)
+          throw Error('direct issuer requires three distinct existing keys');
+        vault = { keys: { 'es256-vc-jose': keys.jose, 'es256-sd-jwt': keys.sdJwt }, caller: true };
+        issuerToken = mintEstateToken(cvm, TOWN.kms, id, tenantLabel, `${id}-issuer`);
       } else if (DRY) {
         vault = withEgress(az, cvm, TOWN.kms, request.id, () => ensureIssuerVault(cvm, TOWN.kms, request.id, tenantLabel), ISSUER_KEY_SUFFIXES);
         if (vault.caller) issuerToken = 'dry';
@@ -1451,9 +1535,14 @@ const steps: Record<string, Step> = {
       else if (DRY) jwks = Object.fromEntries(ESTATE_ISSUER_SUITES.map((s) => [s, { kty: 'EC', crv: 'P-256', x: createHash('sha256').update(`x${s}`).digest('base64url'), y: createHash('sha256').update(`y${s}`).digest('base64url') }])) as typeof jwks;
       else jwks = await (await import('../lib/vault-accounts.mts')).issuerPublicJwks(rv, issuerToken!, keys);
       const now = new Date();
+      if (direct && d.issuer && (!declared || ESTATE_ISSUER_SUITES.some(suite => {
+        const prior = declared.facets.find(f => f.suite === suite);
+        const jwk = prior?.document.facet.publicKeyJwk;
+        return prior?.akcsKeyId !== keys[suite] || jwk?.x !== jwks[suite].x || jwk?.y !== jwks[suite].y;
+      }))) throw Error('direct registration cannot replace declared issuer keys');
       const facets = ESTATE_ISSUER_SUITES.map((suite) => ({
         suite, akcsKeyId: keys[suite],
-        facet: estateIssuerFacet({ agent, estate: request.id, suite, publicKeyJwk: jwks[suite], validFrom: facetValidFrom(declared?.facets as never, suite, jwks[suite], now) }),
+        facet: estateIssuerFacet({ homeOrigin: `https://${decl().homeHost}`, agent, estate: request.id, suite, publicKeyJwk: jwks[suite], validFrom: facetValidFrom(declared?.facets as never, suite, jwks[suite], now) }),
       }));
 
       // 3. On chain, through the vault: the agent typed a service, each facet signed by it and anchored by it.
@@ -1477,14 +1566,18 @@ const steps: Record<string, Step> = {
         return { state: 'done', detail: 'dry run: nothing was written, signed or sent' };
       } else if (DRY) {
         ctx.recorded.push(`issuerOnChain --estate ${request.id} --agent ${agent} --facets ${facets.map((f) => f.facet.keyId).join(',')} --run   (in process, through the key vault)`);
-        issuer = { type: 'ap.estate-issuer.v1', statusMode: 'bootstrap', agent, chainId: TOWN.chain.id, attestationRegistry: fakeAddr('registry') as `0x${string}`, facets: [] };
+        // These simulated keys cannot be published, even into the local release files.
+        would(`declare the bootstrap issuer in ${DECL} and set ISSUER on ${names.runtime} (no isolated listener pins provided)`);
+        if (!state.issuerTokenInstalled) would(`install the AKCS_ISSUER_TOKEN secret on ${names.runtime}`);
+        would(`deploy ${names.runtime}`);
+        return { state: 'done', detail: 'dry run: no issuer declaration, settings or deployment changed' };
       } else {
         const v = localVars();
         if (!v.RPC_URL) throw new Error('the custody file lacks RPC_URL — re-run from chain-access');
         const deployment = TOWN.deployment
           ?? ((await import('@ap-home/deployments')).getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, unknown>);
         const { issuerOnChain } = await import('../lib/issuer-chain.mts');
-        const base = { estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, agent, facets, declared, ...(listener ? { statusMode: 'vault' as const } : {}), log: (l: string) => console.log(`  ${l}`) };
+        const base = { estate: request.id, rpcUrl: v.RPC_URL, chainId: TOWN.chain.id, deployment, agent, facets, declared, ...(vaultMode ? { statusMode: 'vault' as const } : {}), log: (l: string) => console.log(`  ${l}`) };
         const seen = await issuerOnChain({ ...base, run: false });
         const pending = issuerWork({ keys, caller: true, agentTyped: seen.agentTyped, facets: seen.facets as Record<EstateIssuerSuite, FacetState>, declared: true, deployed: true, tokenInstalled: true });
         if (pending.some((w) => w === 'agent-type' || w.startsWith('sign:') || w.startsWith('anchor:'))) {
@@ -1514,7 +1607,7 @@ const steps: Record<string, Step> = {
       if (issuer.statusMode === 'bootstrap' && work.includes('token')) { if (!issuerToken) throw new Error('a bootstrap issuer needs its caller token'); putSecret('runtime', 'AKCS_ISSUER_TOKEN', issuerToken); state.issuerTokenInstalled = true; save(); }
       // Over the listener's keys the runtime holds no status caller: one a bootstrap declaration installed is removed
       // before the deploy, or the runtime would refuse its own settings once the issuer host is bound.
-      if (listener && state.issuerTokenInstalled) {
+      if (vaultMode && state.issuerTokenInstalled) {
         wrangler(['secret', 'delete', 'AKCS_ISSUER_TOKEN', '--env', request.id, '-c', TOML_PATHS.runtime], { input: 'y\n' });
         state.issuerTokenInstalled = false;
         save();
@@ -1525,21 +1618,20 @@ const steps: Record<string, Step> = {
         if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
         save();
       }
-      if (DRY) return 'done';
 
       // 5. The check (§8.3): what a stranger's software would do, from the Home's public URLs and this build's own
       //    chain reads.
       await waitForHealth(`${d.hosts.runtime}/health`);
-      const { checkIssuerPublication, readIssuerResource } = await import('../lib/issuer-check.mts');
+      const { checkIssuerPublication, readIssuerResource, readAfterIssuerDeploy } = await import('../lib/issuer-check.mts');
       const check = await checkIssuerPublication({
         issuer, homeOrigin: `https://${d.homeHost}`, rpcUrl: localVars().RPC_URL, usv: rv.UNIVERSAL_SIGNATURE_VALIDATOR,
-        fetchText: readIssuerResource,
+        fetchText: work.includes('deploy-runtime') ? readAfterIssuerDeploy : readIssuerResource,
       });
       // Over the listener's keys the lists are signed on the operator's host, after issuer-host and issuer-enrol: this
       // step checks the DID document against the chain and stops there.
-      if (listener) {
+      if (vaultMode) {
         if (!check.document.ok) throw new Error(`${check.did}: the DID document the Home serves does not match the chain (${check.document.reason})`);
-        state.notes = [...state.notes.filter((n) => !n.startsWith('Issuer:')), `Issuer: ${check.did}. Its DID document is at https://${d.homeHost}/a/${agent}/did.json. Its issuing keys are on the isolated listener; its status lists are published by the issuer host.`];
+        state.notes = [...state.notes.filter((n) => !n.startsWith('Issuer:')), `Issuer: ${check.did}. Its DID document is at https://${d.homeHost}/a/${agent}/did.json. Status publication requires the estate's enrolled publisher.`];
         return { state: 'done', detail: `${check.did} resolves and matches the chain (status mode vault). Its lists are published after issuer-host and issuer-enrol.` };
       }
       const outcome = issuerOutcome(check);
@@ -1599,12 +1691,12 @@ const steps: Record<string, Step> = {
   'issuer-types': {
     title: 'Name every credential type on the issuer\'s facets',
     run: async () => {
-      const missing = facetTypesWork(decl().issuer);
+      const missing = facetTypesWork(decl().issuer, `https://${decl().homeHost}`);
       if (!missing.length) return { state: 'done', detail: 'both facets already name every credential type the estate issues' };
       // The `issuer` step builds each facet from the estate's type table and signs and anchors what the chain lacks.
       console.log(`  facets to sign and anchor again: ${missing.join(', ')}`);
       const outcome = await steps.issuer!.run();
-      const left = facetTypesWork(decl().issuer);
+      const left = facetTypesWork(decl().issuer, `https://${decl().homeHost}`);
       if (left.length && !DRY) return { state: 'waiting', detail: `the issuer step did not publish ${left.join(', ')} yet: ${typeof outcome === 'object' ? outcome.detail : outcome ?? ''}` };
       return 'done';
     },
@@ -1759,10 +1851,10 @@ const steps: Record<string, Step> = {
       const issuer = String(d.issuer?.agent ?? issuerAgentOf(d).agent).toLowerCase() as `0x${string}`;
       if (!d.issuer) console.log('  the issuer is not declared yet: the wire can be approved now, and is used once the issuer step has run');
       const homeOrigin = `https://${d.homeHost}`;
-      const { buildIssuanceStanding, parseIssuanceStanding } = await import('../../apps/agent-runtime/src/evidence/issuance-standing.ts');
+      const { buildIssuanceStanding, estateIssuanceScope, parseIssuanceStanding } = await import('../../apps/agent-runtime/src/evidence/issuance-standing.ts');
       const { estateIssuerKeyId } = await import('../../apps/shared/src/estate-issuer-names.ts');
       const now = Math.floor(Date.now() / 1000);
-      const work = standingWork(record, now, { approver, issuer });
+      const work = standingWork(record, now, { approver, issuer, types: estateIssuanceScope(homeOrigin).types });
       console.log(`  ${work.why}`);
       // The call that approves hash(S): the same bytes whether S is new or kept.
       let approve: { to: `0x${string}`; value: bigint; data: `0x${string}` };
@@ -1811,14 +1903,45 @@ const steps: Record<string, Step> = {
       return { state: 'done', detail: `the standing wire ${standingHash} is approved by ${issuer}; ${expiry}${work.act === 'issue' ? '. Run issuance-workers and issuer-pins: both pin the new wire' : ''}` };
     },
   },
+  'reserved-standing': {
+    title: 'Approve the separate grant for Estate Member before deployment',
+    run: async () => {
+      const file = `estates/${request.id}.reserved-standing.json`;
+      if (!existsSync(file)) return { state: 'done', detail: `${file} is absent: this estate issues Estate Member to deployed accounts only` };
+      const operator = operatorPins(['issuance.evidence']);
+      if (!operator?.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins' };
+      // Validates the file against this estate's own settings. The caller's digest is not part of the grant.
+      const { facts } = await issuanceFacts(operator, operator.issuance.issuerCallerSha256 ?? sha256Hex(custody()[ISSUANCE_CUSTODY.evidenceIssuer] ?? 'not-minted'));
+      if (!facts.reserved) throw new Error('the reserved grant was not accepted');
+      const rv = wranglerVars(TOML_PATHS.runtime, request.id);
+      const standingHash = facts.reserved.standing.standingHash as `0x${string}`, issuer = String(facts.issuer.agent).toLowerCase() as `0x${string}`;
+      const { encodeFunctionData, parseAbi } = await import('viem');
+      const approve = { to: issuer, value: 0n, data: encodeFunctionData({ abi: parseAbi(['function approveDigest(bytes32 digest)']), functionName: 'approveDigest', args: [standingHash] }) };
+      if (DRY) { would(`ONE operation on the town chain unless it is approved: ${issuer} calls itself, approveDigest(${standingHash})`); return { state: 'done', detail: 'dry run: nothing was sent' }; }
+      const rpcUrl = custody().RPC_URL, registry = rv.APPROVED_HASH_REGISTRY;
+      if (!rpcUrl || !/^0x[0-9a-fA-F]{40}$/.test(registry ?? '')) throw new Error('RPC_URL or APPROVED_HASH_REGISTRY is missing');
+      if (!TOWN.deployment && !process.env.DEPLOYMENT) throw new Error('this town publishes no descriptor: name its deployment in DEPLOYMENT');
+      const deployment = TOWN.deployment ?? ((await import('@ap-home/deployments')).getDeployments(process.env.DEPLOYMENT as never) as unknown as Record<string, unknown>);
+      const { standingOnChain } = await import('../lib/standing-chain.mts');
+      const base = { rpcUrl, chainId: TOWN.chain.id, deployment, registry: registry as `0x${string}`, agent: issuer, standingHash, approve, log: (l: string) => console.log(`  ${l}`) };
+      if (!(await standingOnChain({ ...base, run: false })).approved) {
+        const { estateVaultAccounts } = await import('../lib/vault-accounts.mts');
+        const accounts = await estateVaultAccounts(rv, mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-runtime`));
+        await standingOnChain({ ...base, ...accounts, run: true });
+      }
+      return { state: 'done', detail: `the reserved grant ${standingHash} is approved by ${issuer}. Run issuance-workers and issuance-signer: they pin it` };
+    },
+  },
   'mailbox-challenge': {
     title: 'Install the mailbox challenge Worker and pin its receipt key',
     run: async () => {
-      if (!cloudHome) return { state: 'waiting', detail: 'this estate\'s Home is not a Cloudflare Worker, so it cannot bind the mailbox challenge' };
+      // A Home outside Cloudflare holds no service binding: it reaches the same private Worker through its own gateway.
+      const viaGateway = !cloudHome;
+      if (viaGateway && !existing) return { state: 'waiting', detail: 'this estate\'s Home is not a Cloudflare Worker, so it cannot bind the mailbox challenge' };
       // The Home is last and is rebuilt from the custody file by the `home` step. Said before anything is deployed:
       // a custody file without the Home's signing key cannot rebuild it, and `ESTATE_MAILBOX_HOME=staged` leaves the
       // Home to the operator (its live settings plus the printed change).
-      const homeStaged = process.env.ESTATE_MAILBOX_HOME === 'staged';
+      const homeStaged = viaGateway || process.env.ESTATE_MAILBOX_HOME === 'staged';
       if (process.env.ESTATE_MAILBOX_HOME && !homeStaged) throw new Error('ESTATE_MAILBOX_HOME is `staged` or unset');
       if (!DRY && !homeStaged && (!localVars().BROKER_PRIVATE_JWK || !localVars().BROKER_KID))
         throw new Error('the custody file has no Home signing key, so this step cannot rebuild the Home: nothing was changed. Run it with the estate\'s full custody file, or with ESTATE_MAILBOX_HOME=staged and install the printed change on the Home yourself');
@@ -1864,9 +1987,20 @@ const steps: Record<string, Step> = {
       //    step does all three from the record.
       //    The switch is declared first, so the `home` step and the staged change both carry it.
       const emailSwitch = emailCredentialDeclared(decl().releaseBindings?.home?.vars as Record<string, string> | undefined);
-      if (emailSwitch.changed) {
+      // A Home outside Cloudflare has no generated config to carry a release variable: its switch is among the printed settings.
+      if (emailSwitch.changed && !viaGateway) {
         if (DRY) would(`declare the Home release variable ESTATE_EMAIL_CREDENTIAL = true in ${DECL}`);
         else { const now = decl(); writeDecl({ ...now, releaseBindings: { ...(now.releaseBindings ?? {}), home: { ...(now.releaseBindings?.home ?? {}), vars: emailSwitch.vars } } }); }
+      }
+      if (viaGateway) {
+        const gateway = issuanceWorkerNames(request.id).mailboxGateway, gatewayFile = issuanceWorkerFiles(request.id).mailboxGateway;
+        let token = DRY ? 'x'.repeat(43) : custody()[ISSUANCE_CUSTODY.mailboxGateway];
+        if (!token) { token = randomBytes(32).toString('base64url'); keepInCustody(ISSUANCE_CUSTODY.mailboxGateway, token, 'the Home\'s token at its mailbox gateway'); }
+        writeOrShow(gatewayFile, mailboxGatewayConfig(request.id, sha256Hex(token)));
+        deployPrivateWorker(gatewayFile, {});
+        const { addVars } = mailboxHomeDelta(request.id, homeOrigin, record, emailSwitch.vars);
+        console.log(`\n--- the Home's settings, for the operator to set where ${names.home} is hosted, then deploy it ---\n${JSON.stringify({ ...addVars, MAILBOX_CHALLENGE_URL: `https://${gateway}.${WORKERS_SUBDOMAIN}.workers.dev` }, null, 2)}\nand the secret MAILBOX_CHALLENGE_TOKEN from the custody file\n---`);
+        return { state: 'done', detail: DRY ? 'dry run: nothing was written, made or deployed; the Home is the operator\'s to change' : `${name} and its gateway ${gateway} are deployed; the vault and the runtime pin its receipt key for audience ${audience}. The Home was NOT changed` };
       }
       if (homeStaged) {
         console.log(`\n--- the Home's change, for the operator to upload onto ${names.home}'s live settings ---\n${JSON.stringify(mailboxHomeDelta(request.id, homeOrigin, record, emailSwitch.vars), null, 2)}\n---`);
@@ -2131,8 +2265,8 @@ const steps: Record<string, Step> = {
         for (const c of callerPlan) if (!custody()[DIRECT_CUSTODY[c.role]]) keepInCustody(DIRECT_CUSTODY[c.role], mintToken(cvm, TOWN.kms, request.id, c.subject), `the signer Worker's caller at the key service: ${c.signing} only`);
       }
       // 3. The estate's row for the release signer. The operator installs the file and reloads the process: no deploy here.
-      const { ESTATE_CREDENTIAL_ROWS } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
-      const row = releaseRowOf(signerFacts, sha256Hex(tokens[DIRECT_CUSTODY.release]!), ESTATE_CREDENTIAL_ROWS.map((r) => r.signedType));
+      const { estateCredentialRowsAt } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
+      const row = releaseRowOf(signerFacts, sha256Hex(tokens[DIRECT_CUSTODY.release]!), estateCredentialRowsAt(facts.homeOrigin).map((r) => r.signedType));
       const nextRelease = withReleaseRow(release, row);
       if (JSON.stringify(nextRelease) !== JSON.stringify(release) || DRY) {
         writeOrShow(RELEASE_RECORD_FILE, `${JSON.stringify(nextRelease, null, 2)}\n`);
@@ -2140,7 +2274,7 @@ const steps: Record<string, Step> = {
       releaseInstall(nextRelease);
       // 4. The signer Worker, with a chain reader of its own.
       writeOrShow(n.file, signerWorkerConfig({ estate: request.id, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: operator.townFinalityService, releaseVpcServiceId: nextRelease.vpcServiceId, townEpoch, publicFetch: !!TOWN.deployment,
-        ...(record.accountEmail ? { accountEmailRuntime: `${request.id}-runtime` } : {}) }));
+        ...(record.accountEmail ? { accountEmailRuntime: names.runtime } : {}) }));
       const all = { ...custody(), ...tokens, [DIRECT_CUSTODY.rpc]: readerAddress(n.worker, DIRECT_CUSTODY.rpc) } as Record<string, string | undefined>;
       const list = [...SIGNER_SECRETS, ...(acc ? [['AKCS_ACCREDITOR_TOKEN', DIRECT_CUSTODY.accreditor] as const] : [])];
       const values = Object.fromEntries(list.map(([secret, keptName]) => [secret, all[keptName] ?? (DRY ? 'dry' : '')]));
@@ -2160,6 +2294,20 @@ const steps: Record<string, Step> = {
       const operator = operatorPins(to === 'station' ? ['publication.vpcServiceId', 'issuance.vpcServiceId'] : ['direct']);
       if (!operator?.issuance) return { state: 'waiting', detail: 'set ESTATE_ISSUER_PINS_FILE to the operator\'s pins' };
       const record = issuanceRecord();
+      if (argv.includes('--initial')) {
+        if (to !== 'direct') throw Error('--initial requires --to direct');
+        const issuer = decl().issuer;
+        if (!issuer || issuer.statusMode !== 'vault' || issuer.chainId !== TOWN.chain.id) throw Error('declare the vault issuer on this town first');
+        const files = issuanceWorkerFiles(request.id);
+        const next = initialDirectRecord(record, {
+          operator, release: parseReleaseRecord(readFileSync(RELEASE_RECORD_FILE, 'utf8')),
+          issuer: issuer.agent.toLowerCase(), chainId: TOWN.chain.id, now: Math.floor(Date.now() / 1000),
+          hostConfigured: issuerHostConfigured(readFileSync(TOML_PATHS.vault, 'utf8'), request.id),
+          authorityConfigured: existsSync(files.authority) || existsSync(files.approver),
+        });
+        if (record.signing !== next.signing) writeIssuanceRecord(next);
+        return { state: 'done', detail: 'initial direct route selected. No Worker deployed. Continue with issuer-host and issuance-workers.' };
+      }
       const next = routedRecord(record, to);
       const n = signerNames(request.id);
       const stationIds = { publication: operator.publication.vpcServiceId, issuance: operator.issuance.vpcServiceId };
@@ -2396,7 +2544,7 @@ async function main() {
   }
   // A resumed build of a descriptor town's estate gets the public-fetch flag even when its Worker settings were written
   // before the flag was (the first Front Range Town estate): the changed sections then redeploy below.
-  if (TOWN.deployment && state.done.includes('workers-config') && (PART === 'all' || PART === 'estate')) publicFetch();
+  if (!(DRY && ONLY) && TOWN.deployment && state.done.includes('workers-config') && (PART === 'all' || PART === 'estate')) publicFetch();
   const named = !!ONLY && ISSUER_ONLY.includes(ONLY);
   if (named && ONLY !== 'issuer-operator') {
     const effect = STEP_EFFECTS[ONLY!]!;

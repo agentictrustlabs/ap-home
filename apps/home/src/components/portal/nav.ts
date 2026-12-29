@@ -1,6 +1,7 @@
 // Portal navigation (spec 348) — ONE shape for every agent class, scoped to the workspace the header
 // switcher selected (spec 315). The white-label config still decides which optional SERVICES exist
 // (devices / connected apps drive the user menu); it no longer decides the shape of the left nav.
+import { personItem } from './person-availability';
 import type { WhiteLabelConfig } from '../../whitelabel/schema';
 import { isPersonClassScope, isSelfScope, personaHref, type WorkspaceScope } from '../../lib/workspace';
 import { orgHref, serviceHref, workspaceHref } from '../../lib/workspace';
@@ -511,4 +512,35 @@ export function bottomNav(groups: NavGroup[]): NavItem[] {
     if (!picks.some((p) => p.id === item.id)) picks.push(item);
   }
   return picks.slice(0, 4);
+}
+
+interface NavigationContext {
+  active?: WorkspaceScope;
+  rel?: 'steward' | 'member' | 'self';
+  workspaceName?: string;
+  hasMembers?: boolean;
+  governor?: string;
+  hasName?: boolean;
+  badges?: { apps?: number; inbox?: number };
+}
+
+/** Preserve every slot, heading and pane in the normal Home. Decide which
+ * actions are usable only after choosing the original mobile tabs. */
+export function portalNavigation(wl: WhiteLabelConfig, context: NavigationContext = {}, reserved = false) {
+  const { active = { kind: 'person' }, rel = 'steward', workspaceName, hasMembers, governor, hasName, badges } = context;
+  const groups = buildNav(wl, badges, active, rel, workspaceName, hasMembers, governor);
+  const panes = {
+    stewardship: paneGroups('stewardship', active, rel),
+    settings: buildSettingsPane(active, rel, hasName),
+    security: paneGroups('security'),
+    connected: paneGroups('connected'),
+    developer: paneGroups('developer'),
+  };
+  const tabs = bottomNav(groups);
+  if (reserved) {
+    for (const group of [...groups, ...Object.values(panes).flat()]) {
+      group.items = group.items.map(personItem);
+    }
+  }
+  return { groups, panes, tabs: reserved ? tabs.map(personItem) : tabs, workspaceName };
 }

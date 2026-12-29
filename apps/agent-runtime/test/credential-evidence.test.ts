@@ -12,7 +12,7 @@ import {
 } from '@agenticprimitives/verifiable-credentials';
 import { estateIssuerKeyId, statusListUrl } from '@ap-home/shared/estate-issuer-names';
 import { createEstateBadgeApprover } from '../src/evidence/estate-approver.js';
-import { ESTATE_CREDENTIAL_TYPES, ESTATE_VC_FACET_CREDENTIAL_TYPES, type MailboxReceiptLedger } from '../src/estate-credential-types.js';
+import { ESTATE_CREDENTIAL_TYPES, estateVcFacetCredentialTypes, type MailboxReceiptLedger } from '../src/estate-credential-types.js';
 import type { EstateBadgeOrder } from '../src/evidence/client.js';
 import { grantSource, issuerGrant } from '../src/evidence/grants.js';
 import { liveChecks } from '../src/evidence/chain.js';
@@ -349,7 +349,7 @@ it('keeps a public key reference across enrollment and payment retries, renewing
 // key, approved on chain, and the approver's child for this one credential. `chain` holds both and the stand-in
 // chain's record of what the issuer agent approved.
 const receiptJws = 'aGVhZGVy.cGF5bG9hZA.c2ln';
-async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { origin: string; audience: string;
+async function estateFixture(kind: 'member' | 'email' | 'name' = 'member', mailbox?: { origin: string; audience: string;
   verifyMailboxReceipt?: (jws: string, expected: { estate: string; origin: string; audience: string; agent: string; now: number }) =>
     Promise<{ ok: true; addressCommitment: string; jti: string; checkedAt: number } | { ok: false; reason: string }>;
   receipts?: MailboxReceiptLedger }) {
@@ -357,7 +357,8 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
   const base = await fixture();
   const { config, ports } = base;
   const estate = 'test-one';
-  const homeOrigin = 'https://estate.example.invalid';
+  const homeOrigin = kind === 'name' ? 'https://www.faithnet.me' : 'https://estate.example.invalid';
+  const issuerDid = 'did:web:' + new URL(homeOrigin).hostname + ':a:' + subject;
   const origin = 'https://approver.example.invalid';
   const token = 'A'.repeat(48);
   const member = a('a');
@@ -366,7 +367,7 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
     kind: 'estate-membership', subject, member, keyId, akcsKeyId: 'estate-issuer',
     credentialType: row.typeId as EstateBadgeOrder['credentialType'], operation: hashes('reserved-membership'),
   };
-  const emailProfile = kind === 'email' ? row.profile(homeOrigin) : null;
+  const emailProfile = kind !== 'member' ? row.profile(homeOrigin) : null;
   const definition: CredentialTypeDefinitionV1 = emailProfile?.definition ?? {
     id: order.credentialType, version: '1', jsonSchema: { uri: homeOrigin + '/type', digest: hashes('subject') },
     openBadge: { achievementType: 'Membership', criteria: 'Connected and accepted.' },
@@ -391,12 +392,12 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
   const custodyCredential = { kind: 'eoa' as const, address: a('c') };
   const connection: Record<string, unknown> & { accepted: boolean; expiresAt: number } = {
     estate, member, chainId, operation: order.operation, accepted: true, observedAt: time - 20, expiresAt: time + 45,
-    ...(kind === 'email' ? { mailbox: true, receipt: receiptJws } : { custody: true, credential: custodyCredential }),
+    ...(kind === 'email' ? { mailbox: true, receipt: receiptJws } : kind === 'name' ? { registered: true, receipt: 'ruth-2.me' } : { custody: true, credential: custodyCredential }),
   };
-  const facet = { keyId, subjectAgent: subject, suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES] };
+  const facet = { keyId, subjectAgent: subject, suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...estateVcFacetCredentialTypes(homeOrigin)] };
   const credentialStatus = bitstringStatusEntries({ index: 34, revocationList: statusListUrl(homeOrigin, keyId, 'revocation'),
     suspensionList: statusListUrl(homeOrigin, keyId, 'suspension') });
-  const credential: Record<string, unknown> = kind === 'email' ? row.build({ homeOrigin, issuerDid: 'did:web:estate.example.invalid:a:' + subject,
+  const credential: Record<string, unknown> = kind !== 'member' ? row.build({ homeOrigin, issuerDid, ...(kind === 'name' ? { name: 'ruth-2.me' } : {}),
     estateName: 'Example', chainId, member, id: crypto.randomUUID(), from: time - 10, credentialStatus }) : buildOpenBadge({
     definition, policyDigest: pins.policyDigest, id: 'urn:uuid:' + crypto.randomUUID(),
     issuerDid: 'did:web:estate.example.invalid:a:' + subject, issuerName: 'Example',
@@ -419,12 +420,14 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
     kept ??= await chain.child(input.actor, input.step, input.now));
   // The authority's own custody read.
   const custodies = vi.fn(async (_member: Address, _custody: unknown) => true);
+  // The authority's own registry read, for the name row.
+  const ownsName = vi.fn(async (_order: unknown, _name: string) => true);
   const approve = createEstateBadgeApprover({
     origin, caller: { tokenHash: hashes(token), validFrom: time - 20, expiresAt: time + 60 },
     config: ports.config, now: ports.now, judgement: () => ({ readConnection, readApprovedBadge }), accredited, mandate,
   });
   const estatePorts = { ...ports, checks: async () => chain.checks(), grant: (id: Hex, intent: unknown) => issuerGrant(origin, token, id, intent as never),
-    estateEvidence: { custodies, ...(mailbox ? { mailbox } : {}) } };
+    estateEvidence: { custodies, ownsName, ...(mailbox ? { mailbox } : {}) } };
   const release = createEvidenceAuthority(estatePorts);
   const send = vi.fn(async (url: string, init: RequestInit) => {
     if (url === config.issuer + '/v1/credential-evidence' && new Headers(init.headers).get('authorization') === 'Bearer ' + issuer)
@@ -434,7 +437,7 @@ async function estateFixture(kind: 'member' | 'email' = 'member', mailbox?: { or
   vi.stubGlobal('fetch', send);
   const client = externalIssuance({ CHAIN_ID: String(chainId), AKCS_TENANT_ID: tenantId,
     CREDENTIAL_EVIDENCE: JSON.stringify({ url: config.issuer, issuer, holder }) })!;
-  return { ...base, order, connection, badge, signingKey, grant, step, chain, custodies, custodyCredential, estatePorts, pins, credentialDigest, approve, origin, token,
+  return { ...base, order, connection, badge, signingKey, grant, step, chain, custodies, ownsName, custodyCredential, estatePorts, pins, credentialDigest, approve, origin, token,
     release, readConnection, readApprovedBadge, accredited, mandate, send, client, homeOrigin, estate, member };
 }
 
@@ -766,6 +769,26 @@ describe('estate Email Verified evidence (the authority layer)', () => {
     expect(pins.verifyMailboxReceipt).toHaveBeenCalledWith(receiptJws, { estate: f.estate, origin: f.homeOrigin, audience: 'estate-issuance',
       agent: 'eip155:' + chainId + ':' + f.member, now: time });
     expect(f.sign).toHaveBeenCalledTimes(1);
+  });
+  it('releases Name Registered only when the authority itself reads the registry as naming this agent the owner', async () => {
+    const f = await estateFixture('name');
+    const result = await f.client(f.order);
+    expect(bodyOf(result.input)).toMatchObject({ type: ['VerifiableCredential', 'urn:ap:EstateNameRegistered'], credentialSubject: { name: 'ruth-2.me' }, holder: 'eip155:' + chainId + ':' + f.member });
+    expect(f.ownsName).toHaveBeenCalledTimes(2);
+    expect(f.ownsName).toHaveBeenCalledWith({ estate: f.estate, chainId, member: f.member }, 'ruth-2.me');
+    const no = await estateFixture('name');
+    no.ownsName.mockResolvedValue(false);
+    await expect(no.client(no.order)).rejects.toThrow();
+    expect(no.sign).not.toHaveBeenCalled();
+    // The evidence is about one name; a document that states another is refused, whatever the registry says.
+    const other = await estateFixture('name');
+    other.connection.receipt = 'other.me';
+    await expect(other.client(other.order)).rejects.toThrow();
+    expect(other.sign).not.toHaveBeenCalled();
+    // A facet that does not name the type signs none.
+    const old = await estateFixture('name');
+    old.badge.facet.credentialTypes.pop();
+    await expect(old.client(old.order)).rejects.toThrow();
   });
   it('refuses with no receipt in the approval, even when the approver says the mailbox was confirmed', async () => {
     for (const edit of [{ receipt: undefined }, { receipt: 'not a jws' }, { mailbox: undefined, receipt: undefined, custody: true }, { mailbox: false }]) {

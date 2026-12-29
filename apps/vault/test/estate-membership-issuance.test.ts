@@ -117,6 +117,9 @@ async function setup(owner: `0x${string}` = OWNER) {
   const types = {
     member: { policyDigest: hash('3'), accept: accepted, badge, interval: (c: Record<string, unknown>) => ({ from: Number(c.nbf), until: Number(c.exp) }) },
     email: { policyDigest: hash('5'), accept: accepted, badge: emailBadge, interval: (c: Record<string, unknown>) => ({ from: Number(c.from), until: Number(c.until) }) },
+    // The name's document states the name its evidence is about.
+    name: { policyDigest: hash('6'), accept: accepted, badge: (c: MembershipConnection, slots: readonly { list: string; index: number }[], e: { receipt?: string }) => ({ ...emailBadge(c, slots), name: e.receipt }),
+      interval: (c: Record<string, unknown>) => ({ from: Number(c.from), until: Number(c.until) }) },
   };
   const pins = { estate: 'pilot', chainId: 41, issuer: owner, publicKeyJwk: { kty, crv, x, y } };
   // A request that finds a young unsigned issuance waits for its signature (spec 466 L7). Here the wait is instant.
@@ -414,6 +417,20 @@ describe.runIf(sqliteAvailable)('a second credential type through the same harne
     expect(await vault.readStored(owner, delivery + 'email:' + member)).toBeNull();
     expect(await service.approval(hash('d'))).toBeNull();
   });
+  it('opens and keeps a name on the name alone; the kept name decides the document', async () => {
+    const { service, accepted, sign, vault, propose } = await setup();
+    const ask = (receipt: unknown, operation = hash('d')) => { const { custody: _c, ...rest } = propose(member, operation); return { ...rest, type: 'name', receipt } as never; };
+    for (const bad of [undefined, '', 'Ruth.me', 'ruth.org', 'a.b.me', 'aGVhZGVy.cGF5bG9hZA.c2ln', 7]) await expect(service.open(ask(bad))).rejects.toThrow();
+    expect(await vault.readStored(owner, 'vault:credential.publication:delivery:name:' + member)).toBeNull();
+    const o = await service.open(ask('ruth-2.me'));
+    expect(accepted.mock.calls.at(-1)![1]).toEqual({ kind: 'name-ownership', receipt: 'ruth-2.me' });
+    const approval = await service.approval(hash('d'));
+    expect(approval).toMatchObject({ type: 'name', evidence: { kind: 'name-ownership', receipt: 'ruth-2.me' }, credential: { name: 'ruth-2.me' } });
+    // Another name is another document, and is not kept under this issuance.
+    await expect(service.record({ operation: hash('d'), credential: await sign({ ...approval!.credential, name: 'other.me' }) } as never)).rejects.toThrow();
+    await service.record({ operation: hash('d'), credential: await sign(approval!.credential) } as never);
+    expect(o.connection.member).toBe(member);
+  });
   it('refuses a type this issuer has no row for', async () => {
     const { memberOnly, proposeEmail, propose } = await setup();
     const service = memberOnly();
@@ -460,6 +477,27 @@ describe.runIf(sqliteAvailable)('a second credential type through the same harne
 });
 
 describe.runIf(sqliteAvailable)('silent issuance (Ring 0 spec 465 §6.2.0)', () => {
+  it('T18 cold start distinguishes the first scheduled update from the private delivery itself', async () => {
+    const { issue, publication, publicOutputs, pass } = await setup();
+    await publication.tick();
+    const empty = await publicOutputs();
+    pass(PERIOD);
+    await publication.tick();
+    expect(await publicOutputs()).toEqual(empty);
+    const first = await issue();
+    expect(first.reply.state).toBe('delivered');
+    expect(await publicOutputs()).toEqual(empty);
+    // The mixed profile only allows a single empty enrollment head. A public
+    // observer can detect the first non-empty period, without seeing who joined.
+    pass(PERIOD);
+    await publication.tick();
+    const after = await publicOutputs();
+    expect(after.chain.calls).toHaveLength(1);
+    expect(after.revision).not.toEqual(empty.revision);
+    expect(after.lists).toEqual(empty.lists);
+    expect(JSON.stringify(after)).not.toContain(member);
+    expect(JSON.stringify(after)).not.toContain(first.credential);
+  });
   it('issuance is silent in public: issuing a credential changes no on-chain commitment, no list byte and no revision', async () => {
     const { issue, publication, publicOutputs, submit, observations, pass } = await setup();
     // An issuer with a history: one member issued and published at a scheduled time.

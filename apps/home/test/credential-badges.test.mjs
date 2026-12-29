@@ -24,17 +24,27 @@ test('the person’s other credentials can be empty while a federation credentia
       };
     ` },
     platform: 'browser', bundle: true, write: false, jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' },
+    define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
     plugins: [{ name: 'isolated-badge-sources', setup(builder) {
-      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|credential-badge-sources|ConfirmSession|SectionShell|chain|AgentName|agent-relationships|classified-signature|myorgwallet-issuer)$/ },
+      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|credential-badge-sources|ask|domain|config|sign-in-email|CommonsNameCard|credential-requests|use-estate-credentials|ConfirmSession|SectionShell|chain|AgentName|agent-relationships|classified-signature|myorgwallet-issuer|ReservedSections)$/ },
         () => ({ path: 'fixtures', namespace: 'test' }));
-      builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
+      builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ resolveDir: fileURLToPath(home), contents: `
         export const useSession = () => ({
           agentAddress:'0x'+'1'.repeat(40), agentDeployed:true, credentialCheckReady:true,
           session:{token:'synthetic',via:'email'}, profile:{credential:'oidc'}
         });
         export const SectionShell = ({children}) => children, AgentName = () => null, ConfirmSession = () => null;
-        export const CHAIN = {}, CHAIN_ID = 3432073;
+        export const CHAIN = {}, CHAIN_ID = 3432073, CONTRACTS = {};
+        export const ESTATE_NAME = 'Home', NEW_PERSON_TLD = 'me', whitelabel = {brand:{name:'Home'}};
+        import {useState, useEffect} from 'react';
+        export function useEstateCredentials(token) {
+          const [read, setRead] = useState(null);
+          useEffect(() => { if (token) setRead({kind:'off'}); }, [token]);
+          return {read};
+        }
+        export const usePersonNameRoute = () => 'off', CommonsNameCard = () => null;
+        export const readCredentialAsks = async () => 'off';
+        export const askIsAvailable = () => false;
         export const listPersonRecords = async () => [{record_type:'credential.federated:home'}];
         export const readPersonRecord = async () => { window.unexpectedRead = true; };
         export const libraryBadgeReader = () => async () => {
@@ -42,7 +52,10 @@ test('the person’s other credentials can be empty while a federation credentia
           return window.mode === 'member' ? [{type:'MembershipCredential',hash:'test'}] : [];
         };
         const unused = () => { throw Error('unneeded access'); };
+        export const ReservedCredentials = unused, credentialsDescription='fixture';
         export {unused as readVerifiedEmails, unused as loadImpactProfile, unused as activateInteractionsIfNeeded,
+          unused as signHashFor, unused as matchingSignInEmail, unused as homeScope,
+          unused as approveCredentialAsk, unused as declineCredentialAsk, unused as shownCredentials, unused as verifierHost,
           unused as resolveVia, unused as mailboxGrant, unused as classifiedSignatureVerifier,
           unused as verifyWorkspaceCredential, unused as verifyRelationshipCredential};
       ` }));

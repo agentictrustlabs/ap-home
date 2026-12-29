@@ -1,0 +1,35 @@
+.person-ask { overflow-wrap: anywhere; }
+.person-ask .ask-flyout-h, .person-ask form, .person-ask .ask-flyout-f { flex: none; }
+.person-ask-title { min-width: 0; flex: 1; font-size: .9rem; }
+.person-ask-title .muted, .person-ask small, #person-ask-disclosure {
+  color: var(--color-text-body);
+  font-size: .77rem;
+  line-height: 1.5;
+}
+.person-ask .ask-flyout-body { overscroll-behavior: contain; }
+.person-ask .ask-flyout-body > * { flex: none; }
+.person-ask .ask-msg div { white-space: pre-wrap; }
+.person-ask .ask-msg small { display: block; margin-block: .25rem; }
+.person-ask-start { display: grid; gap: .5rem; font-size: .86rem; }
+.person-ask-start p { margin: 0 0 .5rem; }
+.person-ask-start button {
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  justify-content: flex-start;
+  white-space: normal;
+  color: var(--color-text-primary);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: .65rem;
+  padding: .55rem .8rem;
+}
+.person-ask-start button:hover { background: var(--color-surface-sunken); }
+.person-ask .ask-flyout-f, .person-ask-note { align-items: center; justify-content: flex-end; }
+.person-ask .ask-flyout-f { padding-bottom: max(.8rem,env(safe-area-inset-bottom)); }
+.person-ask .ui-btn { min-height: 40px; }
+.person-ask .person-ask-review { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .8rem; }
+.person-ask textarea.ui-input { min-width: 0; height: auto; font: inherit; font-size: 1rem; padding: .5rem; line-height: 1.3; resize: none; }
+.person-ask-note { display: flex; gap: .35rem; padding: .3rem .8rem; }
+.person-ask-note select { min-width: 0; font-size: 1rem; }
+#person-ask-disclosure { padding: .45rem .8rem; }

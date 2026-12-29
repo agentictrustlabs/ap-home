@@ -22,9 +22,10 @@ function Item({ item, active }: { item: NavItem; active: boolean }) {
   // link at all: an <a> that goes nowhere is a broken link, and `aria-disabled` on a working link lies.
   if (item.disabledReason) {
     return (
-      <span className="nav-item nav-item-blocked" aria-disabled="true" title={item.disabledReason}>
+      <span className="nav-item nav-item-blocked home-unavailable" role="link" aria-disabled="true" aria-description={item.disabledReason} title={item.disabledReason}>
         <item.Icon size={18} />
         <span className="nav-item-label">{item.label}</span>
+        {item.opensPane && <ChevronRightIcon size={16} className="nav-caret-right" aria-hidden />}
       </span>
     );
   }

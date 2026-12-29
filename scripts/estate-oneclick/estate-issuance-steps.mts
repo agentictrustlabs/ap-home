@@ -14,10 +14,11 @@
 // WHAT IS PUBLIC AND WHERE IT IS KEPT. `estates/<id>.issuance.json` (`EstateIssuanceRecord`): key A's id and address,
 // the issuer actor, the callers' validity window, S, and the mailbox receipt key's public half. Every token is in the
 // estate's custody file or a Worker secret; a plan carries digests only.
-import { ESTATE_ISSUER_CREDENTIAL_TYPES, estateIssuerKeyId } from '../../apps/shared/src/estate-issuer-names.ts';
+import { bareBlock } from './estate-membership.mts';
+import { estateIssuerCredentialTypes, estateIssuerKeyId } from '../../apps/shared/src/estate-issuer-names.ts';
 import type { OperatorIssuerPins, StatusKeyPin } from './estate-issuer-steps.mts';
 
-export const ESTATE_ISSUANCE_STEPS = ['issuance-approver', 'issuance-standing', 'mailbox-challenge', 'issuance-workers', 'types-export', 'issuer-pins'] as const;
+export const ESTATE_ISSUANCE_STEPS = ['issuance-approver', 'issuance-standing', 'reserved-standing', 'mailbox-challenge', 'issuance-workers', 'types-export', 'issuer-pins'] as const;
 export type EstateIssuanceStep = (typeof ESTATE_ISSUANCE_STEPS)[number];
 
 /** What each step reads and changes outside this checkout. Printed before the step runs, in a dry run too. */
@@ -26,9 +27,11 @@ export const ESTATE_ISSUANCE_STEP_EFFECTS: Record<EstateIssuanceStep, { reads: s
     changes: 'when missing: ONE secp256k1 key `<id>-issuance-approver` (purpose `issuance-approver:<id>`) and ONE caller `<id>-issuance-approver` allowed that purpose and `EIP712` only, in the estate\'s tenant of the shared key service (creating the key opens the key service\'s temporary egress, then closes it). It mints the caller\'s token into the estate\'s custody file and writes the key id and address to estates/<id>.issuance.json. Nothing on the chain, no Worker.' },
   'issuance-standing': { reads: 'the issuer agent\'s custody epoch and the approved-digest registry on the town chain',
     changes: 'when there is no standing wire, or the one kept has 7 days or less left: estates/<id>.issuance.json gets the new wire, and ONE operation from the issuer agent on the town chain (`approveDigest`, sponsored by the town\'s paymaster, signed through the key service). Otherwise nothing.' },
+  'reserved-standing': { reads: 'the approver Worker\'s settings and the approved-digest registry on the town chain',
+    changes: 'only for a Home listed in apps/shared/src/person-access.ts: ONE operation from the issuer agent (`approveDigest`) for the public grant in estates/<id>.reserved-standing.json, unless it is approved already. The file comes from scripts/plan-reserved-member.mts and is never made here.' },
   'mailbox-challenge': { reads: 'the estate\'s generated Worker settings',
     changes: 'when the receipt key is not recorded: a P-256 key made here and kept only as the Worker\'s secret, with a commitment key; its public half goes to estates/<id>.issuance.json. Then the Worker `<id>-mailbox-challenge` (settings file, secrets, deploy); `MAILBOX_RECEIPT_*` on this estate\'s vault and runtime and one deploy of each; the declaration\'s Home release variable `ESTATE_EMAIL_CREDENTIAL = true` unless it is already declared; the Home\'s `MAILBOX_CHALLENGE` binding, `MAILBOX_RECEIPT_*` and `ESTATE_EMAIL_CREDENTIAL` settings and one Home deploy. Nothing on the chain, nothing in a key service.' },
-  'issuance-workers': { reads: 'estates/<id>.issuance.json, the estate\'s generated Worker settings, the operator\'s public pins',
+  'issuance-workers': { reads: 'estates/<id>.issuance.json, optional reserved standing, the estate\'s generated Worker settings, the operator\'s public pins',
     changes: 'two settings files and two Workers, `<id>-issuance-approver` then `<id>-issuance-authority` (secrets from the custody file, one deploy each); two read tokens in the town\'s chain gateway, one per Worker; the runtime\'s `ESTATE_CREDENTIAL_EVIDENCE` binding, its `CREDENTIAL_EVIDENCE` secret when it holds none, and one runtime deploy. Tokens are minted here into the custody file. Nothing on the chain, nothing in a key service.' },
   'types-export': { reads: 'the estate\'s declared Home origin', changes: 'nothing. It prints types.json.' },
   'issuer-pins': { reads: 'the estate\'s settings, estates/<id>.issuance.json, the operator\'s public pins and the custody file\'s token digests', changes: 'nothing. It prints the operator host\'s configuration blocks.' },
@@ -50,12 +53,12 @@ const point = (j: unknown): j is Jwk => !!j && typeof j === 'object' && Object.k
 
 export const issuanceWorkerNames = (estate: string) => {
   need(ID.test(estate), 'invalid estate id');
-  return { approver: `${estate}-issuance-approver`, authority: `${estate}-issuance-authority`, mailbox: `${estate}-mailbox-challenge` } as const;
+  return { approver: `${estate}-issuance-approver`, authority: `${estate}-issuance-authority`, mailbox: `${estate}-mailbox-challenge`, mailboxGateway: `${estate}-mailbox-gateway` } as const;
 };
 /** The generated settings file of each Worker, beside the templates it is made from. */
 export const issuanceWorkerFiles = (estate: string) => {
   const n = issuanceWorkerNames(estate);
-  return { approver: `apps/agent-runtime/wrangler.${n.approver}.toml`, authority: `apps/agent-runtime/wrangler.${n.authority}.toml`, mailbox: `apps/agent-runtime/wrangler.${n.mailbox}.toml` } as const;
+  return { approver: `apps/agent-runtime/wrangler.${n.approver}.toml`, authority: `apps/agent-runtime/wrangler.${n.authority}.toml`, mailbox: `apps/agent-runtime/wrangler.${n.mailbox}.toml`, mailboxGateway: `apps/agent-runtime/wrangler.${n.mailboxGateway}.toml` } as const;
 };
 /** The custody file's entries these steps mint. Names only. */
 export const ISSUANCE_CUSTODY = {
@@ -66,6 +69,7 @@ export const ISSUANCE_CUSTODY = {
   station: 'ESTATE_STATION_ISSUE_TOKEN',          // authority Worker → the estate station's authority (operator's host)
   approverRpc: 'ISSUANCE_APPROVER_RPC_URL',       // the approver Worker's own chain reader
   authorityRpc: 'ISSUANCE_AUTHORITY_RPC_URL',     // the authority Worker's own chain reader
+  mailboxGateway: 'MAILBOX_CHALLENGE_TOKEN',       // a Home outside Cloudflare → its mailbox gateway
 } as const;
 
 // ── the public record ─────────────────────────────────────────────────────────────────────────────────────
@@ -127,12 +131,18 @@ export function listenerIssuerKeys(operator: Pick<OperatorIssuerPins, 'publicati
 
 export const STANDING_RENEW_SECONDS = 7 * 24 * 60 * 60;
 /** Keep the wire, or make a new one. A kept wire for another approver key or issuer is replaced and said. */
-export function standingWork(record: EstateIssuanceRecord, now: number, want: { approver: string; issuer: string }): { act: 'keep' | 'issue'; why: string } {
+export function standingWork(record: EstateIssuanceRecord, now: number, want: { approver: string; issuer: string;
+  /** The type pairs the wire must cover: the estate's own rows. A wire that covers other types is replaced. */
+  types?: readonly { credentialTypeDigest: string; policyDigest: string }[] }): { act: 'keep' | 'issue'; why: string } {
   const s = record.standing;
   if (!s) return { act: 'issue', why: 'no standing wire is recorded' };
   const delegator = String((s.wire as { wire?: { delegator?: string } }).wire?.delegator ?? '').toLowerCase();
   if (s.approver.toLowerCase() !== want.approver.toLowerCase()) return { act: 'issue', why: 'the recorded wire names another approver key' };
   if (delegator !== want.issuer.toLowerCase()) return { act: 'issue', why: 'the recorded wire is from another issuer agent' };
+  // The wire states its pairs as `definition:policy`, in one JSON list (`requirement.limits.types`).
+  const covered = (s.wire as { requirement?: { limits?: { types?: unknown } } }).requirement?.limits?.types;
+  if (want.types && JSON.stringify((JSON.parse(String(covered ?? '[]')) as string[]).sort()) !== JSON.stringify(want.types.map((t) => `${t.credentialTypeDigest}:${t.policyDigest}`).sort()))
+    return { act: 'issue', why: 'the recorded wire does not cover exactly the credential types this estate issues' };
   const left = s.validUntil - now;
   if (left <= STANDING_RENEW_SECONDS) return { act: 'issue', why: left <= 0 ? 'the recorded wire has expired' : `the recorded wire has ${Math.floor(left / 86_400)} days left` };
   return { act: 'keep', why: `the standing wire runs until ${new Date(s.validUntil * 1000).toISOString()} (${Math.floor(left / 86_400)} days left)` };
@@ -171,6 +181,8 @@ export interface IssuanceFacts {
   /** One per row of the estate's credential type table, with the digests the code checks at issuance. */
   types: readonly IssuanceTypeRow[];
   record: EstateIssuanceRecord;
+  /** Set only by withReservedStanding. Separate from the accredited type list and ordinary grant. */
+  reserved?: { typeId: string; policyDigest: string; standing: { standingHash: string; approver: string }; wire: string };
   evidence: { issuer: string; audience: string };
   /** SHA-256 (hex) of the runtime's issuer token for the authority. */
   issuerCallerSha256: string;
@@ -182,7 +194,7 @@ function joseOf(f: IssuanceFacts) {
   const jose = f.issuer?.facets?.find((x) => x.suite === 'es256-vc-jose');
   need(ADDRESS.test(agent) && f.issuer!.chainId === f.chainId && jose?.akcsKeyId && jose.document.facet.keyId === estateIssuerKeyId(f.estate, 'es256-vc-jose') && point(jose.document.facet.publicKeyJwk),
     'the issuer is not declared yet: run the issuer step first');
-  const want = ESTATE_ISSUER_CREDENTIAL_TYPES['es256-vc-jose'], have = jose!.document.facet.credentialTypes ?? [];
+  const want = estateIssuerCredentialTypes(f.homeOrigin)['es256-vc-jose'], have = jose!.document.facet.credentialTypes ?? [];
   need(have.length === want.length && want.every((t, i) => have[i] === t), 'the issuer\'s vc+jwt facet does not name every credential type: run issuer-types first');
   return { agent, keyId: jose!.document.facet.keyId!, akcsKeyId: jose!.akcsKeyId!, publicKeyJwk: jose!.document.facet.publicKeyJwk as unknown as Jwk };
 }
@@ -206,14 +218,26 @@ function checked(f: IssuanceFacts) {
   return { enforcers, jose, actor, pins, badge, callers: f.record.callers };
 }
 
+/** Append only the separately approved sibling of the existing member row.
+ * The authority has a standing on each row. The signer has a default standing
+ * above the table, with an explicit override only for this additional row. */
+function withReservedRow<T extends { credentialType: string; badge: { policyDigest: string } }>(
+  rows: T[], grant: IssuanceFacts['reserved'],
+) {
+  if (!grant) return rows;
+  const member = rows.find(row => row.credentialType === grant.typeId);
+  need(member, 'the reserved grant must match a member row');
+  return [...rows, { ...member, profile: 'reserved' as const, badge: { ...member.badge, policyDigest: grant.policyDigest }, standing: grant.standing }];
+}
+
 /** `AUTHORITY_CONFIG` (apps/agent-runtime/src/evidence/authority.ts `authorityConfig`): one value, given to the
  *  authority Worker and the approver Worker alike. */
 export function authorityConfigOf(f: IssuanceFacts) {
   const c = checked(f);
   return {
     tenantId: f.tenantId, chainId: f.chainId, issuer: f.evidence.issuer, audience: f.evidence.audience, enforcers: c.enforcers,
-    facets: f.types.map((t) => ({ kind: 'estate-membership' as const, actor: c.actor, subject: c.jose.agent, keyId: c.jose.keyId, akcsKeyId: c.jose.akcsKeyId,
-      credentialType: t.typeId, badge: c.badge(t), standing: c.pins })),
+    facets: withReservedRow(f.types.map((t) => ({ kind: 'estate-membership' as const, actor: c.actor, subject: c.jose.agent, keyId: c.jose.keyId, akcsKeyId: c.jose.akcsKeyId,
+      credentialType: t.typeId, badge: c.badge(t), standing: c.pins })), f.reserved),
     callers: [{ role: 'issuer' as const, actor: c.actor, tokenHash: '0x' + f.issuerCallerSha256, validFrom: c.callers.validFrom, expiresAt: c.callers.expiresAt }],
   };
 }
@@ -241,7 +265,7 @@ export function stationAuthorityOf(f: IssuanceFacts, operator: { issuance: Issua
   const pins = {
     baseUrl: operator.issuance.baseUrl ?? hole('pins.baseUrl', 'the isolated listener, as the station names it'),
     estate: f.estate, chainId: f.chainId, subject: c.jose.agent, actor: c.actor, keyId: c.jose.keyId, enforcers: c.enforcers,
-    types: f.types.map((t) => ({ credentialType: t.typeId, akcsKeyId: c.jose.akcsKeyId, badge: c.badge(t) })),
+    types: withReservedRow(f.types.map((t) => ({ credentialType: t.typeId, akcsKeyId: c.jose.akcsKeyId, badge: c.badge(t) })), f.reserved),
     standing: c.pins,
     ...(f.record.mailbox ? { mailbox: { publicKeyJwk: f.record.mailbox.publicKeyJwk, audience: f.record.mailbox.audience } } : {}),
     evidence: { issuer: f.evidence.issuer, audience: f.evidence.audience,
@@ -356,6 +380,7 @@ export function issuanceWorkerConfigs(f: IssuanceWorkerFacts) {
     { 'replace-estate-approver': names.approver, 'replace-estate-vault': f.vault, 'replace-town-accreditation': f.accreditationService, 'replace-town-finality': f.townFinalityService },
     { AUTHORITY_CONFIG: authorityConfig,
       APPROVER_CALLER: JSON.stringify({ tokenHash: '0x' + f.approverCallerSha256, validFrom: f.record.callers!.validFrom, expiresAt: f.record.callers!.expiresAt }),
+      ...(f.reserved ? { ISSUANCE_RESERVED_STANDING: f.reserved.wire } : {}),
       ISSUANCE_STANDING: JSON.stringify(f.record.standing!.wire), ISSUER: JSON.stringify(f.issuer),
       ACCREDITATION: JSON.stringify({ uid: f.accreditation.uid, chainId: f.accreditation.chainId, rootDigest: f.accreditation.rootDigest }),
       UNIVERSAL_SIGNATURE_VALIDATOR: f.universalSignatureValidator, TOWN_EPOCH: f.townEpoch,
@@ -402,6 +427,18 @@ export function mailboxWorkerConfig(f: MailboxWorkerFacts): string {
     '[[migrations]]', 'tag = "v1"', 'new_sqlite_classes = ["MailboxChallengeDO", "MailboxReceiptLedgerDO"]', '',
   ].join('\n');
 }
+/** The gateway of a Home that is not a Worker: the one public address of the challenge, for that Home's token only. */
+export function mailboxGatewayConfig(estate: string, callerSha256: string): string {
+  const n = issuanceWorkerNames(estate);
+  need(/^[0-9a-f]{64}$/.test(callerSha256), 'the mailbox gateway needs the digest of the Home\'s token');
+  return [
+    `# GENERATED by scripts/estate-oneclick/run.mts --only mailbox-challenge for ${estate}. Do not edit: run the step again.`,
+    '# The mailbox challenge for a Home outside this account: src/evidence/mailbox-gateway.ts. It holds no key and no mail binding.',
+    `name = "${n.mailboxGateway}"`, 'main = "src/evidence/mailbox-gateway-worker.ts"', 'compatibility_date = "2026-09-01"', workerFlags(false),
+    'workers_dev = true', 'preview_urls = false', '', '[vars]', varsBlock({ CALLER_SHA256: callerSha256 }), '',
+    '[[services]]', 'binding = "MAILBOX_CHALLENGE"', `service = "${n.mailbox}"`, '',
+  ].join('\n');
+}
 /** The audience of a mailbox receipt when the operator names none: the estate's own issuance, by name. */
 /**
  * MOVE the authority Worker's settings file between the two arrangements: its one binding for the issuing signature
@@ -425,7 +462,7 @@ export function stageServiceBinding(source: string, estate: string, binding: str
   need(ID.test(estate) && /^[A-Z][A-Z0-9_]*$/.test(binding) && SERVICE.test(service) && (entrypoint === undefined || /^[A-Za-z][A-Za-z0-9]{1,63}$/.test(entrypoint)), 'invalid service binding');
   const want = `[[env.${estate}.services]]\nbinding = "${binding}"\nservice = "${service}"` + (entrypoint ? `\nentrypoint = "${entrypoint}"` : '');
   const bound = source.split(/(?=^\s*\[{1,2}env\.)/m).filter((s) => s.trimStart().startsWith(`[[env.${estate}.`) && new RegExp(`^\\s*binding\\s*=\\s*['"]${binding}['"]`, 'm').test(s));
-  need(bound.length === 0 || (bound.length === 1 && bound[0]!.trim() === want), `the estate already binds ${binding} to something else: remove it, the builder never rewrites a binding`);
+  need(bound.length === 0 || (bound.length === 1 && bareBlock(bound[0]!) === want), `the estate already binds ${binding} to something else: remove it, the builder never rewrites a binding`);
   return bound.length ? source : source.trimEnd() + '\n\n' + want + '\n';
 }
 

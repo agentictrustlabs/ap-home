@@ -15,10 +15,16 @@
 //     (`credential.receive`): a validator's confirmation of the organization's Secretary of State registration. It is
 //     shown ON the registration badge it confirms (same registration number), or alone when that badge is not held.
 
+import { ACCOUNT_EMAIL_HOLDER_RECORD } from '@ap-home/shared/account-email';
+import { ESTATE_CREDENTIAL_TYPE_NAMES } from '@ap-home/shared/estate-credential-types';
+
 export const RELATIONSHIP_CREDENTIAL_PREFIX = 'relationships.credential:' as const;
 export const RELATIONSHIP_REVOCATION_PREFIX = 'relationships.revocation:' as const;
 export const ANONYMOUS_CREDENTIAL_PREFIX = 'credential.anonymous:' as const;
 export const RECEIVED_CREDENTIAL_PREFIX = 'credential.received:' as const;
+const ORGANIZATION_RECEIPT_PREFIX = 'credential.received:organization:';
+/** Records with a card of their own above this list. Only their own ceremony may read them, so this list never asks. */
+const OWN_CARD_RECORDS: ReadonlySet<string> = new Set([ACCOUNT_EMAIL_HOLDER_RECORD, ESTATE_CREDENTIAL_TYPE_NAMES.name.holderRecord]);
 
 /** A second party's confirmation of what a badge states. */
 export interface BadgeValidation {
@@ -28,10 +34,10 @@ export interface BadgeValidation {
   at?: string;
 }
 
-export type BadgeKind = 'relationship' | 'anonymous' | 'w3c';
+export type BadgeKind = 'relationship' | 'anonymous' | 'w3c' | 'account';
 /** verified: signature checked in this read · held: in the vault, not re-checked here · revoked: a revocation is on record
  *  · unverified: a check ran and failed (the reason is on the badge). */
-export type BadgeStatus = 'verified' | 'held' | 'revoked' | 'unverified';
+export type BadgeStatus = 'verified' | 'held' | 'revoked' | 'unverified' | 'stored';
 
 export interface Badge {
   id: string;                 // the record type or library hash it came from — stable, never displayed as the title
@@ -53,7 +59,18 @@ export interface Badge {
 /** Only the record families that can hold a credential — what the page asks the vault to read in full. */
 export function isCredentialRecordType(recordType: string): boolean {
   return recordType.startsWith(RELATIONSHIP_CREDENTIAL_PREFIX) || recordType.startsWith(ANONYMOUS_CREDENTIAL_PREFIX)
-    || recordType.startsWith(RECEIVED_CREDENTIAL_PREFIX);
+    || (recordType.startsWith(RECEIVED_CREDENTIAL_PREFIX) && !recordType.startsWith(ORGANIZATION_RECEIPT_PREFIX) && !OWN_CARD_RECORDS.has(recordType));
+}
+
+/** Spec 470. A private listing identifies a record only. Never fetch its standing
+ * opening or run the registration verifier against it, even for an unknown profile. */
+export function organizationMembershipBadge(recordType: string): Badge | null {
+  if (!recordType.startsWith(ORGANIZATION_RECEIPT_PREFIX) ||
+      !/^(ap-account-v1|ap-sa-v1):0x(?!0{64}$)[a-f0-9]{64}$/.test(recordType.slice(ORGANIZATION_RECEIPT_PREFIX.length))) return null;
+  return {
+    id: recordType, kind: 'account', title: 'Organization membership record', status: 'stored',
+    basis: 'This vault listing has not opened the credential or checked its issuer, signature or current standing.',
+  };
 }
 
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
@@ -170,7 +187,7 @@ export interface ValidatedRegistrationDraft { type: string; statement: string; v
 /** A validated registration the holder's own agent received, as a badge. `checked` is this read's verification of it:
  *  true when the issuer signature and subject held, or the reason they did not. */
 export function receivedBadge(recordType: string, draft: ValidatedRegistrationDraft | null, checked: true | string, receivedAt?: string): Badge | null {
-  if (!recordType.startsWith(RECEIVED_CREDENTIAL_PREFIX)) return null;
+  if (!recordType.startsWith(RECEIVED_CREDENTIAL_PREFIX) || recordType.startsWith(ORGANIZATION_RECEIPT_PREFIX)) return null;
   if (checked !== true || !draft) {
     return { id: recordType, kind: 'w3c', title: 'Validated registration', status: 'unverified',
       basis: `Held, but the check failed: ${checked === true ? 'it could not be read' : checked}.` };

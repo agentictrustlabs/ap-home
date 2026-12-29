@@ -35,18 +35,23 @@ async function coverage(org: Address): Promise<{ adding: string[]; dropping: str
   return { adding: issued.filter((r) => !held.includes(r)), dropping: held.filter((r) => !issued.includes(r)) };
 }
 
+/** Does this session's own credential control `account` on chain? Unanswered is no. */
+export async function sessionCustodiesAccount(account: string, token: string): Promise<boolean> {
+  const c = (await fetch('/connect/custodies', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ account }),
+  }).then((r) => r.json()).catch(() => null)) as { ok?: boolean; custodies?: boolean } | null;
+  return c?.custodies === true;
+}
+
 /** The offer for `org`, or null when there is none to make: a promptless home, a session that does not custody the
  *  organization, or a grant that is not missing a scope. */
 export async function scopeReissueOffer(org: Address, session: { token: string; via: Via }): Promise<ScopeOffer | null> {
   if (!DEVICE_PROMPT.includes(session.via)) return null;
   const cov = await coverage(org);
   if (!cov?.adding.length) return null;
-  const c = (await fetch('/connect/custodies', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` },
-    body: JSON.stringify({ account: org }),
-  }).then((r) => r.json()).catch(() => null)) as { ok?: boolean; custodies?: boolean } | null;
-  if (c?.custodies !== true) return null;
+  if (!(await sessionCustodiesAccount(org, session.token))) return null;
   return { org, via: session.via, ...cov };
 }
 

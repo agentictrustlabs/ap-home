@@ -87,6 +87,7 @@ import type { Delegation, AgenticInvocationProofV1, DataScopeGrant, VaultRecordS
 // Spec 290 §8 — the per-SA hard-budget Durable Object must be exported from the Worker entry so CF can
 // bind it. demo-mcp hosts + enforces its own (it is the authority point — it has the verified principal).
 export { AuthorityReads } from './authority-reads';
+export { HomePrivateAgentVault } from './private-agent-storage.js';
 export { SmartAgentBudgetDO } from '@agenticprimitives/rate-control-cloudflare';
 import { demoEntitlementResolver, ledgerEntitlementResolver, buildOrgEntitlement, groupActorKey, writeOwnedGroupRoster } from './entitlements';
 import { buildReceiptsConfig } from './receipts';

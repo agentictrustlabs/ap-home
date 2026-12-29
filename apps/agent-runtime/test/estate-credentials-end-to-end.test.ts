@@ -53,7 +53,7 @@ import { mapStorage } from './helpers/object-storage';
 import { townChain, type TownWorker } from './helpers/town-chain-fake';
 import { custodyAtVerifiedHead, operatorChain } from '../src/evidence/operator-chain';
 import {
-  ESTATE_CREDENTIAL_TYPES, ESTATE_VC_FACET_CREDENTIAL_TYPES, type EstateCredentialTypeRow, type VerifyMailboxReceipt,
+  ESTATE_CREDENTIAL_TYPES, estateVcFacetCredentialTypes, type EstateCredentialTypeRow, type VerifyMailboxReceipt,
 } from '../src/estate-credential-types';
 import type { EstateCredentialResults, MembershipExport, MembershipView } from '@ap-home/shared/estate-membership';
 
@@ -88,7 +88,7 @@ afterEach(() => { vi.useRealTimers(); });
 /** `town`: the approver, the authority and the station read a stand-in chain through their real readers, in place of
  *  each party's injected answers. `wait` runs before each answer from another party, by who answers. */
 type Hop = 'chain' | 'vault' | 'accreditation' | 'approver-key' | 'station';
-async function world(options: { mailbox?: boolean; town?: boolean; wait?: (hop: Hop) => Promise<void> } = {}) {
+async function world(options: { runtimeName?: string; mailbox?: boolean; town?: boolean; wait?: (hop: Hop) => Promise<void> } = {}) {
   const hop = async (name: Hop) => { await options.wait?.(name); };
   const { vault, sqlite } = sqliteVault();
   let time = 1_800_000_000_000;
@@ -119,7 +119,7 @@ async function world(options: { mailbox?: boolean; town?: boolean; wait?: (hop: 
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', keys.publicKey) as { kty: 'EC'; crv: 'P-256'; x: string; y: string };
   const publicKeyJwk = { kty, crv, x, y };
-  const facet: VcJwtIssuerFacet = { subjectAgent: owner, keyId: facets[0], suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES] } as never;
+  const facet: VcJwtIssuerFacet = { subjectAgent: owner, keyId: facets[0], suite: 'es256-vc-jose', publicKeyJwk, credentialTypes: [...estateVcFacetCredentialTypes(undefined)] } as never;
   const signer: IssueVcJwtOptions['signer'] = { alg: 'ES256',
     sign: async (bytes) => new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, bytes as BufferSource)) };
 
@@ -260,10 +260,11 @@ async function world(options: { mailbox?: boolean; town?: boolean; wait?: (hop: 
     signed.push(Object.values(ESTATE_CREDENTIAL_TYPES).find((r) => r.typeId === order.credentialType)!.key);
     return out;
   });
-  const runtime = createMembershipIssuer({ settings, now: () => time, harness, facet: async () => facet, sign });
+  const runtime = createMembershipIssuer({ settings: { ...settings, estateName: options.runtimeName ?? settings.estateName },
+    now: () => time, harness, facet: async () => facet, sign });
 
   // The holder's side: the Home's own verifier per row, and her vault as a map of record key → record.
-  const listFacet = { ...facet, credentialTypes: [...ESTATE_VC_FACET_CREDENTIAL_TYPES, 'BitstringStatusListCredential'] } as VcJwtIssuerFacet;
+  const listFacet = { ...facet, credentialTypes: [...estateVcFacetCredentialTypes(undefined), 'BitstringStatusListCredential'] } as VcJwtIssuerFacet;
   const iso = (s: number) => new Date(time + s * 1000).toISOString();
   const accreditedFor: string[] = [];
   const credentialCheck = (row: EstateCredentialTypeRow) => createEstateCredentialVerifier(row, {
@@ -291,6 +292,20 @@ async function world(options: { mailbox?: boolean; town?: boolean; wait?: (hop: 
 }
 
 describe.runIf(sqliteAvailable)('the estate’s two credential types through one issuance path', () => {
+  it('refuses an Open Badge rebuilt with the estate ID in place of the approved name, while email still verifies', async () => {
+    const w = await world({ runtimeName: settings.estate });
+    try {
+      await w.host.publication.tick();
+      const receipt = w.confirm('alice', 'eip155:41:' + member);
+      const out = await w.results({ action: 'connect', types: ['member', 'email'], receipt });
+      expect(out.member).toMatchObject({ held: false });
+      expect(out.email).toMatchObject({ held: true, standing: 'valid' });
+      expect(w.records.has(member + ' credential.membership:home')).toBe(false);
+      const index = w.sign.mock.calls.findIndex(([order]) => order.credentialType === 'urn:ap:EstateMembership');
+      await expect(w.sign.mock.results[index]!.value).rejects.toThrow('estate_badge_changed');
+    } finally { w.close(); }
+  });
+
   it('issues, delivers, verifies and keeps Email Verified under its own record, beside Estate Member under its own', async () => {
     const w = await world();
     await w.host.publication.tick();

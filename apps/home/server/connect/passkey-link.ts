@@ -7,6 +7,7 @@
 // Gated twice, so it only indexes a REAL, owner-authorized custodian: (1) the Bearer session must control
 // `agent`; (2) `agent` must ACTUALLY hold the passkey on-chain (AgentAccountClient.hasPasskey). The facet
 // is asserted-grade evidence; the login path re-verifies hasPasskey + ERC-1271 PoP before issuing.
+import { custodyChangeGuard } from '../_lib/custody-change';
 import { HomeAccountClient } from '../../src/lib/estate-account-client';
 import { importJwks } from '@agenticprimitives/connect';
 import { verifySession } from '../_lib/home-session';
@@ -45,6 +46,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   }
 
   // (2) On-chain gate: the agent must actually hold this passkey (owner-authorized custodian, mined).
+  const refused = await custodyChangeGuard(env, v.session.sub);
+  if (refused) return refused;
   const accounts = new HomeAccountClient({
     rpcUrl: (env.RPC_URL || DEFAULT_RPC_URL), chainId: CHAIN_ID, entryPoint: CONTRACTS.entryPoint, factory: CONTRACTS.agentAccountFactory,
   });

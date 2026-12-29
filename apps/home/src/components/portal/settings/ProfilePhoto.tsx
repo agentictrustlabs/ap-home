@@ -1,13 +1,14 @@
 'use client';
-// THE PROFILE PHOTO — a picture of you, held in your own vault profile (`contact.photo`). Choosing one saves it at
-// once (only the photo changes in the record); every avatar of yours on the page follows. Shown to you across this
-// Home; no app receives it through a profile grant.
+// The photo lives in contact.photo. A deployed Home saves this field immediately.
+// Before deployment, the owner saves it with the other fields and the record revision.
 import { useRef, useState } from 'react';
 import { Avatar } from '../chat/Avatar';
 import { fileToAvatarDataUrl } from '../../../lib/avatar-store';
 import { setOwnPhoto } from '../chat/use-avatar';
 
-export function ProfilePhoto({ address, name, photo, onChange }: {
+export function ProfilePhoto({ address, name, photo, onChange, stageOnly }: {
+  /** Before deployment, save with the edited document and its revision. */
+  stageOnly?: boolean;
   address: string;
   name: string;
   photo: string | null;
@@ -21,7 +22,7 @@ export function ProfilePhoto({ address, name, photo, onChange }: {
   const save = async (next: string | null) => {
     setBusy(next ? 'saving' : 'removing'); setError(null);
     try {
-      await setOwnPhoto(address, next);
+      if (!stageOnly) await setOwnPhoto(address, next);
       onChange(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Your photo could not be saved. Nothing was changed.');
@@ -54,7 +55,8 @@ export function ProfilePhoto({ address, name, photo, onChange }: {
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void pick(f); e.target.value = ''; }} />
       </div>
       {error && <p role="alert" style={{ color: 'var(--color-danger)', fontSize: '0.8rem', margin: '0.4rem 0 0' }}>{error}</p>}
-      <div className="settings-field__help">Shown beside your name across your Home. Saved to your encrypted vault as soon as you choose it.</div>
+      <div className="settings-field__help">{stageOnly ? 'Choose Save to keep your photo with the rest of your profile.' :
+        'Shown beside your name across your Home. Saved to your encrypted vault as soon as you choose it.'}</div>
     </div>
   );
 }

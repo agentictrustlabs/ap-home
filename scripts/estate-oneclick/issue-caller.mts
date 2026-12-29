@@ -2,7 +2,7 @@
 // custody, publishing callers, owner packages or the normal runtime grant.
 import { createAkcsEs256Signer, loadSecret, staticTokenProvider } from '@agenticprimitives/key-custody';
 import { parseEstateIssuer, estateIssuerKeyId, estateIssuerKeyName } from '../../apps/shared/src/estate-issuer.ts';
-import { ESTATE_VC_FACET_CREDENTIAL_TYPES } from '../../apps/shared/src/estate-credential-types.ts';
+import { estateVcFacetCredentialTypes } from '../../apps/shared/src/estate-credential-types.ts';
 import { ID_RE, RESERVED_IDS } from './declaration.mts';
 import { commands, operatorCmd, type CvmRun } from './kms.mts';
 import type { TownProfile } from './town.mts';
@@ -106,7 +106,7 @@ export function issueRuntime(p: IssueTarget, etag: string, bindings: Binding[], 
     entries?.length === 1 && entry?.suite === suite && entry.akcsKeyId === p.keyId &&
     hash.test(entry.attestation.toLowerCase()) && facet?.keyId === purpose &&
     // The published facet signs every type of the estate's table: one anchored facet covers them all.
-    Array.isArray(facet.credentialTypes) && ESTATE_VC_FACET_CREDENTIAL_TYPES.every(type => facet.credentialTypes.includes(type)) &&
+    Array.isArray(facet.credentialTypes) && estateVcFacetCredentialTypes(plain('BROKER_ISS')).every(type => facet.credentialTypes.includes(type)) &&
     facet.publicKeyJwk?.kty === 'EC' && facet.publicKeyJwk.crv === 'P-256' &&
     !('d' in facet.publicKeyJwk), 'Check the published Connect membership facet and vault status.');
   const {x,y} = facet.publicKeyJwk;

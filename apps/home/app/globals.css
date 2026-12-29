@@ -1901,3 +1901,24 @@ input:not([type=checkbox]):not([type=radio]), select, textarea { border-color: v
 .published-body ul, .published-body ol { margin: 0 0 1em; padding-left: 1.4rem; }
 .published-body pre { overflow: auto; padding: .7rem; background: var(--color-surface-sunken); border-radius: 8px; font-size: .85rem; }
 .published-body img { max-width: 100%; }
+
+/* Unavailable actions keep their original place, dimensions and accessible
+   name. No target or click handler is attached to an unavailable action. */
+.home-unavailable,
+.home-unavailable:is(:disabled, [aria-disabled=true]):hover {
+  color: var(--color-text-muted, #68717b) !important;
+  filter: grayscale(1);
+  opacity: .72;
+  cursor: not-allowed !important;
+  box-shadow: none;
+}
+.home-unavailable:is(.nav-item, .bottomnav-tab, .identity-popover-item):hover {
+  background: transparent;
+}
+button.home-unavailable:is(.btn-primary, .portal-ask-btn, .ui-btn--primary) {
+  background: var(--color-surface-sunken, #edf0f2) !important;
+  border-color: var(--color-border, #d7dce0);
+}
+.person-records .ui-kv dd, .person-records .ui-card { overflow-wrap: anywhere; }
+.person-records .ui-card label { display: block; margin-bottom: var(--sp-3); }
+.person-records .ui-card label > .ui-input { display: block; margin-top: var(--sp-1); }

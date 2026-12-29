@@ -271,6 +271,10 @@ describe('everything else', () => {
     await publish(); chainDown = true;
     for (const r of await all()) expect(r).toEqual({ status: 503, type: 'application/json', body: '{"error":"unavailable"}' });
   });
+  it('nobody is a person at `www`, whoever holds that name', async () => {
+    const { webLabel } = await import('../src/agent-web-identity');
+    expect([webLabel('www.zone.example', 'zone.example'), webLabel('ana.zone.example', 'zone.example')]).toEqual([null, 'ana']);
+  });
   it('an estate that names no zone has none of this', async () => {
     const off = { AGENT_WEB_ZONE: undefined };
     expect(await answer(await toRuntime(`/agent-web/${HOST}/did.json`, {}, off))).toEqual(NONE);

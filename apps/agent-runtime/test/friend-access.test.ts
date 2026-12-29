@@ -22,7 +22,7 @@ vi.mock('../src/custody-oidc.js', async importOriginal => ({
 
 function setup() {
   const stores = new Map<string, Map<string,unknown>>();
-  const env = {ESTATE_ID:'faithnet', PRESENCE:{
+  const env = {ESTATE_ID:'faithnet', CHAIN_ID:'34348', PRESENCE:{
     idFromName:(id:string) => id,
     get:(id:string) => {
       if (!stores.has(id)) stores.set(id,new Map());

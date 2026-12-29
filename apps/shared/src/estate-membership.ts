@@ -27,6 +27,8 @@ export interface MembershipView {
   issuer?: string;
   validFrom?: string;
   validUntil?: string;
+  /** Name Registered only: the name the credential states. */
+  name?: string;
 }
 
 /** What the person's Home may ask of the membership ceremony (`POST /session/estate-membership`).

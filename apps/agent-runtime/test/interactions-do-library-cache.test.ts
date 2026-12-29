@@ -13,7 +13,7 @@ import { buildVaultRecordScopeCaveat } from '@agenticprimitives/delegation';
 const PERSON = '0x1111111111111111111111111111111111111111';
 const MARKER = 'test-internal-marker';
 
-function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknown) {
+function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknown, estate = 'test-estate') {
   const records = new Map<string, unknown>();
   const reads: string[] = [];
   const batches: string[][] = [];
@@ -52,7 +52,7 @@ function world(grantState = 'legacy', readResult?: unknown, batchResult?: unknow
   const m = new Map<string, unknown>([['state', grantState === 'absent' ? {} : {grant}]]);
   const obj = new InteractionsDO(
     { storage: { async get(k: string) { return m.get(k); }, async put(k: string, v: unknown) { m.set(k, v); }, async delete(k: string) { m.delete(k); } } } as never,
-    { RPC_URL: 'https://rpc.test', CHAIN_ID: '84532', ESTATE_ID: 'test-estate', MCP_URL: 'https://mcp.test', A2A_INTERNAL_MARKER: MARKER } as never,
+    { RPC_URL: 'https://rpc.test', CHAIN_ID: '84532', ESTATE_ID: estate, MCP_URL: 'https://mcp.test', A2A_INTERNAL_MARKER: MARKER } as never,
     deps,
   );
   const op = async (name: string, body: Record<string, unknown>) =>
@@ -202,6 +202,12 @@ describe("the estate's credential records in one vault read", () => {
     expect(await read(w)).toEqual({ ok: true, estateCredentials: true, records: { [MEMBER]: { ok: true, data: member }, [EMAIL]: { ok: true, data: null } } });
     expect(w.batches).toEqual([[MEMBER, EMAIL]]);
     expect(w.reads).toEqual([]);
+  });
+  it('reads the name record too, in the same call, only on an estate that attests its registry\'s names', async () => {
+    const w = world('email', undefined, undefined, 'faithnet');
+    const NAME = 'credential.received:estate-name';
+    expect((await read(w)).records).toEqual({ [MEMBER]: { ok: true, data: null }, [EMAIL]: { ok: true, data: null }, [NAME]: { ok: true, data: null } });
+    expect(w.batches).toEqual([[MEMBER, EMAIL, NAME]]);
   });
   it('a row the grant does not carry asks for renewal and is not sent to the vault; the other row is still served', async () => {
     const w = world('current');   // carries the member record only

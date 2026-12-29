@@ -7,7 +7,7 @@ import type { Display, JourneyView } from '@ap-home/shared/federated-home';
 
 export type CredentialCardKey = 'estate-member' | 'email-verified' | 'name-registered';
 /** The card's state, as the `data-state` hook carries it. */
-export type CredentialCardState = 'issued' | 'pending' | 'publishing' | 'needs-action' | 'suspended' | 'revoked' | 'unknown' | 'checking';
+export type CredentialCardState = 'issued' | 'issuer-offline' | 'pending' | 'publishing' | 'needs-action' | 'suspended' | 'revoked' | 'unknown' | 'checking';
 export type CredentialCardTone = 'ok' | 'info' | 'warn' | 'danger' | 'neutral';
 
 export interface CredentialCard {
@@ -40,7 +40,7 @@ export const FEDERATION_ISSUER = 'the federation';
 const STATE_WORDS: Record<CredentialCardState, [string, CredentialCardTone]> = {
   issued: ['Issued', 'ok'], pending: ['Being issued…', 'info'], publishing: ['Issued, being published', 'info'], 'needs-action': ['Needs action', 'warn'],
   suspended: ['Suspended', 'warn'], revoked: ['Revoked', 'danger'], unknown: ['Could not be checked', 'neutral'],
-  checking: ['Checking…', 'neutral'],
+  'issuer-offline': ['Issuance unavailable', 'neutral'], checking: ['Checking…', 'neutral'],
 };
 const DAY = new Intl.DateTimeFormat('en', { dateStyle: 'long', timeZone: 'UTC' });
 /** "December 25, 2027", or null for a time that cannot be read. */
@@ -65,7 +65,7 @@ const BLOCKED: Record<EstateBlock, string> = {
  * `view` is null when the read gave none; `block` says the whole read was refused.
  */
 function estateCard(key: CredentialCardKey, title: string, view: MembershipView | null, estate: string, block: EstateBlock | null, what: {
-  says: string; pending: string; publishing: string; none: string; expired: string; check?: string;
+  says: string; pending: string; publishing: string; none: string; expired: string; check?: string; issuanceUnavailable?: boolean;
 }): CredentialCard {
   const by = `Issued by ${estate}`;
   if (block || !view) return card(key, title, what.says, 'unknown', { lines: [BLOCKED[block ?? 'unavailable']] });
@@ -77,6 +77,10 @@ function estateCard(key: CredentialCardKey, title: string, view: MembershipView 
   // not held, not shown as valid, and cannot be downloaded or used until it arrives.
   if (view.pending && !view.held && view.signed) return card(key, title, what.says, 'publishing', { issuedBy: by, lines: [what.publishing] });
   if (view.pending && !view.held) return card(key, title, what.says, 'pending', { issuedBy: by, lines: [what.pending] });
+  if (what.issuanceUnavailable && !view.held && !view.standing)
+    return card(key, title, what.says, 'issuer-offline', { lines: [
+      'Your vault has no copy of this credential. The estate needs to finish setting up its issuer. Signing in again will not issue it.',
+    ] });
   if (!view.held && !view.standing) return card(key, title, what.says, 'needs-action', { lines: [what.none] });
   if (view.standing === 'expired')
     return card(key, title, what.says, 'needs-action', { issuedBy: by, lines: [`${until ? `This ended on ${until}` : 'This has ended'}. ${what.expired}`] });
@@ -88,8 +92,9 @@ function estateCard(key: CredentialCardKey, title: string, view: MembershipView 
     lines: [view.held ? `${estate}’s public record could not be checked just now. This is not treated as valid until it can be.` : BLOCKED.unavailable] });
 }
 
-export function estateMemberCard(view: MembershipView | null, estate: string, block: EstateBlock | null = null): CredentialCard {
+export function estateMemberCard(view: MembershipView | null, estate: string, block: EstateBlock | null = null, issuanceUnavailable = false): CredentialCard {
   return estateCard('estate-member', 'Estate Member', view, estate, block, {
+    issuanceUnavailable,
     says: `You are a member of ${estate}.`,
     pending: `${estate} is checking and signing this now. This page checks again by itself.`,
     publishing: `${estate} has signed this. It is yours to use once ${estate}’s public record of it is confirmed, usually within a minute or two. This page checks again by itself.`,
@@ -99,14 +104,27 @@ export function estateMemberCard(view: MembershipView | null, estate: string, bl
 }
 
 /** Email Verified as this estate observed it. `emailOffered` false is the caller's case: see `federationEmailCard`. */
-export function estateEmailCard(view: MembershipView | null, estate: string, block: EstateBlock | null = null): CredentialCard {
+export function estateEmailCard(view: MembershipView | null, estate: string, block: EstateBlock | null = null, issuanceUnavailable = false): CredentialCard {
   return estateCard('email-verified', 'Email Verified', view, estate, block, {
+    issuanceUnavailable,
     says: 'You control an email address. The credential does not contain the address.',
     pending: `${estate} is checking and signing this now. This page checks again by itself.`,
     publishing: `${estate} has signed this. It is yours to use once ${estate}’s public record of it is confirmed, usually within a minute or two. This page checks again by itself.`,
     none: 'Your sign-in did not include an email code in the last five minutes. Verify your email to get this.',
     expired: 'Verify your email to get a new one.',
     check: 'Checked by this estate when you signed in.',
+  });
+}
+
+/** Name Registered where the estate attests its own chain's registry. `agentName` is the name the agent goes by now. */
+export function estateNameCard(view: MembershipView, estate: string, agentName?: string): CredentialCard {
+  const name = view.name ?? agentName;
+  return estateCard('name-registered', 'Name Registered', view, estate, null, {
+    says: name ? `Your agent owns the name ${name}.` : 'This credential confirms that your agent owns its name.',
+    pending: `${estate} is checking and signing this now. This page checks again by itself.`,
+    publishing: `${estate} has signed this. It is yours to use once ${estate}’s public record of it is confirmed, usually within a minute or two. This page checks again by itself.`,
+    none: agentName ? `${estate} has not issued this yet. You can ask again.` : 'Choose a name for your agent to get this.',
+    expired: 'Ask again to get a new one.',
   });
 }
 
@@ -147,12 +165,17 @@ export function independentEmailLine(view: JourneyView | null): string | null {
  * `working` is true while this page is confirming a name with the issuer. `available` false means this Home
  * cannot ask the naming issuer at all.
  */
-export function nameRegisteredCard(view: JourneyView | null, o: { name?: string | undefined; working?: boolean; available?: boolean; loading?: boolean } = {}): CredentialCard {
-  const named = view?.purchase?.quote.name ?? view?.enrolment?.name ?? o.name;
-  const says = named ? `Your agent owns ${named} on AP Commons.` : 'Your agent owns a .me name on AP Commons.';
+export function nameRegisteredCard(view: JourneyView | null, o: { name?: string | undefined; claimedName?: string | undefined; working?: boolean; available?: boolean; loading?: boolean } = {}): CredentialCard {
+  const recorded = view?.enrolment?.name ?? view?.purchase?.quote.name;
+  const named = recorded ?? o.claimedName ?? o.name;
+  const confirmed = view?.name === 'valid' ? recorded ?? o.claimedName : o.claimedName;
+  const says = confirmed ? `Your agent owns ${confirmed} on AP Commons.` : 'This credential confirms ownership of a .me name on AP Commons.';
   const by = `Issued by ${NAME_ISSUER}`;
   const k = 'name-registered', title = 'Name Registered';
-  if (o.available === false) return card(k, title, says, 'unknown', { lines: ['Name Registered is not available on this Home.'] });
+  if (o.available === false) return card(k, title, says, 'issuer-offline', {
+    lines: [confirmed ? 'Your registration is complete. This Home cannot request the credential yet. You do not need to register again.'
+      : 'This Home cannot request the credential yet. You can check your registration in Naming.'],
+  });
   if (!view && o.loading) return card(k, title, says, 'checking');
   if (!view) return card(k, title, says, 'unknown', { lines: [BLOCKED.unavailable] });
   const until = credentialDay(view.nameValidUntil);

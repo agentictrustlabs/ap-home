@@ -15,7 +15,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   evidencePlaintextForbidden, FORBIDDEN_SECRETS, POSTURE, demoSettingFindings, runtimeSettingFindings, REQUIRED_KEY_IDS, REQUIRED_SECRETS,
-  deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
+  deploymentRecord, deriveVars, isTownBaseline, textBindingFinding, rawWranglerVars, readDeclarations, sameList, townVarsFromDeployment, wranglerVars,
   deployedHomeSettingFindings, vaultSettingFindings, deriveVaultVars, deriveVaultStage, VAULT_DECLARED_SETTINGS,
   auditArchiveFindings, deriveAuditRetentionVar, wranglerR2Bucket, AUDIT_ARCHIVE_BINDING,
   runtimeAuditArchiveFindings, wranglerEnvHas, RUNTIME_AUDIT_CHAIN_BINDING, RUNTIME_AUDIT_RETENTION_CRON,
@@ -113,7 +113,7 @@ for (const d of decls) {
   // with `BadArgsLength`). A pin that does not carry the chain's record yet is SAID, not passed.
   const { file, record } = deploymentRecord(d);
   if (!record) {
-    console.warn(`! ${d.id}: ${file} is not in the pinned @agenticprimitives/contracts — CHAIN_ID ${runtime.CHAIN_ID ?? '<unset>'} / CONTRACTS_GENERATION ${runtime.CONTRACTS_GENERATION ?? '<unset>'} are UNVERIFIED (bump the pin to a release that carries the record)`);
+    console.warn(`! ${d.id}: ${file} is missing from the deployment records — CHAIN_ID ${runtime.CHAIN_ID ?? '<unset>'} / CONTRACTS_GENERATION ${runtime.CONTRACTS_GENERATION ?? '<unset>'} are UNVERIFIED (supply the verified town record)`);
   } else {
     const { vars: fromRecord } = townVarsFromDeployment(record);
     for (const k of ['CHAIN_ID', 'CONTRACTS_GENERATION'] as const) {
@@ -201,7 +201,14 @@ for (const d of decls) {
   }
   // An estate that declares an issuer carries the runtime sender's pins (public; written by the issuer-host step).
   // Without a declared issuer the same row is a setting nobody classified.
-  const issuerVars = (d as { issuer?: unknown }).issuer ? ['ISSUER_SENDER'] : [];
+  const issuerVars = (d as { issuer?: unknown }).issuer ? ['ISSUER_SENDER', 'ESTATE_NAME'] : [];
+  if (issuerVars.length && vault.ESTATE_ISSUER_HOST) {
+    const name = runtime.ESTATE_NAME ?? d.id;
+    let approvedName: unknown;
+    try { approvedName = JSON.parse(vault.ESTATE_ISSUER_HOST).estateName; } catch { /* report drift without printing the pins */ }
+    if (!name || name.trim() !== name || name !== approvedName)
+      add(d.id, 'derived', 'ESTATE_NAME', 'the runtime and vault would build different membership badges. Check the issuer-host configuration');
+  }
   if (issuerVars.length && !runtime.ISSUER_SENDER) add(d.id, 'derived', 'ISSUER_SENDER', 'the estate declares an issuer and the runtime has no sender pins: run the builder with --only issuer-host');
   const known = new Set([...Object.keys(deriveVars(d)), ...Object.keys(POSTURE), ...REQUIRED_KEY_IDS, ...Object.keys(d.extras ?? {}), ...Object.keys(releaseVars), ...issuerVars]);
   for (const k of Object.keys(runtime)) {
@@ -236,7 +243,7 @@ for (const d of decls) {
   }
   // Cloudflare's 128 text bindings, vars and secrets together — counted exactly when the secrets were read.
   {
-    const vars = Object.keys(runtime).length, secrets = secretNames?.length ?? REQUIRED_SECRETS.length;
+    const vars = Object.keys(rawWranglerVars(RUNTIME_TOML, d.id)).length, secrets = secretNames?.length ?? REQUIRED_SECRETS.length;
     const f = textBindingFinding(vars, secrets, !!secretNames);
     if (!f) console.log(`  text bindings: ${vars} var(s) + ${secrets} secret(s)${secretNames ? '' : ' (required only)'} = ${vars + secrets} of 128`);
     else if (f.level === 'warn') console.warn(`! ${d.id}: text bindings WARN — ${f.detail}`);

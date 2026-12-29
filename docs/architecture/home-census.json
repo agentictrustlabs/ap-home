@@ -51,7 +51,8 @@
         "move",
         "(portal)/security/sign-in",
         "connect/email/unlink",
-        "connect/phone/unlink"
+        "connect/phone/unlink",
+        "private-agent"
       ],
       "tests": [
         "apps/home/src/context/session-restore.test.ts",
@@ -1448,7 +1449,8 @@
       ],
       "routes": [
         "(portal)/credentials",
-        "(portal)/org/[org]/credentials"
+        "(portal)/org/[org]/credentials",
+        "(portal)/credential-review"
       ]
     }
   ]

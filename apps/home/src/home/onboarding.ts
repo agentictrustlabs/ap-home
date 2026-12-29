@@ -6,8 +6,12 @@
 // (this device), a wallet (SIWE/EOA custodian), or Google (a per-subject KMS-derived custodian
 // the server signs with — see spec 235). The operations are via-parameterized so the journey
 // branches on the chosen credential.
-import { PREVIOUS_GENERATION } from '../lib/chain';
-import { rememberAppRequest } from '../lib/app-request';
+import { OWNER_CHOOSES_HOME_ROUTE } from '../lib/home-routing';
+import { CHAIN, CHAIN_ID, CONTRACTS, DEFAULT_RPC_URL, MOVED_CONTRACTS, PREVIOUS_GENERATION, PREVIOUS_PERMISSIONS } from '../lib/chain';
+import { createPublicClient, http } from 'viem';
+import { accepted, stillGiven, underCurrentContracts, type PermissionReader } from '../lib/renewed-permission';
+import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
+import { rememberAppRequest, takeAppRequestReturn } from '../lib/app-request';
 import { sessionField } from '../lib/home-session';
 import { assignDefaultArchetype } from './default-archetype';
 import { playbookBeingBorn } from './ensure-playbook';
@@ -145,7 +149,12 @@ export async function createHomeKey(name: string): Promise<DemoPasskey> {
  * can offer it — the SA itself is derived from the Google identity, not the name. Used by both the
  * entry screen and the onboarding journey, so it lives here (no component cycle).
  */
-export function continueWithGoogle(preferredName?: string, enrollStashJson?: string): void {
+export function continueWithGoogle(preferredName?: string, enrollStashJson?: string, personal = false): void {
+  if (personal) {
+    if (preferredName || enrollStashJson || window.location.href !== window.location.origin + '/') return;
+    takeAppRequestReturn();
+    sessionStorage.removeItem('pendingHomeName');
+  }
   try {
     if (preferredName) sessionStorage.setItem('pendingHomeName', preferredName);
     // Relying-app enrollment stashes its request here so the post-redirect resume can finish +
@@ -155,7 +164,7 @@ export function continueWithGoogle(preferredName?: string, enrollStashJson?: str
     /* storage blocked — the secure-home step will just ask for a name */
   }
   rememberAppRequest();
-  startGoogleSignIn(AUD, window.location.origin + '/');
+  startGoogleSignIn(AUD, window.location.origin + '/', undefined, personal);
 }
 
 /** Begin YouVersion sign-in for the Personal Home — identical to {@link continueWithGoogle} (full-page
@@ -433,7 +442,7 @@ async function bornWithPlaybook(agent: string, auth?: Auth): Promise<boolean> {
  * declared leaves the agent saying nothing, which readers already treat as "unknown", never as a default.
  */
 export async function declareEstateIfConfigured(agent: Address, via: Via, auth?: Auth): Promise<void> {
-  if (!ESTATE_NAME) return; // this Home declares no estate; a reader is told so rather than guessing
+  if (OWNER_CHOOSES_HOME_ROUTE || !ESTATE_NAME) return; // this Home declares no estate; a reader is told so rather than guessing
   try {
     const signHash = await signHashFor(via, agent, auth);
     const r = await declareEstate(agent, ESTATE_NAME, signHash);
@@ -517,7 +526,9 @@ export async function secureHome(
  * FREE. The member is name-free after onboarding and claims a public handle LATER, by choice, via
  * the portal's ClaimPublicNameCard (`claimName`). Returns a home with an empty `name`.
  */
-export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
+export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?: Via;
+  /** Upgrade the explicitly chosen private email agent. Never claim a name from a previous visit. */
+  reservedEmailAgent?: Address; /** The caller stays on this page: a new agent's playbook may land after the session opens. */ playbookLater?: boolean;
   /** The caller stays on this page and opens the session next: a new agent's vault key and grant may land after that. The
    *  session waits for them (`personPlanesComing`) before anything reads or writes her vault. */ planesLater?: boolean } = {}): Promise<Result<{ home: Home }>> {
   if (!auth?.token) return { ok: false, error: 'no custody session' };
@@ -526,7 +537,9 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
   let created = false;
   const out = await secureHomeGoogleNoName(auth.token, undefined, () => { created = true; void beginEstateCredentials(auth.token); });
   if (!out.ok) return { ok: false, error: out.error };
-  const via = opts.claimPendingNameVia ?? 'google';
+  if (opts.reservedEmailAgent && out.agent.toLowerCase() !== opts.reservedEmailAgent.toLowerCase())
+    return { ok: false, error: 'The deployed address differs from the chosen agent.' };
+  const via = opts.reservedEmailAgent ? 'email' : opts.claimPendingNameVia ?? 'google';
   // Beside the name claim below: the planes are signed statements, not the account's transactions.
   const planes = created ? setUpNewPerson(out.agent, via, auth) : null;
   // OPT-IN (email/phone cards only — the Google flows consume `pendingHomeName` themselves): a member
@@ -534,7 +547,7 @@ export async function secureHomeNoName(auth?: Auth, opts: { claimPendingNameVia?
   // like the Google redirect does) gets it claimed here — KMS-signed, zero prompts. Without this the
   // chosen name was silently dropped and the home came out nameless (rich-phone3, 2026-07-10).
   let claimed = '';
-  if (opts.claimPendingNameVia) {
+  if (!opts.reservedEmailAgent && opts.claimPendingNameVia) {
     try {
       const pending = sessionStorage.getItem('pendingHomeName');
       if (pending) {
@@ -1989,6 +2002,31 @@ export async function refreshStewardedGrantCoverage(input: {
   return { checked: orgs.map((o) => o.agent), failed };
 }
 
+/** What the person and an agent they look after allow each other, signed again where it names contracts that were
+ *  replaced (`renewed-permission.ts`), and saved to the person's own record. Returns how many were renewed. */
+export async function renewLinkPermissions(row: { agent: Address; stewardshipDelegation?: unknown; membershipDelegation?: unknown }, person: Address, token: string,
+  sign: (giver: Address) => Promise<(hash: Hex) => Promise<Hex>>, base = '', rpcUrl = DEFAULT_RPC_URL): Promise<number> {
+  if (!PREVIOUS_PERMISSIONS) return 0;
+  const reader = createPublicClient({ chain: CHAIN, transport: http(rpcUrl) }) as unknown as PermissionReader;
+  const renewed: Record<string, DelegationWire> = {};
+  for (const key of ['stewardshipDelegation', 'membershipDelegation'] as const) {
+    const old = row[key] as DelegationWire | undefined;
+    const giver = String(old?.delegator ?? '').toLowerCase();
+    // Only what this person can sign for: the agent they look after, or themselves.
+    if (!old?.caveats || (giver !== row.agent.toLowerCase() && giver !== person.toLowerCase())) continue;
+    const next = underCurrentContracts(old, MOVED_CONTRACTS);
+    if (!next || !(await stillGiven(old, { reader, chainId: CHAIN_ID, previousManager: PREVIOUS_PERMISSIONS.manager, previousTimestamp: PREVIOUS_PERMISSIONS.timestamp }))) continue;
+    const hash = hashDelegation({ ...next, salt: BigInt(next.salt) } as unknown as Delegation, CHAIN_ID, CONTRACTS.delegationManager);
+    const signed = { ...next, signature: await (await sign(old.delegator))(hash) };
+    if (!(await accepted(signed, { reader, chainId: CHAIN_ID, manager: CONTRACTS.delegationManager }))) throw new Error('the account did not accept the renewed permission, so it was not saved');
+    renewed[key] = signed;
+  }
+  if (!Object.keys(renewed).length) return 0;
+  const res = await fetch(`${base}/connect/related-orgs`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ person, orgAgent: row.agent, ...renewed }) });
+  if (!res.ok) throw new Error(String(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `the renewed permission was not saved (HTTP ${res.status})`));
+  return Object.keys(renewed).length;
+}
+
 /**
  * EVERY AGENT A PERSON STEWARDS MOVES WITH THEM (Ring 0 spec 447), on an estate whose contracts were replaced in place.
  * Treasuries, services, workspaces and teams included: the coverage check above looks at organizations only. An agent
@@ -1996,17 +2034,21 @@ export async function refreshStewardedGrantCoverage(input: {
  * check above: a device is asked when its owner next uses that agent (`signHashFor` moves it first).
  */
 export async function moveStewardedAgents(input: {
-  token: string; via: Via; promptless: boolean;
-  list: (token: string) => Promise<Array<{ agent: Address; relationship?: string }>>;
+  token: string; via: Via; promptless: boolean; person?: Address;
+  list: (token: string) => Promise<Array<{ agent: Address; relationship?: string; stewardshipDelegation?: unknown; membershipDelegation?: unknown }>>;
   sign?: typeof signHashFor; activate?: typeof activateInteractionsIfNeeded;
   status?: (agent: Address) => Promise<{ granted?: boolean; current?: boolean }>;
 }): Promise<{ failed: Array<{ agent: Address; error: string }> }> {
   if (!PREVIOUS_GENERATION || !input.promptless) return { failed: [] };
   const status = input.status ?? (async (a) => (await fetch(`/a2a/interactions/${a.toLowerCase()}/status`)).json());
   const failed: Array<{ agent: Address; error: string }> = [];
-  for (const { agent } of (await input.list(input.token)).filter((r) => (r.relationship ?? 'steward') === 'steward')) {
+  const sign = (agent: Address) => (input.sign ?? signHashFor)(input.via, agent, { token: input.token });
+  // Another name of the person's own (`self`) is theirs to sign for too.
+  for (const row of (await input.list(input.token)).filter((r) => (r.relationship ?? 'steward') !== 'member')) {
+    const { agent } = row;
     try {
-      await (input.sign ?? signHashFor)(input.via, agent, { token: input.token });
+      await sign(agent);
+      if (input.person) await renewLinkPermissions(row, input.person, input.token, sign);
       const st = await status(agent);
       if (!st.granted || st.current !== false) continue;
       const r = await (input.activate ?? activateInteractionsIfNeeded)(agent, input.via, { token: input.token }, false, ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS);

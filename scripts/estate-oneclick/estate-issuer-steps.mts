@@ -23,7 +23,7 @@
 // The estate's issuing keys, list keys and revision key are in the estate's tenant `<estate>-issuer-v1` on the
 // ISOLATED key-service listener, made by the operator and reached only from the operator's host. No build step makes
 // a key or a caller for them, and no Worker holds a key-service token for them.
-import { ESTATE_ISSUER_CREDENTIAL_TYPES } from '../../apps/shared/src/estate-issuer-names.ts';
+import { estateIssuerCredentialTypes } from '../../apps/shared/src/estate-issuer-names.ts';
 
 export const ESTATE_ISSUER_STEPS = ['issuer-vault-key', 'issuer-types', 'issuer-host', 'issuer-enrol', 'issuer-founded'] as const;
 export type EstateIssuerStep = (typeof ESTATE_ISSUER_STEPS)[number];
@@ -56,12 +56,13 @@ const httpsOrigin = (u: unknown): u is string => { try { return typeof u === 'st
 interface DeclaredIssuer { statusMode?: string; agent?: string; chainId?: number; facets?: { suite: string; akcsKeyId?: string; document: { facet: { keyId?: string; credentialTypes?: readonly string[]; publicKeyJwk?: Record<string, unknown> } } }[] }
 
 /** The suites whose declared facet does not name exactly the estate's credential types. Empty: nothing to do. */
-export function facetTypesWork(issuer: DeclaredIssuer | null | undefined): string[] {
-  const suites = Object.keys(ESTATE_ISSUER_CREDENTIAL_TYPES) as (keyof typeof ESTATE_ISSUER_CREDENTIAL_TYPES)[];
+export function facetTypesWork(issuer: DeclaredIssuer | null | undefined, homeOrigin: string): string[] {
+  const all = estateIssuerCredentialTypes(homeOrigin);
+  const suites = Object.keys(all) as (keyof typeof all)[];
   if (!issuer?.facets) return [...suites];
   return suites.filter((suite) => {
     const have = issuer.facets!.find((f) => f.suite === suite)?.document.facet.credentialTypes;
-    const want = ESTATE_ISSUER_CREDENTIAL_TYPES[suite];
+    const want = all[suite];
     return !have || have.length !== want.length || want.some((t, i) => have[i] !== t);
   });
 }
@@ -231,7 +232,7 @@ export function issuerHostPlan(f: IssuerHostFacts) {
   const jose = f.issuer?.facets?.find((x) => x.suite === 'es256-vc-jose'), sdJwt = f.issuer?.facets?.find((x) => x.suite === 'es256-sd-jwt');
   need(ADDRESS.test(agent) && f.issuer.chainId === f.chainId && f.issuer.facets?.length === 2 && jose?.akcsKeyId && sdJwt?.akcsKeyId &&
     jose.document.facet.keyId && sdJwt.document.facet.keyId && jose.document.facet.publicKeyJwk, 'the issuer is not declared yet: run the issuer step first');
-  need(!facetTypesWork(f.issuer).length, 'the issuer\'s facets do not name every credential type: run issuer-types first');
+  need(!facetTypesWork(f.issuer, f.homeOrigin).length, 'the issuer\'s facets do not name every credential type: run issuer-types first');
   const approverSha256 = f.operator.approverSha256 ?? f.tokens.approverSha256;
   need(approverSha256 !== undefined, 'no approver token digest: the operator pins name none and the build minted none');
   const digests = [f.tokens.callerSha256, f.tokens.operatorSha256, f.tokens.senderSha256, f.tokens.publicationSha256, approverSha256];
@@ -269,10 +270,10 @@ export function issuerHostPlan(f: IssuerHostFacts) {
     hostPins, senderPins, record,
     /** `stageIssuerHost` on the vault's generated settings. */
     vault: { estate: f.estate, pins: hostPins, townFinalityService: f.operator.townFinalityService, commonsFinalityUrl: f.operator.commonsFinalityUrl,
-      observerUrl: f.operator.observerUrl, accreditationService: f.operator.accreditationService, senderService: f.runtime, senderEntrypoint: 'IssuerSender',
+      observerUrl: f.operator.observerUrl, accreditationService: f.operator.accreditationService, senderService: f.runtime, vaultService: f.vault, senderEntrypoint: 'IssuerSender',
       publisher: { record, revision, ...publisherRoute } },
     /** `stageIssuerRuntime` and `stageMembershipBindings` on the runtime's generated settings. */
-    runtime: { estate: f.estate, senderPins, townFinalityService: f.operator.townFinalityService, vault: f.vault, published: true },
+    runtime: { estate: f.estate, estateName: hostPins.estateName, senderPins, townFinalityService: f.operator.townFinalityService, vault: f.vault, published: true },
     /**
      * For the operator's host (`$ESTATE_PUBLICATION_POLICY_DIR`, default /etc/ap-estate-publication), the estate station's publication
      * process (apps/agent-runtime/src/evidence/estate-publication-server.ts, loopback 8799):

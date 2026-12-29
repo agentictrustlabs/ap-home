@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { JourneyView } from '@ap-home/shared/federated-home';
 import {
-  CREDENTIAL_CARD_TEST_IDS, credentialDay, estateEmailCard, estateMemberCard, federationEmailCard, independentEmailLine, nameRegisteredCard,
+  CREDENTIAL_CARD_TEST_IDS, credentialDay, estateEmailCard, estateMemberCard, estateNameCard, federationEmailCard, independentEmailLine, nameRegisteredCard,
 } from './credential-cards';
 
 const valid = { held: true, standing: 'valid' as const, issuer: 'did:web:home.example:a:0x1', validFrom: '2026-12-25T10:00:00.000Z', validUntil: '2027-12-25T10:00:00.000Z' };
@@ -89,7 +89,7 @@ describe('the Name Registered card', () => {
     });
   });
   it('needs action with no name, is being issued while the issuer confirms, and needs action when ready to save', () => {
-    expect(nameRegisteredCard(journey({ nameEnrolment: true }))).toMatchObject({ state: 'needs-action', says: 'Your agent owns a .me name on AP Commons.', lines: ['Choose your name to get this.'] });
+    expect(nameRegisteredCard(journey({ nameEnrolment: true }))).toMatchObject({ state: 'needs-action', says: 'This credential confirms ownership of a .me name on AP Commons.', lines: ['Choose your name to get this.'] });
     expect(nameRegisteredCard(journey({ nameEnrolment: true }), { name: 'sample.me' }).lines).toEqual(['Get the credential for sample.me.']);
     expect(nameRegisteredCard(journey({ enrolment: { name: 'sample.me', state: 'pending' } }))).toMatchObject({ state: 'pending', stateLabel: 'Being issued…',
       lines: ['AP Commons naming is confirming sample.me. This can take a minute.'] });
@@ -104,7 +104,12 @@ describe('the Name Registered card', () => {
   it('says so when it cannot be read, is loading, or is not available here', () => {
     expect(nameRegisteredCard(null)).toMatchObject({ state: 'unknown' });
     expect(nameRegisteredCard(null, { loading: true })).toMatchObject({ state: 'checking' });
-    expect(nameRegisteredCard(null, { available: false }).lines).toEqual(['Name Registered is not available on this Home.']);
+    const off = nameRegisteredCard(null, { available: false, name: 'unconfirmed.me' });
+    expect(off.state).toBe('issuer-offline');
+    expect(off.says).not.toContain('unconfirmed.me');
+    expect(nameRegisteredCard(null, { available: false, claimedName: 'current.me' })).toMatchObject({
+      state: 'issuer-offline', says: 'Your agent owns current.me on AP Commons.', issuedBy: null, expires: null,
+    });
     expect(nameRegisteredCard(journey({ name: 'unknown' })).expires).toBeNull();
   });
 });
@@ -117,5 +122,26 @@ describe('the hooks a browser test uses', () => {
     expect(credentialDay('2027-12-25T23:59:59.000Z')).toBe('December 25, 2027');
     expect(credentialDay('soon')).toBeNull();
     expect(credentialDay(undefined)).toBeNull();
+  });
+});
+
+it('does not ask the person to prove their email again while the issuer is unavailable', () => {
+  for (const render of [estateMemberCard, estateEmailCard]) {
+    expect(render({ held: false }, 'Hope', null, true).state).toBe('issuer-offline');
+    expect(render(valid, 'Hope', null, true).state).toBe('issued');
+    expect(render({ held: false, pending: true }, 'Hope', null, true).state).toBe('pending');
+  }
+});
+
+describe('Name Registered from the estate itself', () => {
+  it('names the credential’s own name and the estate as its issuer', () => {
+    const card = estateNameCard({ held: true, standing: 'valid', validFrom: '2026-12-28T00:00:00Z', validUntil: '2027-01-04T00:00:00Z', name: 'ruth-2.me' }, 'Hope', 'later.me');
+    expect(card).toMatchObject({ title: 'Name Registered', state: 'issued', says: 'Your agent owns the name ruth-2.me.' });
+    expect(JSON.stringify(card)).toContain('Hope');
+    expect(JSON.stringify(card)).not.toContain('AP Commons');
+  });
+  it('asks an agent with no name to choose one, and lets a named agent ask again', () => {
+    expect(JSON.stringify(estateNameCard({ held: false }, 'Hope'))).toContain('Choose a name');
+    expect(JSON.stringify(estateNameCard({ held: false }, 'Hope', 'ruth-2.me'))).toContain('ask again');
   });
 });

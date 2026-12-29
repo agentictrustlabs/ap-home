@@ -178,10 +178,11 @@ function quoteFor(q: unknown, subject: string): q is Quote {
     word(q.rule) && /^[A-Za-z0-9_.:-]{1,128}$/.test(q.rule) && amount(q.price) && number(q.expiresAt) &&
     word(q.name) && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.me$/.test(q.name);
 }
-export function issuerIntent(scope: HomeScope, cmd: Body, issuers: FederatedHolderConfig['issuers']): HolderIntent & { operation: 'proof' } {
+export function issuerIntent(scope: HomeScope, cmd: Body, issuers: Partial<FederatedHolderConfig['issuers']>): HolderIntent & { operation: 'proof' } {
   const { operation, purpose } = cmd;
   const keys = [...scopeKeys, 'operation', 'purpose'];
   if (purpose === 'email.connect') {
+    requireThat(issuers.EmailVerified);
     const action: IssuerAction = { issuer: issuers.EmailVerified, purpose, operation: 'send' };
     if (operation === 'confirm' || operation === 'resume') {
       requireThat(opaque(cmd.challenge));

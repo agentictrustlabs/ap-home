@@ -164,6 +164,9 @@ describe('A2A task execution binding', () => {
     const wire = JSON.parse(JSON.stringify(input)) as unknown;
     const binding = parseEndeavorTaskBinding(wire);
     expect(binding).toEqual(compiled.intents[0]!.provenance);
+    for (const goal of [{ kind: 'plan-step' }, { kind: 'principal', from: binding?.actor }, null]) {
+      expect(parseEndeavorTaskBinding({ endeavorBinding: { ...binding, goal } })).toBeNull();
+    }
   });
 
   it('rejects a partial binding (a run that cannot bind exactly is unbound, never approximate)', () => {

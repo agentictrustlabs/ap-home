@@ -137,5 +137,6 @@
     "sourceCommit": "24ff3d45669f9a8b37b6221f2f68e9feb774e68e"
   },
   "_generation5Note": "2026-12-28: the account core is generation 5; the name, relationship, attestation, ontology, skill, geo and coin contracts are the generation-4 instances, kept so nothing recorded in them is lost.",
-  "deploymentEpoch": "ep_63aeacc145f88b42"
+  "deploymentEpoch": "ep_63aeacc145f88b42",
+  "credentialStandingRegistry": "0x508AcB7e674B2390e13b213ea24bCec125b60235"
 }

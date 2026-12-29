@@ -13,7 +13,7 @@
  * the fix is to delete the exception, not to loosen the test.
  */
 import { describe, it, expect } from 'vitest';
-import { buildNav, buildSettingsPane, buildUserMenu, paneGroups, stewardshipPane, securityPane, connectedPane, developerPane, type NavGroup } from './nav';
+import { portalNavigation, buildNav, buildSettingsPane, buildUserMenu, paneGroups, stewardshipPane, securityPane, connectedPane, developerPane, type NavGroup } from './nav';
 import { whitelabel } from '../../whitelabel/config';
 
 const ORG = '0xe26157068af46629691e2ab19726bf61476e6b6c';
@@ -395,5 +395,24 @@ describe('Credentials (badges) sits directly above Records — for a person and 
   it('not a service, and not a persona (the page reads the connected person)', () => {
     expect(ids(SVC_SCOPE)).not.toContain('credentials');
     expect(ids({ kind: 'persona', agent: '0xcc2a1645a6cc450a48585d86c4631cfa178aa262' })).not.toContain('credentials');
+  });
+});
+
+
+describe('reserved Home navigation', () => {
+  it('keeps every ordinary entry in place and disables only unavailable destinations', () => {
+    const ordinary = portalNavigation(whitelabel);
+    const reserved = portalNavigation(whitelabel, {}, true);
+    const withoutReasons = (nav: typeof ordinary) => JSON.stringify(nav, (k,v) => k === 'disabledReason' ? undefined : v);
+    expect(withoutReasons(reserved)).toEqual(withoutReasons(ordinary));
+    const links = [...reserved.groups, ...Object.values(reserved.panes).flat()].flatMap(g => g.items);
+    for (const href of ['/', '/credentials', '/grants', '/settings', '/work', '/library']) {
+      expect(links.some(item => item.href === href && !item.disabledReason), href).toBe(true);
+    }
+    expect(links.some(item => item.disabledReason)).toBe(true);
+    expect(ordinary.groups.flatMap(g => g.items).some(item => item.disabledReason)).toBe(false);
+    for (const tab of reserved.tabs) {
+      expect(tab.disabledReason).toEqual(links.find(item => item.id === tab.id)?.disabledReason);
+    }
   });
 });

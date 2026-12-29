@@ -30,6 +30,9 @@ export interface ApproverReads {
   custodies?: EstateEvidencePorts['custodies'];
   /** The approver's own mailbox pins, verifier and ledger. Absent, an Email Verified order is not approved. */
   mailbox?: EstateEvidencePorts['mailbox'];
+  reserved?: EstateEvidencePorts['reserved'];
+  /** The approver's own reading of the estate's registry. Absent, a Name Registered order is not approved. */
+  ownsName?: EstateEvidencePorts['ownsName'];
   /** Unix seconds; the approver's clock. */
   now?(): number;
   /** The issuer's vc+jwt facet as it is live on chain now, resolved by the approver itself; null when it is not. */
@@ -46,7 +49,7 @@ export function estateApproverReads(host: ApproverHost, reads: ApproverReads): P
   return {
     async readConnection(order) {
       const kept = await readKept(order);
-      const row = estateCredentialTypeById(order.credentialType);
+      const row = estateCredentialTypeById(order.credentialType, order.profile);
       // The order names a row; the kept issuance must be that row's, for that member.
       if (!kept || !row || kept.type !== row.key || kept.connection.member !== order.member) return null;
       const { connection } = kept;
@@ -56,9 +59,13 @@ export function estateApproverReads(host: ApproverHost, reads: ApproverReads): P
         now: reads.now ?? (() => Math.floor(Date.now() / 1000)),
         ...(reads.custodies ? { custodies: reads.custodies } : {}),
         ...(reads.mailbox ? { mailbox: reads.mailbox } : {}),
+        ...(reads.reserved ? { reserved: reads.reserved } : {}),
+        ...(reads.ownsName ? { ownsName: reads.ownsName } : {}),
       }) === true;
       // Under each rule acceptance IS the evidence, so one check answers both. `false` is denied by checkEstateBadge.
       return evidence.kind === 'custody-session' ? { ...connection, accepted: held, custody: held, credential: evidence.custody }
+        : evidence.kind === 'reserved-session' ? { ...connection, accepted: held, reserved: held, receipt: evidence.receipt }
+        : evidence.kind === 'name-ownership' ? { ...connection, accepted: held, registered: held, receipt: evidence.receipt }
         : { ...connection, accepted: held, mailbox: held, receipt: evidence.receipt };
     },
     async readApprovedBadge(order) {

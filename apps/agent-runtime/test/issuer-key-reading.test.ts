@@ -19,7 +19,7 @@ const jwk = (n: string) => ({ kty: 'EC', crv: 'P-256', x: n.repeat(43), y: 'B'.r
 
 async function issuerOf(): Promise<EstateIssuerV1> {
   const facets = await Promise.all((['es256-vc-jose', 'es256-sd-jwt'] as const).map(async (suite, i) => {
-    const facet = estateIssuerFacet({ agent: AGENT, estate: 'hope', suite, publicKeyJwk: jwk(i ? 'C' : 'A'), validFrom: '2026-12-01T00:00:00.000Z' });
+    const facet = estateIssuerFacet({ homeOrigin: 'https://home.example', agent: AGENT, estate: 'hope', suite, publicKeyJwk: jwk(i ? 'C' : 'A'), validFrom: '2026-12-01T00:00:00.000Z' });
     const facetHash = await computeFacetHash(facet);
     const attestation = facetAnchor({ agent: AGENT, facetDigest: facetDigestOf(facetHash), chainId: 3432073, attestationRegistry: REGISTRY }).uid;
     return { suite, akcsKeyId: 'key-' + i, document: { facet, facetHash, signature: ('0x' + '11'.repeat(65)) as Hex }, attestation };

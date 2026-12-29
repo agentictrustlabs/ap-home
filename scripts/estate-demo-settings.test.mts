@@ -12,7 +12,7 @@ const base: EstateDeclaration = { id: 'x', homeHost: 'www.x.test', zone: 'x.test
 // A one-click estate is built with demo access and signing off (the test below). The estates that were declared
 // before the one-click build keep both on. Each one-click estate on master is named here, so a hand-kept estate
 // that turned its demo settings off would still fail.
-const ONE_CLICK = new Set(['ap1-estate']);
+const ONE_CLICK = new Set(['ap1-estate', 'ap3-estate']);
 test('every existing estate is declared development; hand-kept ones with both demo settings on, one-click ones with both off (spec 448 §D)', () => {
   const decls = readDeclarations();
   assert.ok(decls.length >= 7);

@@ -1,0 +1,28 @@
+# Faithnet-only private gate. No HTTP route, public preview, secrets or transaction service.
+name = "faithnet-private-agent"
+main = "src/private-agent-worker.ts"
+compatibility_date = "2026-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[vars]
+PRIVATE_AGENT_ESTATE = "faithnet"
+
+[[durable_objects.bindings]]
+name = "PRIVATE_AGENTS"
+class_name = "PrivateAgentDO"
+
+[[migrations]]
+tag = "reserved-agents-v1"
+new_sqlite_classes = ["PrivateAgentDO"]
+
+[[services]]
+binding = "PRIVATE_AGENT_ACCOUNT"
+service = "demo-a2a-faithnet"
+entrypoint = "HomePrivateAgentAccount"
+
+[[services]]
+binding = "PRIVATE_AGENT_VAULT"
+service = "demo-mcp-faithnet"
+entrypoint = "HomePrivateAgentVault"

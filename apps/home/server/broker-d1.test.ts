@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
+import { bumpRotation } from '../src/lib/kv-indexer';
 import { d1Broker, type BrokerDB } from '../app/_lib/broker-d1';
 
 function store() {
@@ -77,4 +78,17 @@ it('reports only a live counter’s remaining wait without renewing it', async (
   expect(await auth.ttl('limit')).toBeLessThanOrEqual(first!);
   db.exec('UPDATE broker SET expires=unixepoch()');
   expect(await auth.ttl('limit')).toBeNull();
+});
+
+it('advances a custody generation once even when two requests race on the same old session', async () => {
+  const { auth, db } = store();
+  try {
+    for (const current of [0, 1]) {
+      const rotate = () => bumpRotation(auth, 'test', 'subject', current);
+      const pair = await Promise.all([rotate(), rotate()]);
+      expect(pair.filter(v => v !== null)).toEqual([current + 1]);
+      expect(await rotate()).toBeNull();
+    }
+    expect(await auth.get('rotation:test#subject')).toBe('2');
+  } finally { db.close(); }
 });

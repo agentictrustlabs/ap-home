@@ -9,7 +9,9 @@
 import type { Abi, Address, Hex } from 'viem';
 import { jsonRpcBatch, readsAt, type BatchRpc } from '@ap-home/shared/issuer-key-reading';
 import { finalitySource, jsonRpc, pinnedChainPort, type FinalBlock, type Finality, type PinnedChainPort } from '../../../vault/src/verified-chain.js';
-import type { MembershipCustody } from '../estate-credential-types.js';
+import { namehash } from '@agenticprimitives/agent-naming';
+import { ESTATE_NAME_REGISTRIES } from '@ap-home/shared/estate-credential-types';
+import type { EstateEvidencePorts, MembershipCustody } from '../estate-credential-types.js';
 import type { BlockClient } from './chain.js';
 
 export interface OperatorChainEnv {
@@ -76,6 +78,28 @@ export function custodyAtVerifiedHead(port: () => PinnedChainPort) {
   };
 }
 
+const NAME_ABI = [
+  { type: 'function', name: 'owner', stateMutability: 'view', inputs: [{ name: 'node', type: 'bytes32' }], outputs: [{ type: 'address' }] },
+  { type: 'function', name: 'isExpired', stateMutability: 'view', inputs: [{ name: 'node', type: 'bytes32' }], outputs: [{ type: 'bool' }] },
+] as const;
+type NameOwner = NonNullable<EstateEvidencePorts['ownsName']>;
+/** THE NAME RULE'S TWO READS (`name-owner-now-v1`), over whichever pinned reader the layer has. The registry is the one
+ *  this estate and chain have a row for (shared `ESTATE_NAME_REGISTRIES`), never one an order names. */
+export async function nameOwnedNow(read: (call: ContractCall) => Promise<unknown>, order: Parameters<NameOwner>[0], name: string): Promise<boolean> {
+  const at = ESTATE_NAME_REGISTRIES.find((r) => r.estate === order.estate && r.chainId === order.chainId);
+  if (!at || !name.endsWith('.' + at.root)) return false;
+  const args = [namehash(name)];
+  const [owner, expired] = await Promise.all((['owner', 'isExpired'] as const).map((functionName) => read({ address: at.registry, abi: NAME_ABI, functionName, args })));
+  return typeof owner === 'string' && owner.toLowerCase() === order.member.toLowerCase() && expired === false;
+}
+/** The name rule at a verified head this Worker takes itself. Any failure is "no". */
+export const nameAtVerifiedHead = (port: () => PinnedChainPort): NameOwner => async (order, name) => {
+  try {
+    const client = await verifiedBlockClient(port());
+    return await nameOwnedNow((call) => client.readContract(call as Parameters<typeof client.readContract>[0]), order, name) && await client.stillCanonical();
+  } catch { return false; }
+};
+
 /** The batch form of this Worker's own reader: the same node as `operatorChain`, several reads in one request. */
 export function operatorBatch(env: OperatorChainEnv): BatchRpc {
   const rpc = env.RPC_URL?.trim();
@@ -131,6 +155,10 @@ export function chainJudgement(chain: () => { port: PinnedChainPort; batch: Batc
      *  the judgement's own: `true` here counts only when `settled()` is true. */
     async custodies(member: string, custody: MembershipCustody): Promise<boolean> {
       try { return await (await open()).at.client.readContract(custodyCall(member, custody)) === true; } catch { return false; }
+    },
+    /** The name rule's reads (`name-owner-now-v1`) at this judgement's head, on the same terms as `custodies`. */
+    async ownsName(order: Parameters<NameOwner>[0], name: string): Promise<boolean> {
+      try { const { at } = await open(); return await nameOwnedNow((call) => at.client.readContract(call), order, name); } catch { return false; }
     },
     /** False when the head was not had, or is no longer this reader's block at that height. True without a question
      *  only when the judgement read nothing from the chain. */

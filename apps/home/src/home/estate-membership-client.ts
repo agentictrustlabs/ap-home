@@ -7,7 +7,7 @@ import { ensureCsrfToken, resetCsrf } from '../csrf';
 /** Why there is no view: the estate has no issuer, the session cannot act, the vault grant needs renewing, or it failed. */
 export type MembershipGate = 'disabled' | 'signed-out' | 'custody' | 'renew-grant' | 'unavailable';
 
-async function call(token: string, action: 'status' | 'connect' | 'export', retry = true, types?: readonly ['email']): Promise<unknown | MembershipGate> {
+async function call(token: string, action: 'status' | 'connect' | 'export', retry = true, types?: readonly ['email' | 'name']): Promise<unknown | MembershipGate> {
   const response = await fetch('/a2a/session/estate-membership', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'X-CSRF-Token': await ensureCsrfToken() },
@@ -37,10 +37,10 @@ const usable = (v: unknown): HeldCredential | null => {
   return !!out && typeof out === 'object' && out.format === 'vc+jwt' && typeof out.credential === 'string' ? out as HeldCredential : null;
 };
 
-/** The person's own copy of one credential. `commons` names what AP Commons issued; the other two are the estate's. Null: it did not verify just now. */
-export async function exportCredential(token: string, which: 'member' | 'email' | { commons: 'EmailVerified' | 'NameRegistered' }): Promise<HeldCredential | null> {
+/** The person's own copy of one credential. `commons` names what AP Commons issued; the others are the estate's. Null: it did not verify just now. */
+export async function exportCredential(token: string, which: 'member' | 'email' | 'name' | { commons: 'EmailVerified' | 'NameRegistered' }): Promise<HeldCredential | null> {
   if (which === 'member') return usable(await call(token, 'export'));
-  if (which === 'email') return usable((await call(token, 'export', true, ['email']) as { results?: { email?: MembershipExport } } | null)?.results?.email);
+  if (typeof which === 'string') return usable((await call(token, 'export', true, [which]) as { results?: Record<string, MembershipExport> } | null)?.results?.[which]);
   for (const last of [false, true]) {
     const response = await fetch('/a2a/session/federated-credentials', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',

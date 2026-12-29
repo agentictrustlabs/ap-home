@@ -8,14 +8,14 @@ import { estateIssuerPins } from '../../apps/vault/src/estate-issuer-composition
 import { issuerSenderPins } from '../../apps/agent-runtime/src/issuer-sender.ts';
 import { estatePublicationKeys, revisionBrokerPins } from '../../apps/agent-runtime/src/evidence/estate-publication-broker.ts';
 import { estateIssuerFacet, parseEstateIssuer } from '../../apps/shared/src/estate-issuer.ts';
-import { ESTATE_ISSUER_CREDENTIAL_TYPES } from '../../apps/shared/src/estate-issuer-names.ts';
+import { estateIssuerCredentialTypes } from '../../apps/shared/src/estate-issuer-names.ts';
 
 const hex = (c: string, n = 40) => '0x' + c.repeat(n);
 const sha = (c: string) => c.repeat(64);
 const jwk = (c: string) => ({ kty: 'EC', crv: 'P-256', x: c.repeat(43), y: 'y'.repeat(43) });
 const agent = hex('1');
 const facet = (suite: 'es256-vc-jose' | 'es256-sd-jwt', key: string, akcsKeyId: string) => ({ suite, akcsKeyId, attestation: hex('9', 64),
-  document: { facet: estateIssuerFacet({ agent, estate: 'hope', suite, publicKeyJwk: jwk(key), validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' } });
+  document: { facet: estateIssuerFacet({ homeOrigin: 'https://home.example', agent, estate: 'hope', suite, publicKeyJwk: jwk(key), validFrom: '2026-12-01T00:00:00.000Z' }), facetHash: hex('8', 64), signature: '0x01' } });
 const issuer = { type: 'ap.estate-issuer.v1', statusMode: 'bootstrap', agent, chainId: 3434, attestationRegistry: hex('d'), facets: [facet('es256-vc-jose', 'a', 'akcs-jose'), facet('es256-sd-jwt', 'b', 'akcs-sd')] };
 const operator = { observerId: 'eip155:3431798:' + hex('b'), commonsEpoch: 'ep_commons', predicate: hex('5', 64), accreditation: { uid: hex('6', 64), chainId: 3434 }, rootDigest: hex('7', 64),
   commonsFinalityUrl: 'https://finality.commons.example', observerUrl: 'https://observer.example', townFinalityService: 'town-finality', accreditationService: 'town-accreditation',
@@ -56,12 +56,12 @@ test('the estate issuer’s steps are run by name only, each says what it change
 });
 
 test('issuer-types: both facets must name exactly the estate’s credential types, three for the JOSE facet', () => {
-  assert.equal(ESTATE_ISSUER_CREDENTIAL_TYPES['es256-vc-jose'].length, 3);
-  assert.deepEqual(facetTypesWork(issuer), []);
-  assert.deepEqual(facetTypesWork(null), ['es256-vc-jose', 'es256-sd-jwt']);
+  assert.equal(estateIssuerCredentialTypes(undefined)['es256-vc-jose'].length, 3);
+  assert.deepEqual(facetTypesWork(issuer, 'https://home.example'), []);
+  assert.deepEqual(facetTypesWork(null, 'https://home.example'), ['es256-vc-jose', 'es256-sd-jwt']);
   const old = structuredClone(issuer);
   old.facets[0]!.document.facet.credentialTypes = old.facets[0]!.document.facet.credentialTypes.slice(0, 2);
-  assert.deepEqual(facetTypesWork(old), ['es256-vc-jose']);
+  assert.deepEqual(facetTypesWork(old, 'https://home.example'), ['es256-vc-jose']);
 });
 
 test('the operator’s pins are public, closed and never guessed', () => {
@@ -143,6 +143,10 @@ test('issuer-host: the plan stages this estate’s vault and runtime blocks once
   assert.ok(runtime.includes(`[[env.hope.services]]\nbinding = "${ISSUER_PUBLISHED.binding}"\nservice = "hope-vault"\nentrypoint = "${ISSUER_PUBLISHED.entrypoint}"\n`));
   assert.ok(runtime.includes('binding = "ESTATE_MEMBERSHIP_ISSUER"\nservice = "hope-vault"\nentrypoint = "EstateMembershipHost"'));
   assert.equal(stageIssuerRuntime(runtime, plan.runtime), runtime);
+  assert.equal(/^ESTATE_NAME = '(.*)'$/m.exec(runtime)?.[1], plan.hostPins.estateName);
+  assert.throws(() => stageIssuerRuntime(runtime, { ...plan.runtime, estateName: 'hope' }), /conflicting_issuer_runtime_name/);
+  assert.throws(() => stageIssuerRuntime(runtimeToml, { ...plan.runtime, estateName: 'Bad\nName' }), /invalid_issuer_runtime_name/);
+  assert.doesNotMatch(stageIssuerRuntime(runtimeToml, { ...plan.runtime, estateName: 'hope' }), /ESTATE_NAME/);
   // Only this estate's block changed.
   assert.ok(runtime.includes('[env.blue]\nname = "blue-runtime"\n[env.blue.vars]\nESTATE_ID = "blue"\n'));
   assert.doesNotMatch(runtime.slice(runtime.indexOf('[env.blue]'), runtime.indexOf('[[env.hope.services]]')), /ISSUER|FINALITY/);

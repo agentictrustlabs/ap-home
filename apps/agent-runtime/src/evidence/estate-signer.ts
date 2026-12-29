@@ -66,6 +66,15 @@ export interface EstateSignerConfig {
   accreditors?: AccreditorListsConfig;
 }
 
+/** `issue.sharedBadge`: the badge values every type has in common (the estate, its Home, its key), stated once. A Worker
+ *  variable holds 5 KB, and an estate with several types repeats them in each. A type may not restate one of them. */
+function spreadBadge(issue: Record<string, unknown>): Record<string, unknown> {
+  const { sharedBadge, ...rest } = issue;
+  if (sharedBadge === undefined) return issue;
+  const shared = z.record(z.string(), z.unknown()).parse(sharedBadge), types = z.array(z.looseObject({ badge: z.record(z.string(), z.unknown()) })).parse(rest.types);
+  if (types.some((t) => Object.keys(shared).some((k) => Object.hasOwn(t.badge, k)))) throw Error('restated');
+  return { ...rest, types: types.map((t) => ({ ...t, badge: { ...shared, ...t.badge } })) };
+}
 /** Parse `SIGNER_CONFIG`. Throws `estate_signer_not_configured`. */
 export function estateSignerConfig(text: string | undefined): EstateSignerConfig {
   const bad = (): never => { throw Error('estate_signer_not_configured'); };
@@ -73,7 +82,7 @@ export function estateSignerConfig(text: string | undefined): EstateSignerConfig
     const c = file.parse(JSON.parse(text ?? ''));
     // The issue pins name no key service of their own: there is one, this Worker's.
     if (!c.issue || typeof c.issue !== 'object' || 'baseUrl' in c.issue) return bad();
-    const issue = estateEvidencePins.parse({ ...(c.issue as object), baseUrl: c.kms.baseUrl });
+    const issue = estateEvidencePins.parse({ ...spreadBadge(c.issue as Record<string, unknown>), baseUrl: c.kms.baseUrl });
     const pins = revisionBrokerPins(c.publication.pins), keys = estatePublicationKeys(c.publication.keys, pins);
     const accreditors = c.accreditors === undefined ? undefined : accreditorListsConfig(c.accreditors, pins.estate);
     const [, , issuer] = pins.issuer.split(':');
@@ -189,6 +198,8 @@ export interface EstateSignerPorts {
   release: ReturnType<typeof releaseClient>;
   /** This Worker's own read of custody at a verified head (operator-chain.ts `custodyAtVerifiedHead`). */
   custodies: NonNullable<EstateEvidenceBrokerPorts['custodies']>;
+  reserved?: EstateEvidenceBrokerPorts['reserved'];
+  ownsName?: EstateEvidenceBrokerPorts['ownsName'];
   /** This Worker's own read of the issuer's status commitment at a verified head, by block hash. */
   readCommitment(input: { resolver: Address; issuer: Address; predicate: Hex }): Promise<Hex>;
 }
@@ -211,6 +222,7 @@ export function createEstateSigner(config: EstateSignerConfig, ports: EstateSign
   const seconds = () => Math.floor(ports.now() / 1000);
   const issue = createEstateEvidenceBroker(config.issue, {
     now: ports.now, consume: ports.ledger.consume, bind: ports.ledger.bind, custodies: ports.custodies, authority: ports.release.authority,
+    ...(ports.reserved ? { reserved: ports.reserved } : {}), ...(ports.ownsName ? { ownsName: ports.ownsName } : {}),
     issue: ({ tenantId, keyId, bytes, evidenceToken, audience }) => ports.sign({ tenantId, caller: 'issue', keyId, purpose: 'ES256_ISSUE_SHA256', message: bytes, evidence: { audience, evidenceToken } }),
   });
   const publicationPorts: EstatePublicationPorts = {

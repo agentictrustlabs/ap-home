@@ -36,7 +36,7 @@ type LocalKey = Awaited<ReturnType<typeof localKey>>;
 async function issuerWith(keys: Record<EstateIssuerSuite, LocalKey>): Promise<EstateIssuerV1> {
   const facets = [];
   for (const suite of ['es256-vc-jose', 'es256-sd-jwt'] as const) {
-    const facet = estateIssuerFacet({ agent: AGENT, estate: 'test-one', suite, publicKeyJwk: keys[suite].jwk, validFrom: '2026-12-21T00:00:00.000Z' });
+    const facet = estateIssuerFacet({ homeOrigin: 'https://home.example', agent: AGENT, estate: 'test-one', suite, publicKeyJwk: keys[suite].jwk, validFrom: '2026-12-21T00:00:00.000Z' });
     const facetHash = await computeFacetHash(facet);
     const anchor = facetAnchor({ agent: AGENT, facetDigest: facetDigestOf(facetHash), chainId: 34348, attestationRegistry: REGISTRY });
     facets.push({ suite, akcsKeyId: `akcs-${suite}`, document: { facet, facetHash, signature: '0x01' as const }, attestation: anchor.uid });

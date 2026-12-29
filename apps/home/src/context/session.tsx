@@ -6,7 +6,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { AUD, cacheConnectionCustodian, fetchProfile, type BasicProfile, declareEstate, listManagedAgents } from '../connect-client';
-import { loadImpactProfile, isProfilePhoto } from '../profile-store';
+import type { ReservedSession } from '../home/private-sign-in';
+import { ensurePersonProfile, personProfileEnabled } from '../home/person-interactions';
+import { loadReservedImpactProfile, loadImpactProfile, isProfilePhoto, type ImpactContactProfile } from '../profile-store';
 import { setPersonAvatar } from '../lib/avatar-store';
 import { exchangeCode } from '../server-client';
 import { estateCredentialsBegun, finishEstateCredentials, requestEstateCredentials } from '../home/estate-credentials-client';
@@ -23,6 +25,8 @@ export interface Session {
 export type SessionPhase = 'restoring' | 'anon' | 'authed';
 
 interface SessionCtx {
+  /** A cookie-bound session has no bearer and cannot enter a bearer-only operation. */
+  reserved?: ReservedSession;
   phase: SessionPhase;
   session: Session | null;
   profile: BasicProfile | null;
@@ -50,8 +54,8 @@ interface SessionCtx {
   signOut(): void;
   /** Re-read `/me/profile`; resolves to what was read (null when it could not be read). */
   refreshProfile(): Promise<BasicProfile | null>;
-  /** Re-read the profile name after the person edits their profile. */
-  refreshPersonName(): Promise<void>;
+  /** The reserved editor can reuse its confirmed read or save for the header. */
+  refreshPersonName(confirmed?: ImpactContactProfile | null): Promise<void>;
 }
 
 // Spec 311 — the authority deployment epoch. Mirrors @agenticprimitives/connect-client's
@@ -68,6 +72,7 @@ import { isDemoCustodyHome } from '../lib/persona-custody';
 import { ensurePersonTreasury } from '../home/treasury-birthright';
 import { isPricedTld } from '../lib/naming-price';
 import { namesRoot } from '../lib/rooted-naming';
+import { OWNER_CHOOSES_HOME_ROUTE, PRIVATE_HOME_CREDENTIALS } from '../lib/home-routing';
 import { ESTATE_NAME, NEW_PERSON_TLD } from '../lib/domain';
 import { readLocalHomeSession, SESSION_STORAGE_KEY } from '../lib/home-session';
 export const SESSION_KEY = SESSION_STORAGE_KEY;
@@ -121,6 +126,41 @@ export function hasSessionHandoff(): boolean {
   } catch {
     return false;
   }
+}
+
+// Mounted only after the broker verified the cookie. No bearer restoration,
+// onboarding, third-party approvals or deployment side effects in this mode.
+export function ReservedSessionProvider({ reserved, signOut, children }: {
+  reserved: ReservedSession; signOut(): void; children: React.ReactNode;
+}) {
+  const [personName, setPersonName] = useState<string | null>(null);
+  const generation = useRef(0);
+  const refreshPersonName = useCallback(async (confirmed?: ImpactContactProfile | null) => {
+    const current = ++generation.current;
+    let contact = confirmed;
+    if (confirmed === undefined) {
+      try {
+        // Only a direct Home visit may restore access for the owner's name here.
+        const direct = window.location.href === window.location.origin + '/';
+        if (await (direct ? ensurePersonProfile(reserved) : personProfileEnabled(reserved.agent))) {
+          contact = (await loadReservedImpactProfile(reserved.agent)).profile.contact;
+        }
+      } catch { /* The name is optional. Never fall back to a different record. */ }
+    }
+    const name = [contact?.firstName, contact?.lastName].map(s => s?.trim()).filter(Boolean).join(' ');
+    if (current === generation.current) setPersonName(name || null);
+  }, [reserved]);
+  useEffect(() => {
+    // Direct Profile loads have an authoritative editor read already in flight.
+    if (window.location.pathname !== '/profile') void refreshPersonName();
+    return () => { ++generation.current; };
+  }, [refreshPersonName]);
+  return <Ctx.Provider value={{
+    phase: 'authed', reserved, session: null, profile: null, agentAddress: reserved.agent,
+    agentName: null, agentDeployed: false, personName, credentialCheckReady: false, settingUp: false,
+    notice: null, clearNotice() {}, signOut, refreshPersonName, refreshProfile: async () => null,
+    openSession: async () => { throw Error('sign_out_before_switching_sessions'); },
+  }}>{children}</Ctx.Provider>;
 }
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
@@ -252,9 +292,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       await inPlace; // her agents are listed from her vault
       const r = await refreshStewardedGrantCoverage({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
       for (const f of r.failed) console.warn(`[interactions] ${f.agent}: grant coverage not refreshed:`, f.error);
-      const m = await moveStewardedAgents({ token: session.token, via, promptless, list: (t) => listManagedAgents(t, 'any') });
+      const m = await moveStewardedAgents({ token: session.token, via, promptless, person: addr as Address, list: (t) => listManagedAgents(t, 'any') });
       for (const f of m.failed) console.warn(`[contracts] ${f.agent}: not updated to the current contracts yet:`, f.error);
     })().catch(() => undefined);
+    // Legacy routing only. Spec 470 keeps the choice independent of login, repair and recovery.
     // WHOSE ESTATE THIS AGENT IS ON, said on chain (`atl:estate` = this Home's estate agent name). Every
     // estate on the chain shares the name registry, so without it a relying app handed this person's name
     // cannot tell which Home custodies them — and a wrong guess mints a second identity for the same
@@ -264,7 +305,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // passkey or wallet home is not surprised by a signature prompt on a page load — it declares at its
     // next deliberate ceremony instead.
     void (async () => {
-      if (!ESTATE_NAME) return;
+      if (OWNER_CHOOSES_HOME_ROUTE || !ESTATE_NAME) return;
       const memo = `ap-estate-declared:${addr.toLowerCase()}:${ESTATE_NAME}`;
       try { if (localStorage.getItem(memo) === '1') return; } catch { /* storage blocked */ }
       const promptless = ['google', 'youversion', 'email', 'phone'].includes(via) || (await isDemoCustodyHome(session.token).catch(() => false));
@@ -301,10 +342,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // A NEW person's was already begun when her agent was made (home/onboarding.ts): it is not made twice, and the
     // request that keeps the credentials does not wait for it.
     const begun = estateCredentialsBegun(session.token);
-    const early = begun ? null : requestEstateCredentials(session.token, 'connect', 0, true).catch(() => null);
+    const early = PRIVATE_HOME_CREDENTIALS || begun ? null : requestEstateCredentials(session.token, 'connect', 0, true).catch(() => null);
     void Promise.all([vaultReady, interactionsReady]).then(async () => {
       if (!active) return;
       setPreparedSession(session);
+      // Private return, recovery and repair still prepare the vault. None may
+      // turn the absence of an early request into an automatic retry.
+      if (PRIVATE_HOME_CREDENTIALS) return;
       // Ring 0 spec 465 §6.3: one request, right after sign-in, for the credentials this estate issues (Estate Member,
       // and Email Verified from the sign-in code's receipt, which is good for five minutes). Nothing for the person to
       // do, safe to repeat, and an estate that issues none answers that it does not. The Credentials page shows it.

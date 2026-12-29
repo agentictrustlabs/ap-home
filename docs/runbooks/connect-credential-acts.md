@@ -5,6 +5,26 @@ membership record belongs in the person's private vault. The federation
 email record and issuer stay independent. A mailbox code proves a different
 fact from an accepted connection on an estate.
 
+## Register public keys for a hosted estate using direct signing
+
+Use this path for step 3 when the estate already has its own JOSE, SD-JWT and revision keys in the shared key service. Use the approved estate request and the signed town descriptor. The estate's existing issuer caller must be limited to status signing. Leave the listener pins unset during this step.
+
+```sh
+pnpm exec tsx scripts/estate-oneclick/run.mts --request <approved-request.json> --only issuer --direct --dry-run
+```
+
+Review the Connect address and chain before removing `--dry-run`. The live command checks the tenant and key purposes, declares Connect a service, anchors both signed public keys and deploys the runtime in vault mode. The runtime receives no signing token. Verify the Home DID against the chain. Continue with the scoped storage binding and accreditation steps. Status publication and issuance require the operator's own approved configuration.
+
+## First installation with direct signing
+
+For an estate that has never used a station, use the following sequence after registering its facets and scoped storage. Keep existing deployments on the migration path with `signing-route --to direct` or `--to station`. Preview each step with `--dry-run` before applying it.
+
+1. Supply the operator's public pins through `ESTATE_ISSUER_PINS_FILE`. Include the shared release service, this estate's tenant and publication keys, and both evidence settings. Omit the two station VPC service IDs. The release service has its own VPC ID.
+2. Complete the town's accreditation ceremony for the exported types. Verify the current root and link, the resolver and the publication term on the town's chain. Replace every stand-in with its verified value and remove its placeholder marker.
+3. Run `release-signer`, `issuance-approver`, `issuance-standing` and `issuance-signer --out <operator-directory>` as separate `--only` steps. The standing step needs authorization to approve the wire on chain. Check each existing estate's release row before installing the new one. Have the key service operator verify tenant scope and the release operator confirm the row is active.
+4. Run `--only signing-route --to direct --initial`. This updates only the issuance record. It checks the local signer, release row and standing record. It refuses an existing vault host, publisher, authority or approver configuration. It cannot confirm that the operator has reloaded the shared service.
+5. Run `issuer-host` then `issuance-workers`. Confirm the vault and authority use the same private signer. Verify the mailbox, independent observer and reader bindings before enrollment. Continue with `issuer-enrol` and the founding credential described below.
+
 ## A new estate, in order
 
 From nothing to the first issued credential. Builder steps run from the

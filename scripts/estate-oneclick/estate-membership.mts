@@ -54,6 +54,9 @@ export const membershipServices = (estate: string, vault = estate + '-vault') =>
   requireThat(ID.test(estate) && /^[a-z0-9-]{1,63}$/.test(vault), 'invalid_estate');
   return { ESTATE_MEMBERSHIP_ISSUER: vault, ESTATE_MEMBERSHIP_TRUST: estate + '-membership-trust' } as const;
 };
+/** One settings block without the comment lines that follow it: they head the NEXT estate's block, not this one. */
+export const bareBlock = (block: string): string => block.replace(/(?:\n[ \t]*(?:#[^\n]*)?)+$/, '').trim();
+
 const own = (source: string, estate: string) => {
   const sections = source.split(/(?=^\s*\[{1,2}env\.)/m);
   requireThat(sections.filter((s) => s.trimStart().startsWith('[env.' + estate + ']')).length === 1 &&
@@ -63,6 +66,15 @@ const own = (source: string, estate: string) => {
 const bindingOf = (sections: string[], estate: string, key: 'binding' | 'name', value: string) =>
   sections.filter((s) => s.trimStart().startsWith('[[env.' + estate + '.') &&
     new RegExp('^\\s*' + key + '\\s*=\\s*[\'"]' + value + '[\'"]', 'm').test(s));
+
+/** The initial direct route is only for a vault without a host or a publication route. */
+export function issuerHostConfigured(source: string, estate: string): boolean {
+  requireThat(ID.test(estate), 'invalid_estate');
+  const sections = own(source, estate);
+  const vars = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
+  return bindingOf(sections, estate, 'binding', ESTATE_PUBLICATION_BINDING).length > 0 ||
+    /^\s*(?:ESTATE_SIGNING|ESTATE_ISSUER_HOST|ESTATE_ISSUER_RECORD|ISSUER_REVISION)\s*=/m.test(vars);
+}
 
 /** Add the two bindings to this estate's runtime block. Idempotent; a binding that names another service (the retired
  *  `<estate>-membership-issuer` relay included) stops the build: the operator removes it, the builder never rewrites. */
@@ -74,7 +86,7 @@ export function stageMembershipBindings(source: string, estate: string, vault?: 
     const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\nservice = "' + services[binding] + '"' +
       (binding === 'ESTATE_MEMBERSHIP_ISSUER' ? '\nentrypoint = "' + ISSUER_HOST_ENTRYPOINT + '"' : '');
     const bound = bindingOf(sections, estate, 'binding', binding);
-    requireThat(bound.length === 0 || (bound.length === 1 && bound[0]!.trim() === want), 'conflicting_membership_service');
+    requireThat(bound.length === 0 || (bound.length === 1 && bareBlock(bound[0]!) === want), 'conflicting_membership_service');
     if (bound.length === 0) toml = toml.trimEnd() + '\n\n' + want + '\n';
   }
   return toml;
@@ -95,6 +107,8 @@ export interface IssuerHostInput {
   accreditationService: string;
   /** The Worker that sends the issuer agent's own operation: `send({ sender, to, data, nonce })`. */
   senderService: string;
+  /** This estate's vault Worker by its real name; `<estate>-vault` where the estate was built by the one-click builder. */
+  vaultService?: string;
   /** Set when the sender is a named entrypoint of that Worker (the estate runtime's `IssuerSender`). */
   senderEntrypoint?: string;
   /**
@@ -159,7 +173,7 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
 
   const object = '[[env.' + estate + '.durable_objects.bindings]]\nname = "' + ISSUER_CLOCK.binding + '"\nclass_name = "' + ISSUER_CLOCK.className + '"';
   const bound = bindingOf(sections, estate, 'name', ISSUER_CLOCK.binding);
-  requireThat(bound.length === 0 || (bound.length === 1 && bound[0]!.trim() === object), 'conflicting_issuer_clock');
+  requireThat(bound.length === 0 || (bound.length === 1 && bareBlock(bound[0]!) === object), 'conflicting_issuer_clock');
   if (!bound.length) append(object);
 
   const migrations = sections.filter((s) => s.trimStart().startsWith('[[env.' + estate + '.migrations]]'));
@@ -171,17 +185,17 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
 
   sections = own(toml, estate);
   // ISSUER_PLACED is this vault Worker again, by its default fetch: the only handler its placement moves (466 L50).
-  for (const [binding, service] of [['ISSUER_PLACED', estate + '-vault'], ['TOWN_FINALITY', input.townFinalityService], ['MEMBERSHIP_ACCREDITATION', input.accreditationService], ['ISSUER_SENDER', input.senderService]] as const) {
+  for (const [binding, service] of [['ISSUER_PLACED', input.vaultService ?? estate + '-vault'], ['TOWN_FINALITY', input.townFinalityService], ['MEMBERSHIP_ACCREDITATION', input.accreditationService], ['ISSUER_SENDER', input.senderService]] as const) {
     const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\nservice = "' + service + '"' +
       (binding === 'ISSUER_SENDER' && input.senderEntrypoint ? '\nentrypoint = "' + input.senderEntrypoint + '"' : '');
     const had = bindingOf(sections, estate, 'binding', binding);
-    requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_host_service');
+    requireThat(had.length === 0 || (had.length === 1 && bareBlock(had[0]!) === want), 'conflicting_issuer_host_service');
     if (!had.length) append(want);
   }
   if (publisher) {
     const want = publicationBinding(estate, publisher.signerService === undefined ? { station: publisher.publicationVpcServiceId! } : { direct: publisher.signerService });
     const had = bindingOf(sections, estate, 'binding', ESTATE_PUBLICATION_BINDING);
-    requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_host_service');
+    requireThat(had.length === 0 || (had.length === 1 && bareBlock(had[0]!) === want), 'conflicting_issuer_host_service');
     if (!had.length) append(want);
   }
   return toml;
@@ -189,6 +203,8 @@ export function stageIssuerHost(source: string, input: IssuerHostInput) {
 
 export interface IssuerRuntimeInput {
   estate: string;
+  /** The name in the signed badge, shared with the vault's issuer host. */
+  estateName: string;
   /** The sender's pins (apps/agent-runtime/src/issuer-sender.ts `IssuerSenderPins`): public values and one digest. */
   senderPins: Record<string, unknown>;
   townFinalityService: string;
@@ -214,16 +230,26 @@ export function stageIssuerRuntime(source: string, input: IssuerRuntimeInput) {
   let sections = own(source, estate);
   let toml = source;
   const table = sections.find((s) => s.trimStart().startsWith('[env.' + estate + '.vars]'))!;
+  // The runtime reconstructs the Open Badge signed through the authority. Its issuer, name and description
+  // must match the vault's approved document byte for byte. The runtime falls back to the ID only for that name.
+  const name = input.estateName;
+  requireThat(typeof name === 'string' && !!name && name.trim() === name && !/[\x00-\x1f\x7f]/.test(name) && noSecret(name), 'invalid_issuer_runtime_name');
+  const existing = /^\s*ESTATE_NAME\s*=\s*(.+)$/m.exec(table);
+  requireThat(!existing || [JSON.stringify(name), "'" + name + "'"].includes(existing[1]!.trim()), 'conflicting_issuer_runtime_name');
   const line = /^\s*ISSUER_SENDER\s*=\s*(.*)$/m.exec(table);
   requireThat(!line || line[1]!.trim() === "'" + text + "'", 'conflicting_issuer_runtime_setting');
-  if (!line) toml = toml.replace(table, () => table.trimEnd() + "\nISSUER_SENDER = '" + text + "'\n\n");
+  const additions = [
+    ...(!existing && name !== estate ? ["ESTATE_NAME = '" + name + "'"] : []),
+    ...(!line ? ["ISSUER_SENDER = '" + text + "'"] : []),
+  ];
+  if (additions.length) toml = toml.replace(table, () => table.trimEnd() + '\n' + additions.join('\n') + '\n\n');
   sections = own(toml, estate);
   const wanted: [string, string][] = [['TOWN_FINALITY', 'service = "' + input.townFinalityService + '"'],
     ...(input.published ? [[ISSUER_PUBLISHED.binding, 'service = "' + vault + '"\nentrypoint = "' + ISSUER_PUBLISHED.entrypoint + '"']] as [string, string][] : [])];
   for (const [binding, target] of wanted) {
     const want = '[[env.' + estate + '.services]]\nbinding = "' + binding + '"\n' + target;
     const had = bindingOf(sections, estate, 'binding', binding);
-    requireThat(had.length === 0 || (had.length === 1 && had[0]!.trim() === want), 'conflicting_issuer_runtime_service');
+    requireThat(had.length === 0 || (had.length === 1 && bareBlock(had[0]!) === want), 'conflicting_issuer_runtime_service');
     if (!had.length) toml = toml.trimEnd() + '\n\n' + want + '\n';
   }
   return toml;

@@ -18,6 +18,7 @@ import { UserIcon, BuildingIcon, LandmarkIcon, CheckIcon } from '../shared/Icons
 import { nameLabel } from '../../lib/domain';
 import { Popover } from '../shared/ui';
 import { actingBasis } from '../../lib/acting-basis';
+import { WorkspaceTrigger } from './WorkspaceTrigger';
 import { useOwnPhoto } from './chat/use-avatar';
 
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -162,24 +163,12 @@ export function AgentSwitcher() {
         onOpenChange={setOpen}
         panelStyle={{ width: 300, maxHeight: '70vh', overflowY: 'auto' }}
         trigger={(p) => (
-          <button
+          <WorkspaceTrigger
             {...p}
-            aria-label="Switch workspace"
-            style={{
-              display: 'flex', alignItems: 'center', gap: '.5rem', padding: '.3rem .6rem', minHeight: 0,
-              background: 'var(--color-surface)', border: '1px solid var(--color-border-strong)', borderRadius: 8,
-              color: 'var(--color-text-primary)', cursor: 'pointer', fontWeight: 400, maxWidth: 260,
-            }}
-          >
-            {active.kind === 'org' ? <BuildingIcon size={16} /> : active.kind === 'service' ? <LandmarkIcon size={16} /> : active.kind === 'person' ? face(18) : <UserIcon size={16} />}
-            <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', minWidth: 0, maxWidth: 200 }}>
-              <span style={{ fontWeight: 650, fontSize: '.84rem', lineHeight: 1.15, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 170 }}>
-                {triggerName}
-              </span>
-              <span style={{ fontSize: '.66rem', opacity: 0.6, lineHeight: 1.1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 190 }}>{caption}</span>
-            </span>
-            <span aria-hidden style={{ opacity: 0.5, fontSize: '.7rem' }}>▾</span>
-          </button>
+            icon={active.kind === 'org' ? <BuildingIcon size={16} /> : active.kind === 'service' ? <LandmarkIcon size={16} /> : active.kind === 'person' ? face(18) : <UserIcon size={16} />}
+            label={triggerName}
+            caption={caption}
+          />
         )}
       >
         {heading('Your smart agents')}

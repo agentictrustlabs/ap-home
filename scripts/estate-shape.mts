@@ -17,6 +17,7 @@
 // difference between two estates of one town is drift rather than a choice.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseHarnessSettings } from '../apps/agent-runtime/src/harness-settings.ts';
 
 /** The Vercel project of an estate's Home: the declaration's `homeProject`, else the label of a `*.vercel.app` homeHost,
  *  else `<id>-home` (the builder's naming). A script's own default is never the answer. */
@@ -108,12 +109,13 @@ export type EstateDeclaration = {
  *   runtime.vars       plain variables of `[env.<id>.vars]`
  *   runtime.services   `[[env.<id>.services]]` bindings, binding name to Worker name (no entrypoint)
  *   home.vars          plain variables of the Cloudflare Home's generated config
+ *   home.services      private Workers for that Home (default export only)
  * The names are a closed list: this is not a second `extras`.
  */
-export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string> } };
+export type ReleaseBindings = { runtime?: { vars?: Record<string, string>; services?: Record<string, string> }; home?: { vars?: Record<string, string>; services?: Record<string, string> } };
 export const RELEASE_RUNTIME_VAR = /^FEDERATED_(HOME_ORIGIN|PROTECTED_NAMING|CREDENTIALS_PROFILE(?:_\d+)?)$/;
 export const RELEASE_RUNTIME_SERVICE = /^(FEDERATED_(HOLDER|ISSUERS|RECEIPTS|TRUST|SPONSOR|NAME_HOLDER|NAME_ISSUERS)|HOLDER_HOME_AUTH)$/;
-export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL|ESTATE_ACCOUNT_EMAIL)$/;
+export const RELEASE_HOME_VAR = /^(FEDERATED_PROTECTED_NAMING|ESTATE_EMAIL_CREDENTIAL|ESTATE_ACCOUNT_EMAIL|AP_PRIVATE_AGENT_REQUIRED)$/;
 const secretShaped = (text: string) => /"d"\s*:|Bearer |eyJ[A-Za-z0-9_-]{10,}\./.test(text);
 /** What is wrong with a declaration's release bindings. Empty when it declares none. */
 export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHost' | 'homeProvider' | 'releaseBindings' | 'extras'>): { what: string; detail: string }[] => {
@@ -122,7 +124,7 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
   if (r === undefined) return out;
   const bad = (what: string, detail: string) => out.push({ what: `releaseBindings.${what}`, detail });
   if (!r || typeof r !== 'object' || Object.keys(r).some((k) => k !== 'runtime' && k !== 'home')) { bad('', 'takes runtime and home, nothing else'); return out; }
-  if (Object.keys(r.runtime ?? {}).some((k) => k !== 'vars' && k !== 'services') || Object.keys(r.home ?? {}).some((k) => k !== 'vars')) bad('', 'runtime takes vars and services; home takes vars');
+  if (Object.keys(r.runtime ?? {}).some((k) => k !== 'vars' && k !== 'services') || Object.keys(r.home ?? {}).some((k) => k !== 'vars' && k !== 'services')) bad('', 'runtime and home take vars and services');
   const text = (where: string, k: string, v: unknown) => {
     if (typeof v !== 'string' || !v || /[\n\r]/.test(v) || (v.includes("'") && v.includes('"')) || /\s#/.test(v)) bad(`${where}.${k}`, 'must be one line of text that a TOML string can hold (no line break, not both quote kinds, no " #")');
     else if (secretShaped(v)) bad(`${where}.${k}`, 'holds something shaped like a secret: a declaration is public');
@@ -133,7 +135,10 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
     else text('runtime.vars', k, v);
   }
   for (const [k, v] of Object.entries(r.runtime?.services ?? {})) {
-    if (!RELEASE_RUNTIME_SERVICE.test(k)) bad(`runtime.services.${k}`, 'is not a release service binding of the runtime');
+    if (k === 'TOWN_FINALITY') {
+      if (d.id !== 'ap3-estate' || d.homeHost !== 'ap3.agenticprimitives.net' || v !== 'hn-town-finality')
+        bad('runtime.services.TOWN_FINALITY', 'must match the pinned AP3 private account reader');
+    } else if (!RELEASE_RUNTIME_SERVICE.test(k)) bad(`runtime.services.${k}`, 'is not a release service binding of the runtime');
     else if (typeof v !== 'string' || !/^[a-z0-9-]{1,63}$/.test(v) || v === `${d.id}-runtime`) bad(`runtime.services.${k}`, 'must name a Worker other than this estate\'s runtime');
   }
   for (const [k, v] of Object.entries(r.home?.vars ?? {})) {
@@ -141,6 +146,15 @@ export const releaseBindingFindings = (d: Pick<EstateDeclaration, 'id' | 'homeHo
     else if (d.homeProvider !== 'cloudflare') bad(`home.vars.${k}`, 'only a Cloudflare Home has a generated config to carry it');
     else text('home.vars', k, v);
   }
+  const services = r.home?.services;
+  if (services !== undefined && (!services || typeof services !== 'object' || Array.isArray(services))) bad('home.services', 'must be a map of binding names to Workers');
+  for (const [key, service] of Object.entries(services ?? {})) {
+    if (key !== 'PRIVATE_AGENT_GATE') bad(`home.services.${key}`, 'is not a release service binding of the Home');
+    else if (d.homeProvider !== 'cloudflare' || service !== `${d.id}-private-agent`) bad('home.services.PRIVATE_AGENT_GATE', 'must name the private agent service of this Cloudflare estate');
+  }
+  const required = r.home?.vars?.AP_PRIVATE_AGENT_REQUIRED;
+  if ((required !== undefined || services?.PRIVATE_AGENT_GATE !== undefined) && (required !== '1' || !services?.PRIVATE_AGENT_GATE))
+    bad('home.vars.AP_PRIVATE_AGENT_REQUIRED', 'declare 1 together with PRIVATE_AGENT_GATE');
   for (const [where, vars] of [['runtime', r.runtime?.vars], ['home', r.home?.vars]] as const) {
     const v = vars?.FEDERATED_PROTECTED_NAMING;
     if (v !== undefined && v !== 'true' && v !== 'false') bad(`${where}.vars.FEDERATED_PROTECTED_NAMING`, 'is true or false');
@@ -333,6 +347,10 @@ export const setWranglerVar = (tomlPath: string, env: string, key: string, value
   for (let i = start + 1; i < lines.length; i++) if (lines[i]!.trim().startsWith('[')) { end = i; break; }
   const want = `${key} = ${value.includes('"') ? `'${value}'` : `"${value}"`}`;
   const before = wranglerVars(tomlPath, env)[key];
+  const folded = rawWranglerVars(tomlPath, env).HARNESS_SETTINGS;
+  if (key !== 'HARNESS_SETTINGS' && folded && key in JSON.parse(folded)) {
+    return { before, changed: setWranglerVar(tomlPath, env, 'HARNESS_SETTINGS', JSON.stringify({ ...JSON.parse(folded), [key]: value })).changed };
+  }
   const at = lines.slice(start + 1, end).findIndex((l) => new RegExp(`^${key}\\s*=`).test(l.trim()));
   if (at >= 0) {
     if (lines[start + 1 + at]!.trim() === want) return { before, changed: false };
@@ -759,6 +777,12 @@ export const isTownBaseline = (k: string): boolean =>
  * the `[env.<name>.vars]` tables, and adding a parser to this repo changes every other developer's install.
  */
 export const wranglerVars = (tomlPath: string, env: string): Record<string, string> => {
+  // A runtime near Cloudflare's limit carries its tuning values in one setting: read here under their own names.
+  const { HARNESS_SETTINGS, ...own } = rawWranglerVars(tomlPath, env);
+  return HARNESS_SETTINGS ? { ...own, ...parseHarnessSettings(HARNESS_SETTINGS, (name) => name in own) } : own;
+};
+/** The vars exactly as written: what Cloudflare counts. */
+export const rawWranglerVars = (tomlPath: string, env: string): Record<string, string> => {
   const out: Record<string, string> = {};
   let inside = false;
   for (const line of readFileSync(tomlPath, 'utf8').split('\n')) {

@@ -16,10 +16,11 @@
 //                               deployments are machine-specific and gitignored, so they are injected
 //                               here rather than imported — `scripts/gen-dev-vars.ts` writes it.
 //
-// R7.3: the Base Sepolia addresses come from the @agenticprimitives/contracts package's generated
-// deployments module so a contracts redeploy auto-propagates here without any per-app sync (this
-// used to require touching three chain.ts files in lockstep — see 2026-06-01 deploy session).
+// Reviewed public records are maintained in deployments/ independently of npm ABI releases.
 
+import { movedAddresses, type MovedAddresses } from './renewed-permission';
+import frontRange from '../../../../deployments/json/fr-town-2.json';
+import hn from '../../../../deployments/json/hn-town.json';
 import { contractsGenerationOf } from '@agenticprimitives/agent-account';
 import { defineChain, type Chain } from 'viem';
 import { baseSepolia } from 'viem/chains';
@@ -91,11 +92,13 @@ export const EXPLORER: string =
   process.env.NEXT_PUBLIC_EXPLORER_ADDRESS_BASE
   ?? (CHAIN_ID === baseSepolia.id ? 'https://sepolia.basescan.org/address/' : '');
 
-// The committed deployment for THIS chain, from the contracts package's generated modules — the single
+// The committed deployment for THIS chain, from the reviewed deployment manifests — the single
 // source of truth every consumer shares (R7.3). Absent for a machine-local chain (anvil), which is what
 // the injected JSON is for.
 const COMMITTED: Record<number, DeploymentsDoc> = {
   [baseSepolia.id]: BASE_SEPOLIA as unknown as DeploymentsDoc,
+  [frontRange.chainId]: frontRange as unknown as DeploymentsDoc,
+  [hn.chainId]: hn as unknown as DeploymentsDoc,
   34348: FAITHCHAIN as unknown as DeploymentsDoc,
 };
 
@@ -136,9 +139,6 @@ export const DEPLOYMENT_EPOCH: string | undefined = DEPLOYED.deploymentEpoch;
 
 const addr = (k: string): Address => (DEPLOYED[k] ?? '0x0000000000000000000000000000000000000000') as Address;
 
-/** Deployed contracts for CHAIN_ID. Single source of truth: `packages/contracts/deployments-<network>.json`
- *  (Base Sepolia via the `@ap-home/deployments/base-sepolia` subpath; anything else via
- *  NEXT_PUBLIC_CONTRACTS_JSON). Keys absent from a local deployment resolve to the zero address. */
 /** Spec 408/410 — the contract generation this estate runs (1 pre-spec-408, 2 spec 408, 3 spec 410): a deployment fact read from the
  *  deployments JSON, never inferred from a failed read. */
 export const CONTRACTS_GENERATION = contractsGenerationOf(DEPLOYED as { contractsGeneration?: unknown });
@@ -186,6 +186,14 @@ export const CONTRACTS = {
 export const PREVIOUS_GENERATION: { bridge: Address; factory: Address } | null = (() => {
   const d = DEPLOYED as unknown as { generation5Bridge?: Address; previousGeneration?: { agentAccountFactory?: Address } };
   return d.generation5Bridge && d.previousGeneration?.agentAccountFactory ? { bridge: d.generation5Bridge, factory: d.previousGeneration.agentAccountFactory } : null;
+})();
+
+/** The contracts that move replaced, old address to new. Empty on an estate that never moved. */
+export const MOVED_CONTRACTS: MovedAddresses = movedAddresses((DEPLOYED as unknown as { previousGeneration?: Record<string, unknown> }).previousGeneration, DEPLOYED as unknown as Record<string, unknown>);
+/** Where a permission from before that move is asked about: the manager that recorded withdrawals, and its time limit. */
+export const PREVIOUS_PERMISSIONS: { manager: Address; timestamp?: Address } | null = (() => {
+  const p = (DEPLOYED as unknown as { previousGeneration?: { delegationManager?: Address; timestampEnforcer?: Address } }).previousGeneration;
+  return p?.delegationManager ? { manager: p.delegationManager, timestamp: p.timestampEnforcer } : null;
 })();
 
 /** Spec 445 (audit RUNC-1) — the contracts the organization's OVERSIGHT wire is built from, in the shape

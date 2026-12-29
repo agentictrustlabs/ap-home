@@ -46,7 +46,7 @@ function privatePost(service: Service | undefined, host: string) {
   };
 }
 
-export function privateIssuers<Proof>(service: Service): PrivateIssuers<Proof> {
+export function privateIssuers<Proof>(service: Service | undefined): PrivateIssuers<Proof> {
   const post = privatePost(service, 'issuers');
   return {
     send: proof => post('send', { proof }),
@@ -99,7 +99,7 @@ function pause(ms: number, signal: AbortSignal) {
 // pending after this long, well inside the first proof's life.
 export const firstRenewalAfter = 12_000;
 
-function journeyIssuers(service: Service, canceled?: AbortSignal, mark: Mark = () => {}, nameService?: Service): PrivateIssuers<HomeProof> {
+function journeyIssuers(service: Service | undefined, canceled?: AbortSignal, mark: Mark = () => {}, nameService?: Service): PrivateIssuers<HomeProof> {
   const direct = privateIssuers<string>(service);
   const names = nameService && privateIssuers<string>(nameService);
   const forProof = (p: HomeProof) => {
@@ -131,6 +131,7 @@ function journeyIssuers(service: Service, canceled?: AbortSignal, mark: Mark = (
         const start = Date.now();
         const fresh = await issue(signal);
         if (!active()) return;
+        if (!service) throw Error('credential_action_refused');
         const response = await service.fetch(new Request('https://issuers.internal/continue-email', {
           method:'POST', redirect:'manual', signal,
           headers:{'content-type':'application/json','x-ap-continuation':continuation},
@@ -175,12 +176,20 @@ export function federatedHome(
   env: FederatedHomeEnv, identity: Omit<HomeScope, 'audience'>, session: string, vault: JourneyOptions<string>['vault'], now: () => number = Date.now,
   consent?: (intent:HolderIntent, enrolled?:Enrolled | Membership) => Promise<string>, canceled?: AbortSignal,
 ) {
-  if (!env.FEDERATED_CREDENTIALS_PROFILE || !env.FEDERATED_ISSUERS || !env.FEDERATED_RECEIPTS ||
-      !env.FEDERATED_HOLDER || !env.FEDERATED_TRUST || env.FEDERATED_RECEIPTS === env.FEDERATED_ISSUERS)
-    throw new Error('incomplete_credential_bindings');
+  if (!env.FEDERATED_CREDENTIALS_PROFILE || !env.FEDERATED_TRUST) throw new Error('incomplete_credential_bindings');
   const { audience, profiles } = JSON.parse(env.FEDERATED_CREDENTIALS_PROFILE) as Profile;
-  if (!profiles?.EmailVerified || (env.FEDERATED_PROTECTED_NAMING === 'true' && !profiles.NameRegistered))
-    throw new Error('incomplete_issuer_profiles');
+  // An estate may verify email locally while enrolling only existing Commons registrations.
+  const namesOnly = profiles && Object.keys(profiles).join() === 'NameRegistered' && !!profiles.NameRegistered;
+  if (namesOnly) {
+    if (!env.FEDERATED_NAME_HOLDER || !env.FEDERATED_NAME_ISSUERS || env.FEDERATED_ISSUERS ||
+        env.FEDERATED_RECEIPTS || env.FEDERATED_HOLDER || env.FEDERATED_SPONSOR || env.FEDERATED_PROTECTED_NAMING === 'true')
+      throw new Error('incomplete_name_bindings');
+  } else {
+    if (!env.FEDERATED_ISSUERS || !env.FEDERATED_RECEIPTS || !env.FEDERATED_HOLDER ||
+        env.FEDERATED_RECEIPTS === env.FEDERATED_ISSUERS) throw new Error('incomplete_credential_bindings');
+    if (!profiles?.EmailVerified || (env.FEDERATED_PROTECTED_NAMING === 'true' && !profiles.NameRegistered))
+      throw new Error('incomplete_issuer_profiles');
+  }
   const scope = { ...identity, audience };
   const nameHolderService = env.FEDERATED_NAME_HOLDER, nameIssuerService = env.FEDERATED_NAME_ISSUERS;
   const email = [env.FEDERATED_HOLDER, env.FEDERATED_ISSUERS, env.FEDERATED_RECEIPTS, env.FEDERATED_TRUST, env.FEDERATED_SPONSOR];
@@ -227,13 +236,14 @@ export function federatedHome(
       (['account', 'did', 'keyId', 'revocationList', 'suspensionList'] as const).some(k =>
         typeof memberProfile[k] !== 'string' || memberProfile[k] !== nameProfile[k]) ||
       memberProfile.publicKeyJwk?.x !== nameProfile.publicKeyJwk?.x || memberProfile.publicKeyJwk?.y !== nameProfile.publicKeyJwk?.y ||
-      memberProfile.typeId === nameProfile.typeId || memberProfile.typeId === profiles.EmailVerified.typeId))
+      memberProfile.typeId === nameProfile.typeId || memberProfile.typeId === profiles.EmailVerified?.typeId))
     throw new Error('incomplete_member_bindings');
   const members = memberProfile ? { digest: credentialDigestOf } : undefined;
   const nameHolder = privatePost(nameHolderService, 'holder');
   const holder = privatePost(env.FEDERATED_HOLDER, 'holder');
   const issuerService = env.FEDERATED_ISSUERS;
   async function prepareEmail() {
+    if (!issuerService) return;
     // Only the estate's public audience. No session, mailbox, or proof.
     // This hint confers no authority. Older issuers can ignore the request.
     try {
@@ -325,7 +335,7 @@ export function federatedHome(
               (member ? !members || cmd.purpose !== 'estate.member' : !enrolments || cmd.purpose !== 'name.register'))
             throw Error('credential_action_refused');
           // Each purpose names only its own issuer entry, so neither command can be read as the other.
-          const intent = issuerIntent(scope, cmd, {EmailVerified:emailIssuer(env.FEDERATED_CREDENTIALS_PROFILE),
+          const intent = issuerIntent(scope, cmd, {
             ...(member ? {EstateMember:issuer} : {NameRegistered:issuer})});
           const approved = await consent(structuredClone(intent), structuredClone(enrolled));
           if (canceled?.aborted || typeof approved !== 'string' || !approved || approved === session) throw Error('holder_proof_required');
@@ -373,8 +383,11 @@ export function federatedHome(
     exportHeld: journey.exportHeld,
     async act(action: Parameters<typeof journey.act>[0]) {
       try {
+        if (namesOnly && action.action !== 'status' && action.action !== 'enrol' &&
+            !((action.action === 'accept' || action.action === 'decline') && action.type === 'NameRegistered'))
+          throw Error('credential_action_refused');
         const view = await journey.act(action);
-        return view.email === 'valid' ? { ...view, emailIssuerDid: profiles.EmailVerified.did } : view;
+        return profiles.EmailVerified && view.email === 'valid' ? { ...view, emailIssuerDid: profiles.EmailVerified.did } : view;
       } finally {
         mark('end');
         console.log(JSON.stringify({ journey:'email', stages }));

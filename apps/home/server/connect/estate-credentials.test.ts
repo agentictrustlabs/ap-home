@@ -189,13 +189,39 @@ describe('no receipt', () => {
     expect(rt.sent[0]!.body.receipt).toBeUndefined();
   });
 
-  it('“Verify my email” for a signed-in person leaves a receipt the next request presents', async () => {
-    const e = await estate();
+  it('“Verify my email” for a signed-in person leaves a receipt the next request presents', async ({ onTestFinished }) => {
+    // Linking an address changes the existing account's login methods. Exercise the
+    // real deployment guard using a single canonical block for this passkey agent.
+    const { CHAIN_ID, CONTRACTS } = await import('../../src/lib/chain');
+    const rpc = 'https://chain.example.test';
+    const account = PASSKEY_AGENT.split(':')[2]!;
+    const hash = '0x' + '42'.repeat(32);
+    const calls: string[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (url !== rpc) throw Error('unexpected network request');
+      const { id, method, params } = JSON.parse(String(init?.body));
+      calls.push(method);
+      let result;
+      if (method === 'eth_chainId') result = '0x' + CHAIN_ID.toString(16);
+      else if (method === 'eth_getBlockByNumber') result = {
+        number: '0x8', hash, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16),
+      };
+      else if (params[1]?.blockHash === hash && params[1]?.requireCanonical === true) {
+        if (method === 'eth_getCode' && params[0] === account) result = '0x6001';
+        if (method === 'eth_call' && params[0]?.to === account && params[0]?.data === '0xb0d691fe')
+          result = '0x' + CONTRACTS.entryPoint.slice(2).padStart(64, '0');
+      }
+      if (!result) throw Error('unexpected chain read');
+      return Response.json({ jsonrpc: '2.0', id, result });
+    });
+    onTestFinished(() => { fetchMock.mockRestore(); });
+    const e = await estate({ RPC_URL: rpc });
     const token = await passkeySession(e.env);
     const signedIn = (path: string, body: unknown) => new Request(`${ORIGIN}${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'x-real-ip': '203.0.113.9', authorization: `Bearer ${token}` } });
     expect((await start({ request: signedIn('/connect/email/start', { email: EMAIL }), env: e.env } as never)).status).toBe(200);
     const linked = await verify({ request: signedIn('/connect/email/verify', { email: EMAIL, otp: e.mailed.at(-1)! }), env: e.env } as never);
     expect(await linked.json()).toEqual({ status: 'linked', via: 'email' });
+    expect(calls).toEqual(expect.arrayContaining(['eth_getCode', 'eth_call']));
     const rt = runtime(() => ({ json: { results: { member: VALID, email: VALID } } }));
     await ask(route(rt.deps), e.env, token);
     const verdict = await verifyMailboxReceipt(rt.sent[0]!.body.receipt!, { key: e.publicKey, estate: ESTATE, origin: ORIGIN, audience: AUDIENCE, agent: PASSKEY_AGENT, now: Math.floor(Date.now() / 1000) });
@@ -302,6 +328,14 @@ describe('refusals', () => {
     const down = await ask(route({ fetch: (async () => { throw Error('unreachable'); }) as never }), e.env, token);
     expect(down.status).toBe(503);
     expect((await ask(route({ runtime: () => null }), e.env, token)).status).toBe(503);
+  });
+
+  it('reports an unbound issuer only as a flag, separately from what the holder has', async () => {
+    const e = await estate();
+    const results = { member: VALID, email: NONE };
+    const rt = runtime(() => ({ json: { results, issuanceUnavailable: true, details: 'private' } }));
+    const r = await ask(route(rt.deps), e.env, await passkeySession(e.env));
+    expect(await r.json()).toEqual({ enabled: true, emailOffered: true, issuanceUnavailable: true, results });
   });
 
   it('passes only a view’s own fields to the browser', async () => {

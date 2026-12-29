@@ -22,7 +22,7 @@ export async function prepareApprovedIssue(
   let disclosures: string[];
   if (order.kind === 'estate-membership') {
     // The row of the estate's table this order names: it says which credential type the signature evidence carries.
-    const row = estateCredentialTypeById(order.credentialType);
+    const row = estateCredentialTypeById(order.credentialType, order.profile);
     if (!row || !badge || time >= badge.expiresAt || badge.facet.keyId !== order.keyId ||
         badge.facet.subjectAgent !== order.subject) throw Error('invalid_issue');
     // Stop at the Core signer boundary. Only AKCS ever signs this input.

@@ -1,3 +1,4 @@
+import { networkSite } from '@ap-home/shared/network-mandate';
 import { MailboxAccess, type MailboxRequest } from './federated-mailbox.js';
 import { HolderReadReuse } from './holder-read-reuse.js';
 import { NameAccess, type NameAccessRequest } from './federated-name-access.js';
@@ -8,7 +9,9 @@ import { holderScope } from './federated-holder-runtime.js';
 import { credentialCustodies } from './stands-for.js';
 import { mayActForDeps } from './index.js';
 import { FEDERATED_HOME } from './federated-credentials';
-import { ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeOfRecord } from '@ap-home/shared/estate-credential-types';
+import { ESTATE_CREDENTIAL_TYPE_KEYS, ESTATE_NAME_REGISTRIES, ESTATE_CREDENTIAL_TYPE_NAMES, estateCredentialTypeOfRecord } from '@ap-home/shared/estate-credential-types';
+import { membershipSharing } from './organization-member-sharing.js';
+import { isOrganizationCredential, MEMBER_VAULT_OP, accessOrganizationCredential } from './organization-member-vault.js';
 import { ACCOUNT_EMAIL_HOLDER_FLAG, ACCOUNT_EMAIL_HOLDER_RECORD, isAccountEmailRecord } from '@ap-home/shared/account-email';
 // InteractionsDO — the per-principal SERIALIZED execution point for the interaction substrate
 // (spec 322 W2; the embryo of spec 316's PrincipalGatewayDO). One instance per principal SA
@@ -111,6 +114,7 @@ import { wrapSessionSignature } from '@agenticprimitives/a2a';
 import { internalHeaders, internalMarker, isInternalCall } from './internal-marker.js';
 import { chainedAuditSinkFor, type ChainedSinkEnv } from './audit-chain.js';
 import { recordedEffect, requestDigestOf } from './required-audit.js';
+import { selectsPersonSession, handlePersonInteraction, personAuditFailure } from './person-interactions.js';
 import { interactionsOpClass } from './audit-classes.js';
 import { PAIRING_KEY, PAIRING_INDEX_KEY, PAIRING_TTL_MS, PAIRING_CAP, mintCode, parsePairingOptions, claim as pairingClaim, complete as pairingComplete, take as pairingTake, isExpired as pairingExpired, checkProof as pairingCheckProof, noteMiss as pairingNoteMiss, confirmationOf as pairingConfirmationOf, PAIRING_MISS_KEY, type PairingStateV1 } from './runtime-pairing.js';
 import { parseRuntimeHost, memberWakeSecret, RUNTIME_HOST_KEY, RUNTIME_WAKES_KEY, RUNTIME_WAKE_PREFIX, RUNTIME_WAKES_CAP, type WakeReceiptV1 } from './runtime-wake.js';
@@ -403,7 +407,7 @@ const ESTATE_CREDENTIAL_RECORDS = ESTATE_CREDENTIAL_TYPE_KEYS.map((key) => ESTAT
 /** Is this one of the estate's own held credential records (member, email, …)? */
 const estateCredentialRecord = (key: unknown): boolean => estateCredentialTypeOfRecord(String(key ?? '').trim()) !== null || String(key ?? '').trim() === ACCOUNT_EMAIL_HOLDER_RECORD;
 const ESTATE_RECORD_REQUIREMENT: Record<string, readonly ScopeRequirement[]> = { ...Object.fromEntries(
-  ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:' + row.holderRecord])])),
+  ESTATE_CREDENTIAL_RECORDS.map((row) => [row.holderRecord, scopeRequirement(INTERACTIONS_GRANT_SCOPES, [row.holderRecord.startsWith('credential.received:') ? 'vault:credential.received:*' : 'vault:' + row.holderRecord])])),
   // Account-only Email Verified: private like the rows above, under a scope the Home's present grant carries.
   [ACCOUNT_EMAIL_HOLDER_RECORD]: scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:credential.received:*']) };
 /** The holder-private records, and the one flag each record's own ceremony sends. A request names exactly one. */
@@ -419,10 +423,15 @@ class HolderVaultRefusal extends Error {
   constructor(readonly kind: 'grant' | 'key') { super('holder vault refused'); }
 }
 function checkHolderReply(resource: string, resp: Response, out: {ok?:boolean; error?:string}) {
-  if ((resource !== FEDERATED_HOME && !estateCredentialRecord(resource)) || (resp.ok && out.ok === true)) return;
+  if ((resource !== FEDERATED_HOME && !estateCredentialRecord(resource) && !isOrganizationCredential(resource)) || (resp.ok && out.ok === true)) return;
   if (out.error === 'record_scope_denied' || out.error === 'session_leaf_required') throw new HolderVaultRefusal('grant');
   if (out.error === 'vault_key_unauthorized') throw new HolderVaultRefusal('key');
 }
+// Spec 470. These private keys can identify a member or link a request to a receipt.
+// Require explicit vault replies and omit the keys and upstream errors from diagnostics.
+const membershipIssuerRecord = (resource: string) =>
+  /^(?:org\.membership:member:|credential\.request:organization:ap-account-v1:)0x[0-9a-f]{40}$/.test(resource) ||
+  /^credential\.issued:0x[0-9a-f]{64}$/.test(resource);
 const WROTE_REVISION_MS = 60_000;
 function holderVaultFailure(e: unknown, recordType: string = FEDERATED_HOME) {
   if (e instanceof HolderVaultRefusal) return e.kind === 'grant' ? holderGrantRequired(recordType) :
@@ -1185,6 +1194,9 @@ export class InteractionsDO {
         for (let attempt = 0; attempt < 4; attempt++) {
           countVaultCall(toolName, { throttled: attempt > 0 });
           const resp = await callMcpToolBound({ env, toolName, grant, sessionLeaf: leaf, toolArgs });
+          // A private membership deposit is authorized for one attempt against fresh consent and standing.
+          // Return throttles to the ceremony. A later attempt must run the holder checks again.
+          if (toolName === 'set_vault_record' && isOrganizationCredential(toolArgs.recordType)) return resp;
           if (resp.status !== 401 && resp.status !== 429) return resp;
           const peek = resp.clone();
           const out = (await peek.json().catch(() => ({}))) as { code?: string; retryAfterMs?: number };
@@ -1283,7 +1295,7 @@ export class InteractionsDO {
    * paged-index ops use it to reach the legacy record and the page records as they are stored. Reads of the index or a
    * page come back plain (catalog-codec.ts); writes of them go compact.
    */
-  private vaultRaw(grant: IncomingDelegation) {
+  private vaultRaw(grant: IncomingDelegation, strictReply = false) {
     const callTool = (toolName: VaultToolName, toolArgs: Record<string, unknown>): Promise<Response> =>
       this.mcpVaultTool(grant, toolName, toolArgs);
     const isIndexData = (resource: string): boolean => resource === CATALOG_RECORD || (isPagedCatalogRecord(resource) && resource !== CATALOG_ROOT_RECORD);
@@ -1305,11 +1317,12 @@ export class InteractionsDO {
         const out = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string; code?: string; detail?: string };
         checkHolderReply(resource, resp, out);
         if (resp.ok && out.ok !== false) {
-          if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || estateCredentialRecord(resource)) && out.ok !== true)
+          if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || estateCredentialRecord(resource) || isOrganizationCredential(resource) || strictReply) && out.ok !== true)
             throw Error('invalid holder vault acknowledgement');
           return;
         }
         if (isRetryableVaultToolFailure(resp.status, out)) {
+          if (isOrganizationCredential(resource)) throw InteractionsDO.vaultThrottledError('write');
           if (attempt < 3) { await new Promise((r) => setTimeout(r, InteractionsDO.VAULT_THROTTLE_BACKOFF_MS * (attempt + 1))); continue; }
           throw InteractionsDO.vaultThrottledError('write');
         }
@@ -1343,7 +1356,7 @@ export class InteractionsDO {
         if (out.ok === false && out.error === 'record_scope_denied') throw new Error('record_scope_denied');
         if (out.ok === false) { lastErr = out.error ?? 'vault read unauthorized'; if (attempt < 3) { await new Promise((r) => setTimeout(r, 120)); continue; } throw new Error(lastErr); }
         // The private holder records can be initialized only on an explicit empty response.
-        if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || estateCredentialRecord(resource)) && (out.ok !== true || out.data === undefined))
+        if ((resource === FEDERATED_HOME || resource === HOLDER_MAILBOX || estateCredentialRecord(resource) || isOrganizationCredential(resource) || strictReply) && (out.ok !== true || out.data === undefined))
           throw Error('invalid holder vault response');
         // Whoever stored it, the caller gets the plain index (a compact record from this side, or the vault service's own expansion).
         return out.data === null || out.data === undefined ? null : { data: (isIndexData(resource) ? expandCatalog(out.data) : out.data) as T };
@@ -2947,7 +2960,12 @@ export class InteractionsDO {
     const parts = new URL(request.url).pathname.split('/').filter(Boolean);
     const op = parts[2] ?? '';
     const principal = (parts[1] ?? '').toLowerCase();
-    if (parts.length !== 3 || !isInteractionsOp(op) || !/^0x[0-9a-f]{40}$/.test(principal) || interactionsOpClass(op) !== 'authority') return this.handleOp(request);
+    // A private receipt has no harness invocation. Use this same chain for its creation and every
+    // reconciliation, even after a lost acknowledgement. The header can only add a required audit.
+    const receipt = (op === 'internal.coordination.vaultWrite' || op === 'internal.coordination.vaultRead') &&
+      request.headers.get('x-ap-membership-receipt') === '1' && isInternalCall(request, this.env);
+    if (parts.length !== 3 || !isInteractionsOp(op) || !/^0x[0-9a-f]{40}$/.test(principal) ||
+        (!receipt && !selectsPersonSession(request) && interactionsOpClass(op) !== 'authority')) return this.handleOp(request);
     const requestDigest = await requestDigestOf(await request.clone().text().catch(() => ''));
     const rec = await recordedEffect({
       sink: chainedAuditSinkFor(this.env as unknown as ChainedSinkEnv), kind: 'interactions.op',
@@ -2959,6 +2977,8 @@ export class InteractionsDO {
       ...(res.status >= 400 ? { reason: `HTTP ${res.status}` } : {}),
       context: { status: res.status },
     }));
+    // Never echo a private result or internal error if the audit did not close.
+    if (selectsPersonSession(request) && (!rec.performed || rec.auditUnrecorded)) return personAuditFailure(rec.performed);
     if (!rec.performed) return json({ ok: false, error: rec.words, code: 'audit-unrecorded' }, 503);
     if (!rec.auditUnrecorded) return rec.value;
     // The op ran and succeeded; its record did not land. Said on the answer, never hidden, never retried.
@@ -3066,12 +3086,13 @@ export class InteractionsDO {
       console.warn(`[interactions] refused ${op}: ${mine.why}`);
       return json({ error: 'this is not that principal’s object' }, 403);
     }
+    if (selectsPersonSession(request)) return handlePersonInteraction(request, this.env, principal, op);
     const rawBody = await request.text();
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(rawBody) as Record<string, unknown>; } catch { /* empty body ok */ }
     // No raw credential record in a display, inventory, tool, steward or app
     // read. The dedicated ceremony also needs the in-Worker check below.
-    const holderRecord = (key: unknown) => [FEDERATED_HOME, HOLDER_MAILBOX].includes(String(key ?? '').trim()) || estateCredentialRecord(key);
+    const holderRecord = (key: unknown) => [FEDERATED_HOME, HOLDER_MAILBOX].includes(String(key ?? '').trim()) || estateCredentialRecord(key) || isOrganizationCredential(key);
     // Consent for a proof about a name the person already owns (ap-federation
     // spec 464). No record is read or written: the authority is the actor's
     // live custody of this account, checked on every access
@@ -3092,6 +3113,30 @@ export class InteractionsDO {
         }, Date.now, memberIssuer(this.env));
         return json({ok:true,...out});
       })().catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
+    }
+    // Spec 470. Only this in-Worker operation can read the private opening or create a membership.
+    // The generic record, steward, app and harness doors below refuse the whole prefix.
+    if (op === MEMBER_VAULT_OP) {
+      const holder = this.env.ORGANIZATION_MEMBER_HOLDER;
+      if (!isInternalCall(request, this.env) || request.method !== 'POST' || !holder || !this.env.ORGANIZATION_MEMBER_PILOT)
+        return json({ ok: false, error: 'Private holder service' }, 403);
+      return this.serialize(async () => {
+        const g = (((await this.state.storage.get('state')) ?? {}) as StoredState).grant;
+        const required = scopeRequirement(INTERACTIONS_GRANT_SCOPES, ['vault:credential.received:*']);
+        if (!g || g.delegator.toLowerCase() !== principal || !this.grantIsCurrent(g) || !this.grantCoversStrict(g, required))
+          return json({ ok: false, needsEnable: true }, 409);
+        if (body.action === 'share') {
+          const outcome = await membershipSharing(this.state.storage, body.command, Math.floor(Date.now() / 1000));
+          return json(outcome, outcome.ok ? 200 : 409);
+        }
+        const result = await accessOrganizationCredential(principal, Number(this.env.CHAIN_ID), body, {
+          now: () => Math.floor(Date.now() / 1000),
+          read: key => this.readDoc(g, key, null),
+          write: (key, value) => this.writeDoc(g, key, value),
+          claim: input => holder.claimDeposit(input),
+        });
+        return json(result, result.ok ? 200 : 403);
+      }).catch(() => json({ ok: false, error: 'Private holder storage unavailable' }, 503));
     }
     // Credential requests waiting for this person (Ring 0 spec 467). Serving-plane state: lost, a verifier asks again.
     if (op === 'internal.holder.requests') {
@@ -3451,7 +3496,7 @@ export class InteractionsDO {
               const result = await networkEnrollment(this.state.storage,principal as Address,body.enrollment as Record<string,unknown>,
                 (owner,digest,signature)=>this.deps?.erc1271?.(owner,digest,signature) ??
                   verifySignatureClassified(this.pub(),{signer:owner,digest,signature},{usv:this.env.UNIVERSAL_SIGNATURE_VALIDATOR}),
-                enabled,op===NETWORK_AUTH_OP);
+                enabled,op===NETWORK_AUTH_OP,Date.now(),networkSite(this.env)!);
               return json({ok:true,...result,...(storageApproved && !enabled ? {storageApproved:true} : {})});
             } catch { return json({ok:false,error:'Network authorization unavailable'},403); }
           });
@@ -3475,6 +3520,20 @@ export class InteractionsDO {
         return holderGrantRequired(ESTATE_CREDENTIAL_RECORDS[0]!.holderRecord);
       if (!g) return json({ error: 'no interactions grant — enable interactions for this agent first' }, 409);
       if (!this.grantIsCurrent(g)) return json({ error: 'interactions grant is stale — re-enable (scope widened this wave)' }, 409);
+      const membershipDelivery = body.membershipDelivery === true &&
+        (op === 'internal.coordination.vaultRead' || op === 'internal.coordination.vaultWrite');
+      if (membershipDelivery) {
+        const key = String(body.recordType ?? ''), receipt = key.startsWith('credential.issued:');
+        const action = op === 'internal.coordination.vaultWrite' ? 'write' : 'read';
+        if (!membershipIssuerRecord(key) || (action === 'write' && !receipt) ||
+            (receipt && request.headers.get('x-ap-membership-receipt') !== '1')) return json({ ok: false }, 403);
+        // A grant can still be current for ordinary interactions and lack the credential scopes.
+        // Check only this operation. The vault also verifies the grant and checks the record server-side.
+        const scope = g.caveats.find(c => c.enforcer.toLowerCase() === VAULT_RECORD_SCOPE_ENFORCER.toLowerCase());
+        if (!scope || !vaultRecordScopeAllows(decodeVaultRecordScopeTerms(scope.terms as Hex), {
+          server: vaultServerId(this.env), resource: 'vault:' + key, op: action,
+        })) return json({ ok: false, needsEnable: true }, 409);
+      }
       // spec 341 §4.3 — WHICH grant this read runs under is decided by WHO the verified caller is, once,
       // before any vault call. A relying app runs under its OWN scoped grant; the person's own control
       // plane runs under the principal's. That is caller-selected, not a fallback: neither is tried
@@ -3740,7 +3799,7 @@ export class InteractionsDO {
               // read or commit cannot resume under a removed or replaced key.
               if (selfService(this.env)) {
                 const status = await networkEnrollment(this.state.storage,principal as Address,{kind:'read'},
-                  async()=>false,true,false);
+                  async()=>false,true,false,Date.now(),networkSite(this.env)!);
                 if (!status.active || status.active.keyId !== body.keyId || !status.witness ||
                     status.witness.expiresAt <= Date.now()) return json({ok:false,error:'Network unavailable'},403);
               }
@@ -3823,6 +3882,10 @@ export class InteractionsDO {
                 const merged = mergePreferences(current, body.record, body.namingOnly === true);
                 await this.writeDoc(g, recordType, merged);
               });
+            } else if (membershipDelivery) {
+              const raw = this.vaultRaw(g, true);
+              raw.assertOwner(principal);
+              await raw.writeOne(recordType, body.record);
             } else {
               await this.writeDoc(g, recordType, body.record);
             }
@@ -3830,6 +3893,8 @@ export class InteractionsDO {
             return json({ ok: true, recordType });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
+            if (membershipDelivery)
+              return json({ ok: false, code: 'membership_vault_unavailable' }, 503);
             // A scope-denied write is a STALE GRANT, not a failure of the payment that produced it.
             // WHAT "NEEDS ENABLING" LOOKS LIKE FROM HERE. A scope denial is one shape; the other is an
             // agent whose interactions plane was never provisioned at all — its vault has no grant, so
@@ -4269,7 +4334,9 @@ export class InteractionsDO {
           if (body.estateCredentials !== true || body.recordType !== undefined || body.recordTypes !== undefined ||
               Object.values(PRIVATE_HOLDER_FLAG).some((flag) => body[flag] !== undefined))
             return json({ ok: false, error: 'Private holder record' }, 403);
-          const rows = ESTATE_CREDENTIAL_RECORDS.map((row) => row.holderRecord);
+          // The name row only where this estate attests its own registry's names: elsewhere there is no such record.
+          const names = ESTATE_NAME_REGISTRIES.some((r) => r.estate === this.env.ESTATE_ID);
+          const rows = ESTATE_CREDENTIAL_RECORDS.filter((row) => row.key !== 'name' || names).map((row) => row.holderRecord);
           const carried = rows.filter((recordType) => this.grantCoversStrict(g, ESTATE_RECORD_REQUIREMENT[recordType]!));
           const records: Record<string, { ok: true; data: unknown } | { ok: false; needsEnable: true }> =
             Object.fromEntries(rows.filter((r) => !carried.includes(r)).map((r) => [r, { ok: false, needsEnable: true }]));
@@ -4301,6 +4368,12 @@ export class InteractionsDO {
           if (!recordType) return json({ error: 'recordType required' }, 400);
           if (!g) return json({ ok: false, needsEnable: true, error: 'interactions storage not enabled' });
           try {
+            if (membershipDelivery) {
+              const raw = this.vaultRaw(g, true);
+              raw.assertOwner(principal);
+              const row = await raw.readOne(recordType);
+              return json({ ok: true, recordType, data: row?.data ?? null });
+            }
             // The catalog: legacy or paged, from the pages this object holds (never a held copy of the assembled list).
             if (recordType === CATALOG_RECORD) return json({ ok: true, recordType, data: await this.readCatalogRecords(this.vaultRaw(g), true) });
             // The paged index's root (checked: a broken one is an error) and its immutable page generations, as stored.
@@ -4309,12 +4382,14 @@ export class InteractionsDO {
             if (held) return json({ ok: true, recordType, data: held.data });
             const data = await this.readDoc<unknown>(g, recordType, null);
             if (recordType === FEDERATED_HOME || estateCredentialRecord(recordType)) return json({ok:true, recordType, data});
-            console.log(`[334§6 vaultRead] ${recordType} ok hasData=${data !== null && data !== undefined}`);
+            if (!membershipIssuerRecord(recordType)) console.log(`[334§6 vaultRead] ${recordType} ok hasData=${data !== null && data !== undefined}`);
             if (LIBRARY_DOC.test(recordType) && libraryDocSize(data) <= LIBRARY_DOC_KEEP_MAX) this.libraryDocs.set(recordType, { data, until: Date.now() + LIBRARY_DOC_MS });
             return json({ ok: true, recordType, data });
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             if (recordType === FEDERATED_HOME || estateCredentialRecord(recordType)) return holderVaultFailure(e, recordType);
+            if (membershipDelivery)
+              return json({ ok: false, code: 'membership_vault_unavailable' }, 503);
             // WHAT "NEEDS ENABLING" LOOKS LIKE FROM HERE. A scope denial is one shape; the other is an
             // agent whose interactions plane was never provisioned at all — its vault has no grant, so
             // the MCP hop fails to AUTHENTICATE rather than to authorize ("auth failed"). Both are the
@@ -4323,7 +4398,7 @@ export class InteractionsDO {
             // own — which is what a team chartered through the Ask looked like, because that flow does
             // not provision the planes the Home's org-create does.
             const needsEnable = /record_scope_denied|scope|auth failed|no grant|grant_absent|not enabled/i.test(msg);
-            console.log(`[334§6 vaultRead] ${recordType} FAILED needsEnable=${needsEnable} — ${msg.slice(0, 160)}`);
+            if (!membershipIssuerRecord(recordType)) console.log(`[334§6 vaultRead] ${recordType} FAILED needsEnable=${needsEnable} — ${msg.slice(0, 160)}`);
             return json({ ok: false, recordType, ...(needsEnable ? { needsEnable: true } : {}), error: msg });
           }
         }
@@ -7574,7 +7649,8 @@ export class InteractionsDO {
           return json({ ok: true, records: out.records ?? {} });
         }
         if (op === 'steward.record.list') {
-          return json({ ok: true, records: (await this.vaultFor(grant).list('')).map((r: { resource: string; updatedAt: string }) => ({ record_type: r.resource, updated_at: r.updatedAt })) });
+          const records = (await this.vaultFor(grant).list('')).filter(r => !isOrganizationCredential(r.resource));
+          return json({ ok: true, records: records.map(r => ({ record_type: r.resource, updated_at: r.updatedAt })) });
         }
         if (op === 'steward.record.put') {
           if (!recordType) return json({ error: 'recordType required' }, 400);

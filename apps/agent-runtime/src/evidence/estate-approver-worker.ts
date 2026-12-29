@@ -16,9 +16,10 @@
 // WHAT IT HOLDS. Key A's caller at the key service (it can sign an EIP-712 digest with A and nothing else), its own
 // chain reader, the approver's token for the vault host, and S. It holds NO authority caller and NO issuing caller:
 // alone it can sign a child nobody accepts without the authority's own checks, and it can sign no credential.
+import { reservedVerifier } from '../reserved-evidence.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { recoverAddress, toBytes, toHex, type Address, type Hex } from 'viem';
-import { intentDigest } from '@agenticprimitives/delegation';
+import { intentDigest, type Delegation } from '@agenticprimitives/delegation';
 import { RemoteAgenticKmsSigner } from '@agenticprimitives/key-custody';
 import type { VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import { parseEstateIssuer } from '@ap-home/shared/estate-issuer';
@@ -27,6 +28,7 @@ import { agenticKmsConfig } from '../akcs.js';
 import { ACCOUNT_EMAIL_URLS, accountEmailGrant, type AccountEmailEnv } from '../account-email/workers.js';
 import { mailboxEvidencePorts, type MailboxReceiptPinEnv } from '../estate-mailbox-receipt.js';
 import type { EstateEvidencePorts } from '../estate-credential-types.js';
+import { reservedStanding } from './estate-badge.js';
 import { authorityConfig } from './authority.js';
 import type { EstateBadgeOrder } from './client.js';
 import { createEstateBadgeApprover, type EstateApproverPorts } from './estate-approver.js';
@@ -54,6 +56,8 @@ export interface EstateApproverEnv extends OperatorChainEnv, MailboxReceiptPinEn
   APPROVER_CALLER: string;
   /** S: the signed standing wire (JSON `StandingWireV1`, from the ceremony's `standing`). Data, not a secret. */
   ISSUANCE_STANDING: string;
+  /** Optional separate approval for the reserved profile alone. */
+  ISSUANCE_RESERVED_STANDING?: string;
   /** The estate issuer's public document (the same value the runtime's `ISSUER` holds), for the facet's liveness. */
   ISSUER: string;
   UNIVERSAL_SIGNATURE_VALIDATOR: string;
@@ -101,6 +105,8 @@ export function approverKeySigner(env: Pick<EstateApproverEnv, 'AKCS_BASE_URL' |
 export interface EstateApproverOverrides {
   now?(): number;
   custodies?: NonNullable<EstateEvidencePorts['custodies']>;
+  ownsName?: NonNullable<EstateEvidencePorts['ownsName']>;
+  reserved?: EstateEvidencePorts['reserved'];
   facet?(order: EstateBadgeOrder): Promise<VcJwtIssuerFacet | null>;
   sign?(digest: Hex): Promise<Hex>;
 }
@@ -153,7 +159,8 @@ export function estateApproverPorts(env: EstateApproverEnv, over: EstateApprover
       const chainRead = Promise.all([new Promise<void>((done) => { connectionRead = done; }), new Promise<void>((done) => { facetRead = done; })]);
       // The exit comparison starts when both have made their last chain read, beside the badge the host then builds.
       const settled = chainRead.then(() => stages.time('exit', () => head.settled()));
-      const reads = estateApproverReads(host, { custodies: over.custodies ?? head.custodies, now, ...(mailbox ? { mailbox } : {}),
+      const reads = estateApproverReads(host, { custodies: over.custodies ?? head.custodies, ownsName: over.ownsName ?? head.ownsName, now, ...(mailbox ? { mailbox } : {}),
+        reserved: over.reserved ?? (order => reservedVerifier(env)(order)),
         facet: (order) => stages.time('facet', () => facet(order)).finally(facetRead) });
       return {
         readConnection: (order) => reads.readConnection(order).finally(connectionRead),
@@ -174,14 +181,21 @@ export function estateApproverPorts(env: EstateApproverEnv, over: EstateApprover
     async mandate({ actor, order, step, now: at }) {
       // This Worker's own copy of the facet must pin exactly the wire it holds, for the agent it was signed by.
       const facets = config.facets.filter((f) => f.kind === 'estate-membership' && f.actor === actor && f.subject === order.subject &&
-        f.credentialType === order.credentialType && f.keyId === order.keyId);
+        f.credentialType === order.credentialType && f.profile === order.profile && f.keyId === order.keyId && f.akcsKeyId === order.akcsKeyId);
       const pinned = facets[0]?.standing;
-      if (facets.length !== 1 || !pinned || pinned.standingHash !== pins.standingHash || pinned.approver !== pins.approver ||
-          String(standing.wire.delegator).toLowerCase() !== order.subject || actor === pins.approver) return null;
-      const key = intentDigest({ type: 'EstateIssuanceChildV1', standing: pins.standingHash, actor, operation: order.operation, step });
+      const parent = order.profile === 'reserved' ? parseIssuanceStanding(env.ISSUANCE_RESERVED_STANDING) : standing;
+      if (facets.length !== 1 || !pinned || pinned.standingHash !== parent.ref || pinned.approver !== pins.approver ||
+          parent.chainId !== config.chainId || parent.delegationManager.toLowerCase() !== config.enforcers.delegationManager ||
+          String(parent.wire.delegate).toLowerCase() !== pins.approver ||
+          String(parent.wire.delegator).toLowerCase() !== order.subject || actor === pins.approver) return null;
+      if (order.profile === 'reserved') {
+        const wire = { ...parent.wire, salt: BigInt(String(parent.wire.salt)) } as unknown as Delegation;
+        if (parent.ref === pins.standingHash || !reservedStanding(wire, config.enforcers, step)) return null;
+      }
+      const key = intentDigest({ type: 'EstateIssuanceChildV1', standing: parent.ref, actor, operation: order.operation, step });
       const held = await state.kept(key) as { wire: unknown; standing: unknown } | null;
       if (held) return held;
-      const child = await deriveIssuanceChild(standing, { actor, step, now: at }, sign);
+      const child = await deriveIssuanceChild(parent, { actor, step, now: at }, sign);
       if (!child.ok) return null;
       // Kept to shortly before it ends: a read after that derives a new child, and the authority's ledger still
       // allows one issuance per operation.

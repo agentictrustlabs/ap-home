@@ -32,7 +32,8 @@ import { createVaultStatusSource } from './issuer-status-projection.js';
 import type { ScheduledPublicationReply } from './issuer-scheduled-publication.js';
 import type { PinnedChainPort } from './verified-chain.js';
 import { VAULT_RECORD_PREFIX, type DemoVault } from './vault.js';
-import { ESTATE_CREDENTIAL_ROWS, type EstateCredentialTypeKey, type EstateCredentialTypeRow, type VerifyMailboxReceipt } from '../../agent-runtime/src/estate-credential-types.js';
+import { nameOwnedNow } from '../../agent-runtime/src/evidence/operator-chain.js';
+import { estateCredentialRowsAt, estateCredentialType, type EstateEvidencePorts, type EstateIssuanceKey, type EstateCredentialTypeRow, type VerifyMailboxReceipt } from '../../agent-runtime/src/estate-credential-types.js';
 
 type Jwk = { kty: 'EC'; crv: 'P-256'; x: string; y: string };
 type Verdict = NonNullable<Awaited<ReturnType<IssuerStatusReceiptOptions['verifyObserver']>>>;
@@ -161,6 +162,8 @@ export interface EstateIssuerPorts {
    * Absent, this host publishes no lists.
    */
   publishLists?: (publication: ListPublicationPorts) => Promise<void>;
+  /** Private controller verification only, scoped to the AP1 reserved policy. */
+  reserved?: EstateEvidencePorts['reserved'];
   /** The mailbox challenge as this host pins it. Absent, the email row is refused at `open`. */
   mailbox?: { audience: string; verifyMailboxReceipt: VerifyMailboxReceipt };
 }
@@ -181,7 +184,11 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   const { pins, now, vault, town, commons, observer, accreditation, verdicts } = ports;
   const owner = pins.issuer, caip = 'eip155:' + pins.chainId + ':' + owner;
   const profile: StatusProfile = { chainId: pins.chainId, issuer: owner, resolver: pins.resolver, predicate: pins.predicate };
-  const rows = new Map<string, EstateCredentialTypeRow>(ESTATE_CREDENTIAL_ROWS.map((row) => [row.profile(pins.homeOrigin).pins.policyDigest, row]));
+  // The reserved policy has the same accredited type definition. Its distinct
+  // policy digest is admitted here only while this installation opts in.
+  const own = estateCredentialRowsAt(pins.homeOrigin);
+  const issuing = ports.reserved ? [...own, estateCredentialType('reserved')] : own;
+  const rows = new Map<string, EstateCredentialTypeRow>(issuing.map((row) => [row.profile(pins.homeOrigin).pins.policyDigest, row]));
   const commitmentOf = (head: CredentialStatusHeadV1) => statusCommitmentCall(profile, head).commitment;
 
   // Fixed words for the operator's status read. Never a value from a request, a record or an answer.
@@ -195,7 +202,8 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   }
   // The verdicts of this run of the clock, by receipt digest (spec 466 L3). Emptied when a run starts.
   let verified = new Map<Hex32, Verdict>();
-  const say = (word: string) => { if (!words.includes(word)) words.push(word); };
+  // An issuance's log line carries only durations and counts, so a fixed word is also counted there by its name.
+  const say = (word: string) => { if (!words.includes(word)) words.push(word); span('said_' + word, 1); };
   // Who is acting. An issuance is `null`: it may read the journal and nothing else.
   let acting: null | 'clock' | 'operator' = null;
   async function as<T>(who: 'clock' | 'operator', run: () => Promise<T>): Promise<T> {
@@ -421,16 +429,17 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
   // them was reached, one after the other, behind the custody read. They are begun here, beside the first checks; the
   // steps that need them await the same reading and the same answer. Nothing is decided here, nothing about the
   // person is in either question, and a failure is the failure the step itself would have met.
-  const begin = (key?: EstateCredentialTypeKey) => {
+  const begin = (key?: EstateIssuanceKey) => {
     if (!ports.request || acting !== null) return;
     void readFinal().catch(() => undefined);
-    const row = key ? ESTATE_CREDENTIAL_ROWS.find((r) => r.key === key) : undefined;
+    const row = key ? issuing.find((r) => r.key === key) : undefined;
     if (row) void accredited(row).catch(() => undefined);
   };
   const host = estateMembershipHost(
     { estate: pins.estate, estateName: pins.estateName, homeOrigin: pins.homeOrigin, chainId: pins.chainId, issuer: owner, keyId: pins.keyId, akcsKeyId: pins.akcsKeyId },
     { ...status, acceptMember: memberCustodyRule({ estate: pins.estate, chainId: pins.chainId }, custody), memberSettled: memberSettledAt(town), submit, observe, begin, ...(ports.wait ? { wait: ports.wait } : {}),
-      periodMs: pins.periodMs ?? DEFAULT_PERIOD_MS, publicKeyJwk: pins.publicKeyJwk, ...(ports.mailbox ? { mailbox: ports.mailbox } : {}) },
+      periodMs: pins.periodMs ?? DEFAULT_PERIOD_MS, publicKeyJwk: pins.publicKeyJwk, ...(ports.reserved ? { reserved: ports.reserved } : {}), ...(ports.mailbox ? { mailbox: ports.mailbox } : {}),
+      ownsName: (order, name) => nameOwnedNow((call) => town.readAtHead(call as Parameters<typeof town.readAtHead>[0]), order, name) },
     pins.callerSha256);
   const store = issuerStatusStore(vault, owner, pins.chainId);
 
@@ -473,7 +482,7 @@ export function composeEstateIssuer(ports: EstateIssuerPorts) {
    */
   async function keepAccreditationCurrent(): Promise<void> {
     if (acting !== 'clock' || !accreditation) return;
-    const issued = ESTATE_CREDENTIAL_ROWS.filter((row) => row.key === 'member' || !!ports.mailbox);
+    const issued = own.filter((row) => row.key !== 'email' || !!ports.mailbox);
     // A "not accredited" or an unavailable town is said in the tick's words, as an issuance would meet it. The tick
     // itself has not failed.
     await Promise.all(issued.map((row) => askAccredited(row).catch(() => 'unknown')));

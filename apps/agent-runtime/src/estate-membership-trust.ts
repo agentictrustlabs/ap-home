@@ -8,7 +8,7 @@
 // pins around it: a question about any other issuer, type or definition is refused, the walk is judged at this
 // reader's clock (never the caller's), and anything but `accredited` under the pinned root is "no".
 // Evidence, never authority: the answer lets a credential be shown as valid. It moves no money and opens no record.
-import { ESTATE_CREDENTIAL_ROWS } from './estate-credential-types.js';
+import { estateCredentialRowsAt } from './estate-credential-types.js';
 import { privateCredentialJson } from './private-credential-service.js';
 
 type Hex32 = `0x${string}`;
@@ -49,7 +49,7 @@ export function createMembershipTrust(options: MembershipTrustOptions) {
       !hash(pins.accreditation?.uid) || !Number.isSafeInteger(pins.accreditation.chainId) || pins.accreditation.chainId < 1)
     throw Error('invalid_membership_trust');
   // One pinned definition per row of the estate's table. A question about any other type has no entry and is "no".
-  const definitions = new Map(ESTATE_CREDENTIAL_ROWS.map((row) => [row.typeId, row.profile(pins.homeOrigin).pins.definitionDigest]));
+  const definitions = new Map(estateCredentialRowsAt(pins.homeOrigin).map((row) => [row.typeId, row.profile(pins.homeOrigin).pins.definitionDigest]));
 
   /** The verifier's `accredited` question (estate-membership.ts). False unless every pin and the live walk agree. */
   async function accredited(q: { issuer?: unknown; typeId?: unknown; definitionDigest?: unknown; now?: unknown }): Promise<boolean> {

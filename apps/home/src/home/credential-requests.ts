@@ -22,7 +22,7 @@ export interface CredentialAsk {
 export interface CredentialAsks { actor: Address; publicKeyJwk: P256PublicJwk; requests: CredentialAsk[] }
 export interface ShownCredential { typeId: string; title: string; detail: string | null; expires: string | null; held: boolean }
 
-const TITLES: Record<string, string> = { 'urn:ap:EstateMembership': 'Estate Member', 'urn:ap:EstateEmailVerified': 'Email Verified' };
+const TITLES: Record<string, string> = { 'urn:ap:EstateMembership': 'Estate Member', 'urn:ap:EstateEmailVerified': 'Email Verified', 'urn:ap:EstateNameRegistered': 'Name Registered' };
 const day = new Intl.DateTimeFormat('en', { dateStyle: 'long', timeZone: 'UTC' });
 /** What each credential asked for says, read from the person's own copy. */
 export function shownCredentials(ask: CredentialAsk): ShownCredential[] {

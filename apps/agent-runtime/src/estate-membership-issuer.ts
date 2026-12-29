@@ -7,10 +7,12 @@
 import { bitstringStatusEntries, credentialDigestOf, VC_JOSE_SUITE, type VcJwtIssuerFacet } from '@agenticprimitives/verifiable-credentials';
 import { statusListUrl } from '@ap-home/shared/estate-issuer-names';
 import {
-  ESTATE_CREDENTIAL_TYPES, estateCredentialType, estateEvidenceFor, type EstateCredentialTypeId, type EstateCredentialTypeKey, type EstateCredentialTypeRow, type EstateEvidence,
+  ESTATE_CREDENTIAL_TYPES, estateCredentialType, estateEvidenceFor, type EstateCredentialTypeId, type EstateIssuanceKey, type EstateCredentialTypeRow, type EstateEvidence,
 } from './estate-credential-types.js';
 import type { ApprovedEstateBadge } from './evidence/estate-badge.js';
 import type { MembershipCustody, MembershipIssuer } from './estate-membership-home.js';
+import { decodeReserved } from './reserved-evidence.js';
+import { reservedOperation } from '@ap-home/shared/person-access';
 import type { EstateBadgeOrder } from './evidence/client.js';
 
 type Hex32 = `0x${string}`;
@@ -29,7 +31,7 @@ export type HarnessReply =
 /** What the runtime sends to open an issuance. The member type's proposal is exactly what it was before the estate
  *  issued a second type (`custody`, no `type`); any other row names its `type` and carries that row's evidence. */
 export type HarnessProposal = { member: string; operation: Hex32; observedAt: number; expiresAt: number } &
-  ({ custody: MembershipCustody } | { type: Exclude<EstateCredentialTypeKey, 'member'>; receipt: string });
+  ({ custody: MembershipCustody } | { type: Exclude<EstateIssuanceKey, 'member'>; receipt: string });
 export interface MembershipHarness {
   open(proposal: HarnessProposal): Promise<HarnessReply>;
   record(input: { operation: Hex32; credential: string }): Promise<HarnessReply>;
@@ -49,13 +51,13 @@ export const membershipCredentialId = (operation: string): string => {
 /** The one unsecured credential a connection and its reserved slots allow, for one row of the estate's table. Pure:
  *  the runtime signs it, the issuer harness compares what was signed with it, and the independent approver hands it to
  *  the evidence authority. */
-export function estateCredential(row: EstateCredentialTypeRow, s: MembershipIssuerSettings, connection: { member: string; operation: string; observedAt: number }, slots: Slots) {
+export function estateCredential(row: EstateCredentialTypeRow, s: MembershipIssuerSettings, connection: { member: string; operation: string; observedAt: number }, slots: Slots, receipt?: string) {
   const [vc] = slots;
   if (slots.length !== 2 || vc?.list !== s.keyId) throw new TypeError('The reservation is not this issuer’s');
   return row.build({
     homeOrigin: s.homeOrigin, issuerDid: `did:web:${new URL(s.homeOrigin).hostname}:a:${s.issuer.toLowerCase()}`,
     estateName: s.estateName, chainId: s.chainId, member: connection.member, id: membershipCredentialId(connection.operation),
-    from: connection.observedAt,
+    from: connection.observedAt, ...(row.key === 'name' && receipt !== undefined ? { name: receipt } : {}),
     credentialStatus: bitstringStatusEntries({ index: vc.index,
       revocationList: statusListUrl(s.homeOrigin, s.keyId, 'revocation'), suspensionList: statusListUrl(s.homeOrigin, s.keyId, 'suspension') }),
   });
@@ -71,11 +73,11 @@ export const membershipBadge = (s: MembershipIssuerSettings, connection: { membe
  */
 export type KeptEstateBadge = Omit<ApprovedEstateBadge, 'facet'>;
 export function approvedMembershipBadge(s: MembershipIssuerSettings,
-  kept: { type?: EstateCredentialTypeKey; connection: { member: string; operation: string; observedAt: number }; reservation: ApprovedEstateBadge['reservation'] }): KeptEstateBadge {
+  kept: { type?: EstateIssuanceKey; connection: { member: string; operation: string; observedAt: number }; evidence?: object; reservation: ApprovedEstateBadge['reservation'] }): KeptEstateBadge {
   const row = estateCredentialType(kept.type ?? 'member');
   const { definition, policy } = row.profile(s.homeOrigin);
   if (kept.reservation.operation !== kept.connection.operation) throw new TypeError('The reservation is another connection’s');
-  return { credential: estateCredential(row, s, kept.connection, kept.reservation.slots), definition, policy, reservation: kept.reservation };
+  return { credential: estateCredential(row, s, kept.connection, kept.reservation.slots, (kept.evidence as { receipt?: string } | undefined)?.receipt), definition, policy, reservation: kept.reservation };
 }
 
 export interface MembershipIssuerPorts {
@@ -144,12 +146,15 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
       // head of its own for about a minute. Both pass by themselves. The same question is asked again here, a
       // bounded number of times, each a whole new proposal with its own time (nothing was kept for the one before).
       // Still not yet after the last ask: the person's page is told "pending", which it asks about again by itself.
+      const reserved = evidence.kind === 'reserved-session' ? decodeReserved(evidence.receipt).proof : null;
+      if (reserved && (reserved.owner !== order.member || reserved.issuer !== settings.issuer ||
+          reservedOperation(reserved) !== order.operation)) return none('reserved_scope');
       let opened: HarnessReply | undefined;
       for (let attempt = 1; ; attempt++) {
-        const observedAt = Math.floor(ports.now() / 1000);
+        const observedAt = reserved?.created ?? Math.floor(ports.now() / 1000);
         opened = await harness.open({ member: order.member, observedAt, expiresAt: observedAt + 300,
-          ...(evidence.kind === 'custody-session' ? { custody: evidence.custody } : { type: row.key as Exclude<EstateCredentialTypeKey, 'member'>, receipt: evidence.receipt }),
-          operation: credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt, ...(attempt > 1 ? { attempt } : {}) }) as Hex32 });
+          ...(evidence.kind === 'custody-session' ? { custody: evidence.custody } : { type: row.key as Exclude<EstateIssuanceKey, 'member'>, receipt: evidence.receipt }),
+          operation: reserved ? order.operation : credentialDigestOf({ type: 'EstateMembershipAttemptV1', connection: order.operation, observedAt, ...(attempt > 1 ? { attempt } : {}) }) as Hex32 });
         if (opened.state !== 'not_yet') break;
         if (attempt >= NOT_YET_TRIES) {
           console.warn(JSON.stringify({ kind: 'estate_issue_not_yet', type: order.type ?? 'member', tries: attempt,
@@ -161,13 +166,14 @@ export function createMembershipIssuer(ports: MembershipIssuerPorts): Membership
       if (opened.state !== 'open') return answer(await settled(opened));
       const { connection, slots } = opened;
       if (connection.member !== order.member) return none('open_other_member');
+      if (reserved && connection.operation !== order.operation) return none('reserved_operation');
       stage = 'facet';
       const facet = await ports.facet();
       if (!facet || facet.suite !== VC_JOSE_SUITE || facet.keyId !== settings.keyId || facet.subjectAgent.toLowerCase() !== settings.issuer.toLowerCase()) return none('facet_not_live');
       if (!facet.credentialTypes || !row.facetCredentialTypes.every((type) => facet.credentialTypes!.includes(type))) return none('facet_types');
-      const credential = estateCredential(row, settings, connection, slots);
+      const credential = estateCredential(row, settings, connection, slots, evidence.kind === 'name-ownership' ? evidence.receipt : undefined);
       stage = 'sign';
-      const signed = await ports.sign({ kind: 'estate-membership', credentialType: row.typeId as EstateCredentialTypeId, subject: settings.issuer.toLowerCase() as `0x${string}`,
+      const signed = await ports.sign({ kind: 'estate-membership', ...(reserved && { profile: 'reserved' as const }), credentialType: row.typeId as EstateCredentialTypeId, subject: settings.issuer.toLowerCase() as `0x${string}`,
         member: connection.member as `0x${string}`, keyId: settings.keyId, akcsKeyId: settings.akcsKeyId, operation: connection.operation }, credential, facet);
       if (signed.digest !== credentialDigestOf(credential)) return none('signed_other_credential');
       stage = 'record';

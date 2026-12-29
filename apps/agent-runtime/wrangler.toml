@@ -10,7 +10,7 @@
 # `process.env`, `Buffer`, and the Web-Crypto interfaces they already use.
 
 name = "demo-a2a"
-main = "src/index.ts"
+main = "src/worker.ts"
 compatibility_date = "2026-05-19"
 compatibility_flags = ["nodejs_compat"]
 
@@ -140,6 +140,20 @@ zone_name = "faithnet.ai"
 binding = "AI"
 
 [env.faithnet.vars]
+AUTHORITY_READS_NEAR = "wnam:2,5,7,9"
+CHAIN_SENDS_NEAR = "wnam:0,5,6,13"
+# A person's agent answers at <name>.faithnet.me; `www` stays the Home's.
+AGENT_WEB_ZONE = "faithnet.me"
+RESERVED_ESTATE_MEMBER = "v2"
+CREDENTIAL_PRESENTATION = '{"actor":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"6t5Tg5AcsKLd9yxpU0B9ksWKeY2Hk9bgNvEbK0hYL-c","y":"qA93xSfL5rU6FVrYXlukLlNG_OwwByZ7quJhXHfl8Yg"}}'
+FEDERATED_HOME_ORIGIN = "https://www.faithnet.me"
+MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:faithnet"
+MAILBOX_RECEIPT_ORIGIN = "https://www.faithnet.me"
+MAILBOX_RECEIPT_ESTATE = "faithnet"
+MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"O2D0YPTNRw44BaZtc3lafv6xxUh8locp_vHRSv6zZXo","y":"weszJ96YWBmkteEqyYt_81TsumPQE0vuxBioPDzZXyA"}'
+# The harness's tuning values, in one setting: this Worker is near Cloudflare's 128 (src/harness-settings.ts).
+HARNESS_SETTINGS = '{"ANSWER_STREAM_DEFAULT":"on","ASSISTANT_RATE_MAX":"60","COMPOSER_MAX_TOKENS":"2400","EVAL_CAPTURE":"on","GATHER_DIGEST_MAX":"120000","GATHER_RECORD_CLIP":"60000","KB_RETRIEVAL":"playbook","OPS_RECORDS_DEFAULT":"cached","ORCHESTRATION_GATEWAY":"on","ORCHESTRATION_GEMINI_STRONG_MODEL":"gemini-3.1-pro-preview","ORCHESTRATION_LLM":"gemini,anthropic","ORCHESTRATION_MODEL":"claude-haiku-5-5","ORCHESTRATION_ROUTE":"budget","PLAN_CONTINUATION_DEFAULT":"on","PLAN_REGRESSION_DEFAULT":"on","RESOLVE_CONTEXT_DEFAULT":"on","SA_BUDGET_LIMIT_UNITS":"50000","SKILL_ANSWER_MODEL_DEFAULT":"minimal","SKILL_SELECTION_ASKER_CONTEXT":"full","SKILL_SELECTION_DEFAULT":"selective","SKILL_SELECTION_PLAN":"choice","WARM_AGENTS":"0x3cec0ed189bfc688072dacf689f689f350a03ed1,0xdd38a35cad4fb6b48be4759263a325836886486b"}'
+ISSUER = '{"type":"ap.estate-issuer.v1","statusMode":"vault","agent":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","chainId":34348,"attestationRegistry":"0xe135d506b9a9b62e0b5d4f682212c7224aa6566f","facets":[{"suite":"es256-vc-jose","akcsKeyId":"01a2bf2c-1b20-78b2-9c63-e8ecd9540f41","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:vc-jose:faithnet-connect-1","suite":"es256-vc-jose","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"tf381r2N7d0UMzEHDRW-YHxprtrSJ8wjJK1hsmuR-LA","y":"lJaR93Dnb3rFuQi0W_5ntzJHxDmoIYTLtzcMzW08ILM"},"credentialTypes":["OpenBadgeCredential","urn:ap:EstateMembership","urn:ap:EstateEmailVerified","urn:ap:EstateNameRegistered"],"validFrom":"2026-12-29T00:39:05.739Z"},"facetHash":"sha256:65344dc2de3963c0d96c8446f74b674fdff3a16bc95711d3603ff1859290fb92","signature":"0xb09b63ea74f842e48f269b9267a3288d0e265ff33f99fa34b254d11c0b0029ce080581afac4bb6c7a658665fd9bed483927e8214f70b52a17a15c6f051beb6331b"},"attestation":"0xfd25f15aa9f6cdef38d407f6b048afd872d18ede2d8f2d13fd34b5d1fb4a4114"},{"suite":"es256-sd-jwt","akcsKeyId":"01a2bf2c-1e63-7233-befa-6b5cc9d13092","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","keyId":"issuer-key:sd-jwt:faithnet-connect-1","suite":"es256-sd-jwt","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"xtVWXgh08tnzqF-O2Mabp_2g7qW8Ht3LGCpAS5LLi3k","y":"S6vufJ83ACcq6dkfZf00_ZNiGas3_cX29GqL53U_eAI"},"credentialTypes":["demo-person","email-connected"],"validFrom":"2026-12-29T00:39:05.739Z"},"facetHash":"sha256:86e56efa586da1a270e8e3659678e7051553922ba30c30b7af12bb9c0b762c78","signature":"0x9345c72c65eac5880055e60ecda93a149e46a578b0d0204e6ef58ce79b8105390e27bac960b7e1cce36ce1845c5e5d0a4fd93e22a3c1f9db0484deceb4244af11c"},"attestation":"0xc91825afafa9bdce0cfb358390a7365153d864e99e83a22febd716d7bd158ab6"}]}'
 # Spec 444. Worker secrets CREDENTIAL_EVIDENCE (external authorization) and AKCS_CREDENTIAL_ISSUE_TOKEN (issuance only).
 # Private-scripture W3/W4 — the reader pass (POST /reader-pass/buy), ONE var because this Worker sits at the 128-text-binding
 # limit: lbsb.svc issues it, paid into lbsb-treasury.treasury, 1 mock USDC for 30 days, presented to scripture.faithnet.io.
@@ -180,13 +194,11 @@ EXECUTORS = '{"field-circles":{"url":"https://field-a2a.faithnet.io","client":"f
 # Perf (2026-10-02) — the agents the `scheduled` cron keeps warm (comma-separated SAs): the demo persons and
 # orgs a visitor lands on first. Read-only, credential-free. Extend as the demo roster people actually hit
 # grows; keep it small (each agent is two reads per tick). nathan.me + "Northern Colorado Field — Game Night".
-WARM_AGENTS = "0x3cec0ed189bfc688072dacf689f689f350a03ed1,0xdd38a35cad4fb6b48be4759263a325836886486b"   # gen 4: nathan.me, Game Night
 # Spec 408 — the contract generation this estate runs: "1" = the contracts deployed today (raw approved hashes,
 # Spec 445 — GENERATION 4 since 2026-11-11 (fresh Deploy.s.sol on faithchain; faithnet re-chartered in place).
 CONTRACTS_GENERATION = "5"
 # Spec 415 A4 — this is a COMPARISON estate: the `variant` knob on /harness/ask is open to an agent's own steward, and
 # runs by test personas may be exported to an eval store inside a capture window. Never on a production estate.
-EVAL_CAPTURE = "on"
 # Spec 400 W1c — the ACP agent the runtime Container spawns: the deterministic stub (the live gate's) or
 # `claude-code-acp` (Claude Code; the operator's ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN as secrets).
 # Spec 397 W2 — the ARD registry this deployment's agents find other agents in.
@@ -234,25 +246,17 @@ CHAIN_ID = "34348"
 # Haiku, one component changed). Gemini is first and unmetered, so every call that names no provider still goes to Gemini;
 # Anthropic carries only a turn that names it. (Until today the structured call fell through to Claude whatever the route
 # said — every judgment and skill.apply call ran on Haiku while this line read "gemini"; context-wiring now refuses that.)
-ORCHESTRATION_LLM = "gemini,anthropic"
 # Spec 416 §4f — the fast judge picks among a playbook's instruction skills before the planner (one light-model call over
 # ontology cards + the typed reading; "none" hands the ask to the planner). Only agents with instruction skills are affected.
-SKILL_SELECTION_DEFAULT = "selective"
 # Spec 416 §4h — the asker's own recent skills here (+ memory at their own agent) in the reading on REAL asks (ledger: +11/−0, p = 0.001).
-SKILL_SELECTION_ASKER_CONTEXT = "full"
 # Spec 418 §11 — the plan around the pick: one choice among the plans the ontology allows (ledger: chain panel 4 +12/−0).
-SKILL_SELECTION_PLAN = "choice"
 # Spec 418 — the stronger Gemini model a side-by-side compares long answers against (never a default without a ledger verdict).
-ORCHESTRATION_GEMINI_STRONG_MODEL = "gemini-3.1-pro-preview"
 # Spec 418 D5 — the asker's records from the colo cache; the conversation write after the reply (ledger: −63% ask time, same quality).
-OPS_RECORDS_DEFAULT = "cached"
 # Spec 418 A1 — the skill answer streams (adopted 2026-09-28 on stream-a1c: first words 11.8 s vs the whole answer at 23.3 s; tokens and outcome unchanged).
-ANSWER_STREAM_DEFAULT = "on"
 # Spec 418 A1 — the skill answer thinks at MINIMAL effort (adopted 2026-09-28 on effort-a1: first words in-step 3.8 → 0.8 s,
 # 8/8, p = 0.008; from the ask 12.9 → 4.9 s; side by side minimal preferred 5–2–1).
 # Re-adopted 2026-09-28 on effort-c4r2 (chain panel 4, two repeats, 26 pairs): outcome check 0.753 vs 0.748 (6 better,
 # 8 worse, 12 same; p = 0.79) — the one-repeat drop on effort-c4 was per-case noise; first words 7.1 → 4.7 s, in-step 3.3 → 0.8 s.
-SKILL_ANSWER_MODEL_DEFAULT = "minimal"
 # 2026-10-01 — A PLAN WITH A REQUIRED INPUT MISSING (`skill-selection/hold`): `ask` (the skill is told "ask for it rather
 # than invent it" and answers with a question) or `skeleton` (the skill runs anyway: each output's full structure, filled
 # where the request gave the facts, every gap a named [MISSING: …] placeholder, the three to five questions first; the run
@@ -275,16 +279,12 @@ SKILL_ANSWER_MODEL_DEFAULT = "minimal"
 # QUALITY_JUDGE_REPEATS_DEFAULT = "2"
 # Spec 420 §2 — goal regression over situations on every ask (a comparison names its own arm): the room's roster and the
 # asker's standing check each act's preconditions before any signature is asked for.
-PLAN_REGRESSION_DEFAULT = "on"
 # Spec 420 §10 — names resolve in context (the room's roster · household · a shared context · dealings) before asking.
 # ADOPTED 2026-09-28 on the ledger (resolve-context: fixed 6, broken 0, exact McNemar p = 0.031).
-RESOLVE_CONTEXT_DEFAULT = "on"
 # Spec 421 W1 — continue from what was read (read → act chains; whose words each argument came from is on the card).
 # ADOPTED 2026-09-29 on the ledger (plan-continuation: set 9 fixed 7, broken 0, p = 0.016; adversarial 16/16; panel unchanged).
-PLAN_CONTINUATION_DEFAULT = "on"
 # Spec 388 — the cheapest OFFERED provider that carries each call, decided before the request from the prompt estimate, the
 # per-request budget and this minute's spend; recorded on the trace with its reason. A route, never a fallback (ADR-0013).
-ORCHESTRATION_ROUTE = "budget"
 # Spec 434 W3 — THE TOWN'S MODEL GATEWAY. `INFERENCE_URL` says where it is and the secret `INFERENCE_APP_KEY` says
 # who this estate is to it; with both, `ORCHESTRATION_GATEWAY = "on"` carries every model call there BY PROFILE
 # (planner-fast · composer-default · answer-stream · judge-thorough · selection-structured) instead of reaching a
@@ -296,19 +296,12 @@ ORCHESTRATION_ROUTE = "budget"
 # 19.2 s direct, and the gateway's own counters moved only under the gateway arm. A thin sample — it says "no
 # regression on this pair", never "better" — and the provider keys stay on this Worker so `off` is one edit away.
 INFERENCE_URL = "https://inference.faithnet.io"
-ORCHESTRATION_GATEWAY = "on"
 # 2026-09-10 — the cheaper Anthropic model, named here so a targeted deploy keeps it (the package default is the same).
-ORCHESTRATION_MODEL = "claude-haiku-5-5"
 # Spec 387 W2 — a composition over evidence (a six-week study with a link per item) needs more than the composers' 700-token default.
-COMPOSER_MAX_TOKENS = "2400"
-ASSISTANT_RATE_MAX = "60"
 # ASSISTANT_RATE_WINDOW_MS removed from every env (2026-12-02): "600000" was the code default (interactions-do.ts
 # ASSISTANT_RATE_WINDOW_MS_DEFAULT, 10 min), and faithnet was at Cloudflare's limit of 128 text bindings (vars + secrets);
 # SESSION_PROVENANCE_CUTOVER made it 129 and the deploy was refused (code 10055). Set it again only with a value that differs.
-GATHER_RECORD_CLIP = "60000"
-GATHER_DIGEST_MAX = "120000"
 PUBLIC_GRAPH_URL = "https://graphdb.agentkg.io/repositories/gc-public"
-SA_BUDGET_LIMIT_UNITS = "50000"
 DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
 ALLOWED_ORIGINS = "http://localhost:5175,http://127.0.0.1:5175,https://faithnet.me,https://www.faithnet.me,https://*.faithnet.me,https://gamenight.faithnet.io,https://poker.faithnet.io,https://explorer.faithnet.io,https://demo-bible-ontology-faithnet.richardpedersen3.workers.dev,https://faithnet.estate,http://localhost:8795,https://skills.faithnet.io,https://skills.faithnet.town,https://skills-web-7ar.pages.dev,http://localhost:5190"
 # Spec 378 — a CLUB huddle. The card room names a member under the paired secret (`wrangler secret put
@@ -391,7 +384,6 @@ A2A_PUBLIC_BASE_DOMAIN = "faithnet.ai,faithnet.io"
 # Spec 413 — passage retrieval over the public tier (discovery-mcp `/kb/retrieve`, Vectorize + Workers AI THERE — never
 # here: this Worker reads vaults, so it binds no index). `tool` offers `kb.retrieve`; `playbook` also runs one pre-plan
 # retrieval step for a playbook that declares `retrievalQueries`, whose passages ground the answer, never the plan.
-KB_RETRIEVAL = "playbook"
 # Spec 366 R4 — a routed ask goes where the subject's NAME publishes (`atl:a2aEndpoint` / `atl:cardUri`). A name
 # that publishes nothing is served by the estate's default deployment — this one. A second deployment says "false".
 DEMO_EDGE_URL = "https://edge.faithnet.io"
@@ -418,6 +410,8 @@ SESSION_PROVENANCE_CUTOVER = "1796243167"
 ESTATE_STAGE = "development"
 DEMO_APPROVAL_STEWARD = "0x83b2f1c9a5e8ba2507ac22eda30694d12620672b"
 LEGACY_VAULT_KEY_BINDINGS = "allow-until-rebind"
+ISSUER_SENDER = '{"issuer":"0xae7abd2b536d4b7bc9a530cbb81470810492957c","chainId":34348,"resolver":"0xc86d67d5ef2ed185e26a5f97f63e506cda4e45c1","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x107060f796bdf2495c6ce9074ed49fe785bffe0b","townEpoch":"ep_63aeacc145f88b42","callerSha256":"c7e550f53a9f2c1eb54d7a4089bbc301294480efc2840acbdf981fd0a7905077"}'
+
 
 [env.faithnet.durable_objects]
 bindings = [
@@ -431,6 +425,8 @@ bindings = [
   # Spec 415 A5 — the Lab's experiments, one object per plan id (experiment-do.ts).
   { name = "EXPERIMENTS", class_name = "ExperimentDO" },
   { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "demo-mcp-faithnet" },
+  { name = "AUTHORITY_READS", class_name = "AuthorityReads", script_name = "demo-mcp-faithnet" },
+  { name = "CHAIN_SENDS", class_name = "ChainSends" },
   # Spec 400 W1c — one runtime Container per member, named by the member's agent address.
   { name = "RUNTIME", class_name = "RuntimeContainer" },
   # Private-scripture W4 — the holder's OpenAC prover (one instance, `holder-prover`).
@@ -505,6 +501,11 @@ id = "7aeeedfa2a7043208193bd57bfb6f63d"
 [[env.faithnet.kv_namespaces]]
 binding = "RELEASED_CARDS"
 id = "7212055cf68d460aac90ac54b0bee5c8"
+
+[[env.faithnet.services]]
+binding = "PERSON_ACCESS"
+service = "faithnet-private-agent"
+entrypoint = "PersonAccessGate"
 
 [[env.faithnet.services]]
 binding = "MCP"
@@ -2038,6 +2039,7 @@ FEDERATED_CREDENTIALS_PROFILE = '{"audience":"0x9b3dee9f4efef3f0e3710afb9c199499
 FEDERATED_HOME_ORIGIN = "https://ap1.agenticprimitives.net"
 FEDERATED_PROTECTED_NAMING = "false"
 ISSUER_SENDER = '{"issuer":"0x9b3dee9f4efef3f0e3710afb9c1994990e5a9799","chainId":3432073,"resolver":"0x8ce73b1c69b2da213c8dc1e433f50b0de65fd726","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x7a7880c7024589fc2dd3e1cc008afb3aa62fa1af","townEpoch":"ep_c7b8e40c8ce63342","callerSha256":"cdf3d2896aa8b7c29ab53fab70e17a1fd948163db49d14881e4091d7d69b06a6"}'
+RESERVED_ESTATE_MEMBER = "v2"
 
 
 [env.ap1-estate.durable_objects]
@@ -2094,6 +2096,11 @@ binding = "RELEASED_CARDS"
 id = "de3f860fc9f04dcdb1d711290dfa6e40"
 
 # A payment that leaves for another chain is carried at once, not at the relay's next minute (spec 466 L17).
+[[env.ap1-estate.services]]
+binding = "PERSON_ACCESS"
+service = "ap1-estate-private-agent"
+entrypoint = "PersonAccessGate"
+
 [[env.ap1-estate.services]]
 binding = "FEDERATION_RELAY"
 service = "ap-federation-relay"
@@ -2175,3 +2182,243 @@ entrypoint = "IssuerPublicStatus"
 [[env.ap1-estate.services]]
 binding = "ESTATE_CREDENTIAL_EVIDENCE"
 service = "ap1-estate-issuance-authority"
+
+[[env.faithnet.services]]
+binding = "ESTATE_MEMBERSHIP_ISSUER"
+service = "demo-mcp-faithnet"
+entrypoint = "EstateMembershipHost"
+
+[[env.faithnet.services]]
+binding = "CREDENTIAL_PRESENTER"
+service = "faithnet-presenter"
+
+[[env.faithnet.services]]
+binding = "ESTATE_MEMBERSHIP_TRUST"
+service = "faithnet-membership-trust"
+
+[[env.faithnet.services]]
+binding = "TOWN_FINALITY"
+service = "faithchain-finality"
+
+[[env.faithnet.services]]
+binding = "ISSUER_PUBLISHED"
+service = "demo-mcp-faithnet"
+entrypoint = "IssuerPublicStatus"
+
+[[env.faithnet.services]]
+binding = "ESTATE_CREDENTIAL_EVIDENCE"
+service = "faithnet-issuance-authority"
+
+# ── ap3-estate (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.ap3-estate]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "ap3-estate-runtime"
+workers_dev = true
+
+[env.ap3-estate.triggers]
+crons = ["17 * * * *"]
+[env.ap3-estate.ai]
+binding = "AI"
+
+[env.ap3-estate.vars]
+MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:ap3-estate"
+MAILBOX_RECEIPT_ORIGIN = "https://ap3.agenticprimitives.net"
+MAILBOX_RECEIPT_ESTATE = "ap3-estate"
+MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"JBPXDxeoqloVmuT5Fi3fZ5k-kLjQNjpdj7vfcjE8Iwg","y":"8Btn0Hx6FqpRMOuXyh5U32uPEHIAbm8uZQflXjF63Zc"}'
+ISSUER = '{"type":"ap.estate-issuer.v1","statusMode":"vault","agent":"0x8a3d9b8d980030b37cdaddae487d184918d92990","chainId":3436996,"attestationRegistry":"0xf5bc85e162d0cab9da10312284ea5585c9b7db68","facets":[{"suite":"es256-vc-jose","akcsKeyId":"01a2a042-a30a-7532-9b89-06015945cd97","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0x8a3d9b8d980030b37cdaddae487d184918d92990","keyId":"issuer-key:vc-jose:ap3-estate-connect-1","suite":"es256-vc-jose","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"OHZpKYenRJTjP7jFuzbT2ddi_TyT5DnuKlEDaB-OIDA","y":"c_RYg5PYIUft4dWbCFEF7cUtLzhDYC4j9LJeQxPGNWE"},"credentialTypes":["OpenBadgeCredential","urn:ap:EstateMembership","urn:ap:EstateEmailVerified"],"validFrom":"2026-12-28T20:25:09.838Z"},"facetHash":"sha256:21bf43f79bee02d64264d2b7f787e1fef3369f0aed633368c5a9568f3966225b","signature":"0x5c6a4c7759a53c46d8dff08442ed27e290a6707954c3cf3f1b66e5cf1a97da6d28b9e3c74de7d267e6cde61e694925e365ee98a4bcec822952332817ad4f5fb51c"},"attestation":"0xbccca060aa2633f0898a1cc5882bc5c1acde30952f869faf1a2b40ef6d220b9a"},{"suite":"es256-sd-jwt","akcsKeyId":"01a2a042-a5c4-7e93-8a83-0606c30d0bc3","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0x8a3d9b8d980030b37cdaddae487d184918d92990","keyId":"issuer-key:sd-jwt:ap3-estate-connect-1","suite":"es256-sd-jwt","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"4fqV3MFYq6yGxdmvcUvSDvgW-Qq-HdEwconISmZ477Q","y":"JCb-MK5aVsg_VG8H7ELoSwIje_5nCcM5NXK9p0ZqhnI"},"credentialTypes":["demo-person","email-connected"],"validFrom":"2026-12-28T20:25:09.838Z"},"facetHash":"sha256:be4ccae1a61fe94e5242d0034850ad7b9f60d339ebe87dc73d290b0ef94790d4","signature":"0xa6835ffaa3e2997d696f58afc6f6038ad482ddefe7e2a78ecc691d399882f9453ea13359c489e7f250966798eae0343e84f2ae87a0781085566972d3cd0a891d1c"},"attestation":"0x7847ac71fee0b0709abbd12f9859ab9910dbb79830d52bce2b317f9220fa2eac"}]}'
+NAMES_ROOT_UNIVERSAL_RESOLVER = "0x066007ED24F83cAfA3e52a5F8B2189F5b5216624"
+NAMES_ROOT_REGISTRY = "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"
+NAMES_ROOT_CHAIN_ID = "3431798"
+NAMES_ROOT_RPC_URL = "https://commons-rpc.agenticprimitives.foundation"
+INTERACTIONS_SERVICE_SA = "0x8A3d9B8D980030b37CDaddaE487d184918D92990"
+HARNESS_AGENT_SA = "0xa2A7BF0ABC76A8b3488496Ab6B17C1F87F37369f"
+AKCS_INTERACTIONS_KEY_ID = "01a2a033-b4db-7d33-83f0-b9b37f9a04b8"
+AKCS_RELAY_KEY_ID = "01a2a033-b2b9-71c1-8c08-da9a55d00501"
+PAYMASTER_SERVICE = "chain-gateway"
+ESTATE_ID = "ap3-estate"
+ESTATE_STAGE = "development"
+AKCS_TENANT_ID = "ap3-estate"
+BROKER_ISS = "https://ap3.agenticprimitives.net"
+BROKER_JWKS_URL = "https://ap3.agenticprimitives.net/jwks"
+MCP_URL = "https://ap3-estate-vault.richardpedersen3.workers.dev"
+DEMO_EDGE_URL = "https://ap3-estate-edge.richardpedersen3.workers.dev"
+A2A_PUBLIC_BASE_DOMAIN = "ap3-estate-runtime.richardpedersen3.workers.dev"
+ALLOWED_ORIGINS = "https://ap3.agenticprimitives.net,https://*.ap3.agenticprimitives.net,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+SESSION_PROVENANCE_CUTOVER = "1797983927"
+SESSION_DEPLOY_DAILY_CAP = "50"
+A2A_KMS_BACKEND = "agentic-kms"
+A2A_CUSTODY_KMS_BACKEND = "local-aes"
+A2A_RELAYER_KMS_BACKEND = "agentic-kms"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+ORCHESTRATION_LLM = "gemini"
+EMAIL_FROM = "invites@faithnet.ai"
+EMAIL_FROM_NAME = "hopenet.me"
+FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
+ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
+CONTRACTS_GENERATION = "5"
+ARD_REGISTRY_ORIGIN = "https://hn-town-registry.richardpedersen3.workers.dev"
+CHAIN_ID = "3436996"
+SKILL_SELECTION_DEFAULT = "selective"
+SKILL_SELECTION_ASKER_CONTEXT = "full"
+SKILL_SELECTION_PLAN = "choice"
+OPS_RECORDS_DEFAULT = "cached"
+ANSWER_STREAM_DEFAULT = "on"
+SKILL_ANSWER_MODEL_DEFAULT = "minimal"
+PLAN_REGRESSION_DEFAULT = "on"
+RESOLVE_CONTEXT_DEFAULT = "on"
+PLAN_CONTINUATION_DEFAULT = "on"
+ORCHESTRATION_ROUTE = "budget"
+ORCHESTRATION_GATEWAY = "on"
+COMPOSER_MAX_TOKENS = "2400"
+ASSISTANT_RATE_MAX = "60"
+PUBLIC_GRAPH_URL = "https://hn-town-registry.richardpedersen3.workers.dev"
+SA_BUDGET_LIMIT_UNITS = "50000"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+PAYMASTER = "0x9aA7CBb63aA762fABFC4Bc882f6C283FC4A54aBB"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+ENTRY_POINT = "0x9CD442B601A5794Acfb6caFA865CED57fa13b37c"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+AGENT_ACCOUNT_FACTORY = "0xD7aF704366cB0aBDEEd85CF8a36Fd9F79fCCDD6c"
+TIMESTAMP_ENFORCER = "0x0Aec8202FBdDA9C2336b9D1aE876849F40f69160"
+ALLOWED_TARGETS_ENFORCER = "0x018CD3a6a1d129131441b062dfAB14F39508b349"
+ALLOWED_METHODS_ENFORCER = "0xeb9835d78B765f6d065beb8F8DF68bfDF46F8c3d"
+VALUE_ENFORCER = "0x035836B6701bEbb7C428aB17EE03c35E78A43eaa"
+CUSTODY_POLICY = "0x7d773B8800DC0ba8277D48852d58fE79FAfba9f2"
+QUORUM_ENFORCER = "0xCa205082144B145C9696524fB9458fb3Ee9fF85d"
+APPROVED_HASH_REGISTRY = "0xDaE3818F961Dec1c159390325cdA005172E88DaA"
+AGENT_NAME_REGISTRY = "0xCe61436a7A9fd2e881939C8D89cc7799d1776A94"
+AGENT_NAME_UNIVERSAL_RESOLVER = "0xB6c828A306bC734E65290ecBA7C81FD30bC39D47"
+PROFILE_RESOLVER = "0x4C2440D3AF6882275371202C70ecB69377ff2c64"
+PERMISSIONLESS_SUBREGISTRIES = '{"me":"0xbfdBCdb1C8C3D6eBf2cA71e98Dd791a2f95E6421","org":"0xe2Ede123F2cb00A808e1fE44FdBE498F9A4500D8","team":"0x59D0D9e041C7c32546341EC37Ab81C8E5403E773","svc":"0xB31cc796C7c03fA512539bc5Cc375d84181D005C","workspace":"0x19F75059c506931622279fe9F02F09321Df7E025","treasury":"0x65d3De43693BC4F17069Eef59ce2b8210a5B12cd","registry":"0x7a56749DBE03AAF998868ACd5054bB9a85293eA4","church":"0x3ac0e53487282C824155753E71561d3874250e09","circle":"0xF9467AdB14501F3D67Dee9262b7Ff333C13C2b89","household":"0x3c881EB821b6d87B8341199d50DF11dd608a87ba"}'
+PRICED_SUBREGISTRIES = '{"me":"0x19B7d8F639e31E7E837AF18f583D9c767450FA86","org":"0xC2817cfE073c1D2D74F66Fe1f2fD87a8859Fc44e","team":"0xC802e24943AE3282563208413a666a0E2370b782","svc":"0x151fcFDBE0519151E6060fD5a5Ef2a54Cbba871a","workspace":"0xe39478C3ef348AE6De7bCC47a44a0A0Df3cDF8C4","treasury":"0xcd44551c278c14785D841018D065D91768d2E1b8","registry":"0x3234b1dEEEee8Ec8132213dD92F08732eE34bEe8","church":"0x8225B12d4A62b62aC10DA6198B8709FDcf8d7090","circle":"0xc4CEdDD6EFb92758cEf83232fe47736F5f4aeB95","household":"0x0996bb5EA5979384c742ed15c1A20F7BB69058DD"}'
+AGENT_RELATIONSHIP = "0xf14377fFC239412A44586D0F9D419131462EbdEF"
+KB_RETRIEVAL = "playbook"
+DEMO_SSO_AUD = "demo-sso"
+DIGEST_BINDING_ENFORCER = "0x7C3B90830bB23a2fA61378d4489190aa09299dD5"
+RECEIPT_ANCHOR_REGISTRY = "0x36e13259d6befe8e16ba634459d6b8d01183991e"
+PAYLOAD_CLASSES_ENFORCER = "0x41a1a2562A67DAc45d4C17C94358213CBeB55120"
+TREASURY_SPEND_POLICY = "0xF5233Ad44E1223f1ba7dbc9554286b1e5E259eeC"
+ONTOLOGY_TERM_REGISTRY = "0x0987334204b3676C81FA61ec24E4c988350D0Cdb"
+PAYMENT_ENFORCER = "0xe3018011ED0Cbe7799c1752380cBDa6f6cf1E465"
+MOCK_USDC = "0x7d1Ab1AD86c0F49Ba19d59dE8aE515E78BA98018"
+FEDERATED_HOME_ORIGIN = "https://ap3.agenticprimitives.net"
+ISSUER_SENDER = '{"issuer":"0x8a3d9b8d980030b37cdaddae487d184918d92990","chainId":3436996,"resolver":"0x4c2440d3af6882275371202c70ecb69377ff2c64","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x9cd442b601a5794acfb6cafa865ced57fa13b37c","townEpoch":"ep_dca0781823f96c45","callerSha256":"326371759a29fb360e0ab031d9c9cb899b2bc811c62fd8ddbc6498ce660a5ae6"}'
+ESTATE_NAME = 'hopenet.me'
+FEDERATED_CREDENTIALS_PROFILE = '{"audience":"0x8a3d9b8d980030b37cdaddae487d184918d92990","profiles":{"NameRegistered":{"account":"eip155:3431798:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20","did":"did:web:names.agenticprimitives.net:a:0x9bb8f45b79e2c09800c7b400a2543e85cbda2d20","keyId":"issuer-key:vc-jose:name-registered-v1","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"JsiZW7Oj_Hi1eI4Og4TDYH_quqTEytXVsIPk8NY-GCw","y":"Hz0sxkPk9PxtHWcqasApXtBQxIrX67L0tXYBj53rS9Q"},"typeId":"https://names.agenticprimitives.net/credentials/NameRegistered/1","context":{"holder":"https://names.agenticprimitives.net/credentials/terms/v1#holder","credentialProfile":"https://names.agenticprimitives.net/credentials/terms/v1#credentialProfile","definitionDigest":"https://names.agenticprimitives.net/credentials/terms/v1#definitionDigest","policyDigest":"https://names.agenticprimitives.net/credentials/terms/v1#policyDigest","name":"https://names.agenticprimitives.net/credentials/terms/v1#name","epoch":"https://names.agenticprimitives.net/credentials/terms/v1#epoch"},"pins":{"definitionDigest":"0xd08a493eeaf355acbd09218e93a0ccecc3bbecd1ae76cfb2ea77d7760b41eaaa","policyDigest":"0x74082b756da3fa36224dd8511e4783d2a82314b2360de15a67b47ada2d2d296a"},"rootDigest":"0x06cf3e67fd8d88993ec0f27bb4c590e06318823372b65fed96728cb39f3dffe3","frameworkDigest":"0xee62165b965befdae102cf0f577c16ad0be3be3ff5687539decec81018883ec2","lifetimeSeconds":86400,"revocationList":"https://names.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aname-registered-v1/revocation/0","suspensionList":"https://names.agenticprimitives.net/status/issuer-key%3Avc-jose%3Aname-registered-v1/suspension/0"}}}'
+
+
+
+[env.ap3-estate.durable_objects]
+bindings = [
+  { name = "SESSIONS", class_name = "SessionStoreDO" },
+  { name = "A2A_TASKS", class_name = "A2aTaskDO" },
+  { name = "INTERACTIONS", class_name = "InteractionsDO" },
+  { name = "HUDDLES", class_name = "HuddleRoomDO" },
+  { name = "PRESENCE", class_name = "PresenceDO" },
+  { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
+  { name = "EXPERIMENTS", class_name = "ExperimentDO" },
+  { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "ap3-estate-vault" },
+]
+
+[[env.ap3-estate.d1_databases]]
+binding = "OPS"
+database_name = "ap3-estate-ops"
+database_id = "6d84b8d3-bc11-4579-ac0c-a7e9edc86fc0"
+
+[[env.ap3-estate.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "ap3-estate-runtime-audit-archive"
+
+[[env.ap3-estate.queues.producers]]
+binding = "RUNTIME_WAKE"
+queue = "runtime-wake-ap3-estate"
+
+[[env.ap3-estate.queues.producers]]
+binding = "SHELF_INDEX"
+queue = "shelf-index-ap3-estate"
+
+[[env.ap3-estate.queues.consumers]]
+queue = "runtime-wake-ap3-estate"
+max_batch_size = 10
+max_batch_timeout = 2
+max_retries = 2
+max_concurrency = 2
+
+[[env.ap3-estate.kv_namespaces]]
+binding = "BRIDGE_NONCES"
+id = "01e71ec7b73e4fd699a8aff0b0350297"
+[[env.ap3-estate.kv_namespaces]]
+binding = "SUBJECT_SA_MAP"
+id = "917f97cc116e465d9c0e77572fd1e8a7"
+[[env.ap3-estate.kv_namespaces]]
+binding = "FED_TOKENS"
+id = "e66bebb738b4466ea79f0abcea4338ed"
+
+[[env.ap3-estate.kv_namespaces]]
+binding = "RELEASED_CARDS"
+id = "361daaaae7654123adf0689207112cdc"
+
+[[env.ap3-estate.services]]
+binding = "MCP"
+service = "ap3-estate-vault"
+
+[[env.ap3-estate.services]]
+binding = "DISCOVERY_MCP"
+service = "demo-discovery-mcp-faithnet"
+
+[[env.ap3-estate.services]]
+binding = "SKILLS_MCP"
+service = "skills-mcp"
+
+[[env.ap3-estate.workflows]]
+name = "ap3-estate-approval"
+binding = "HARNESS_WORKFLOW"
+class_name = "HarnessApprovalWorkflow"
+
+[[env.ap3-estate.send_email]]
+name = "SEND_EMAIL"
+
+[env.ap3-estate.build]
+command = "npx tsx scripts/deploy.mts --preflight-only --env ap3-estate"
+
+[[env.ap3-estate.services]]
+binding = "TOWN_FINALITY"
+service = "hn-town-finality"
+
+[[env.ap3-estate.services]]
+binding = "ESTATE_MEMBERSHIP_ISSUER"
+service = "ap3-estate-vault"
+entrypoint = "EstateMembershipHost"
+
+[[env.ap3-estate.services]]
+binding = "ESTATE_MEMBERSHIP_TRUST"
+service = "ap3-estate-membership-trust"
+
+[[env.ap3-estate.services]]
+binding = "ISSUER_PUBLISHED"
+service = "ap3-estate-vault"
+entrypoint = "IssuerPublicStatus"
+
+[[env.ap3-estate.services]]
+binding = "ESTATE_CREDENTIAL_EVIDENCE"
+service = "ap3-estate-issuance-authority"
+
+[[env.ap3-estate.services]]
+binding = "HOLDER_HOME_AUTH"
+service = "ap3-estate-home"
+
+[[env.ap3-estate.services]]
+binding = "FEDERATED_NAME_HOLDER"
+service = "ap3-estate-name-holder"
+
+[[env.ap3-estate.services]]
+binding = "FEDERATED_NAME_ISSUERS"
+service = "ap3-federation-names-issuer"
+
+[[env.ap3-estate.services]]
+binding = "FEDERATED_TRUST"
+service = "ap3-estate-name-trust"

@@ -11,6 +11,8 @@ import { DEMO_EDGE_ORIGIN_DEFAULT } from '../../src/lib/domain';
 import { kv } from './kv';
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { d1Broker, type BrokerDB } from './broker-d1';
+import { mailboxGatewayBinding } from './mailbox-gateway';
+import { privateAgentGatewayBinding } from './private-agent-gateway';
 
 function authStore() {
   if (process.env.AP_HOME_STORAGE === 'd1') {
@@ -25,6 +27,16 @@ function authStore() {
 // space/newline, and e.g. a GOOGLE_REDIRECT_URI with a trailing space no longer EXACTLY matches
 // the registered Google redirect URI (Google rejects it as invalid_request / secure-response-handling).
 const t = (v: string | undefined): string | undefined => (v == null ? v : v.trim());
+
+// A configured installation must retain the private account barrier even if
+// a release accidentally drops the service binding. Leave legacy Homes alone.
+function privateGate() {
+  const gate = process.env.AP_HOME_STORAGE === 'd1'
+    ? (getCloudflareContext().env as unknown as Pick<Env, 'PRIVATE_AGENT_GATE'>).PRIVATE_AGENT_GATE
+    : privateAgentGatewayBinding(t(process.env.PRIVATE_AGENT_GATE_URL), t(process.env.PRIVATE_AGENT_GATE_TOKEN));
+  if (!gate && process.env.AP_PRIVATE_AGENT_REQUIRED) throw Error('private_agent_binding_required');
+  return gate;
+}
 
 export function makeEnv(): Env {
   // Don't throw here — only routes that actually mint/verify tokens need the key,
@@ -42,7 +54,9 @@ export function makeEnv(): Env {
     LINKEDIN_REDIRECT_URI: t(process.env.LINKEDIN_REDIRECT_URI) || t(process.env.VITE_LINKEDIN_REDIRECT_URI),
     GOOGLE_CLIENT_ID: t(process.env.GOOGLE_CLIENT_ID),
     GOOGLE_CLIENT_SECRET: t(process.env.GOOGLE_CLIENT_SECRET),
-    GOOGLE_REDIRECT_URI: t(process.env.GOOGLE_REDIRECT_URI),
+    GOOGLE_REDIRECT_URI: t(process.env.GOOGLE_REDIRECT_URI) ??
+      (process.env.NEXT_PUBLIC_ACCOUNT_FIRST_HOME === '1' && process.env.NEXT_PUBLIC_HOME_ORIGIN
+        ? process.env.NEXT_PUBLIC_HOME_ORIGIN + '/oidc/google/callback' : undefined),
     YOUVERSION_CLIENT_ID: t(process.env.YOUVERSION_CLIENT_ID),
     YOUVERSION_REDIRECT_URI: t(process.env.YOUVERSION_REDIRECT_URI),
     // Google × KMS custody (spec 235): the callback asks demo-a2a to derive the member's
@@ -63,10 +77,13 @@ export function makeEnv(): Env {
     FEDERATED_PROTECTED_NAMING: process.env.FEDERATED_PROTECTED_NAMING,
     ESTATE_BADGE_GATE: process.env.AP_HOME_STORAGE === 'd1'
       ? (getCloudflareContext().env as unknown as Pick<Env, 'ESTATE_BADGE_GATE'>).ESTATE_BADGE_GATE : undefined,
+    PRIVATE_AGENT_GATE: privateGate(),
     // Spec 465 §6.3 rule 2: the private mailbox challenge Worker and the pins its receipts are verified against.
-    // A binding exists only on the Worker runtime; where it is absent, sign-in's code stays in this server's store.
+    // A binding exists only on the Worker runtime. A Home elsewhere reaches the same service through its gateway
+    // (MAILBOX_CHALLENGE_URL and MAILBOX_CHALLENGE_TOKEN). With neither, sign-in's code stays in this server's store.
     MAILBOX_CHALLENGE: process.env.AP_HOME_STORAGE === 'd1'
-      ? (getCloudflareContext().env as unknown as Pick<Env, 'MAILBOX_CHALLENGE'>).MAILBOX_CHALLENGE : undefined,
+      ? (getCloudflareContext().env as unknown as Pick<Env, 'MAILBOX_CHALLENGE'>).MAILBOX_CHALLENGE
+      : mailboxGatewayBinding(t(process.env.MAILBOX_CHALLENGE_URL), t(process.env.MAILBOX_CHALLENGE_TOKEN)),
     MAILBOX_RECEIPT_JWK: t(process.env.MAILBOX_RECEIPT_JWK),
     MAILBOX_RECEIPT_ESTATE: t(process.env.MAILBOX_RECEIPT_ESTATE),
     MAILBOX_RECEIPT_ORIGIN: t(process.env.MAILBOX_RECEIPT_ORIGIN),

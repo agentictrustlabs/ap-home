@@ -199,6 +199,8 @@ export interface RelyingApp {
   serviceAgentConfig?: {
     a2aBase: string;
   };
+  /** May open a one-time review of credential status. No token or credential is given to the app. */
+  credentialReview?: boolean;
   /** An app that may ask, at `/wallet-record`, for a credential the MyOrgWallet workspace issues into a vault of the
    *  person who approves it. Home accepts the request only from this app's registered origins and returns the receipt to
    *  `returnPath` on the origin that asked. `badgesOnly` limits the app to asking for one credential to be issued: it

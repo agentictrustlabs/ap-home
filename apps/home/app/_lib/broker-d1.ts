@@ -37,6 +37,9 @@ export function d1Broker(db: BrokerDB): Required<KVNamespace> {
              ON CONFLICT(k) DO UPDATE SET v=excluded.v, expires=excluded.expires ${guard}`, k, v, seconds),
       ]);
     },
+    async createIfAbsent(k, v) {
+      return !!await sql('INSERT INTO broker VALUES (?,?,NULL) ON CONFLICT(k) DO NOTHING RETURNING 1 AS changed', k, v).first();
+    },
     async compareAndSet(k, expected, replacement) {
       const match = `WHERE k=? AND v=? AND ${live} RETURNING 1 AS changed`;
       const query = replacement === null ? sql('DELETE FROM broker '+match, k, expected)

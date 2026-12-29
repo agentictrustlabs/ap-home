@@ -17,6 +17,7 @@ import { InputRequired, type ToolSpec, type ToolInvoker } from '@agenticprimitiv
 import type { OpenAcOrder, PrepareIssuance } from './evidence/client.js';
 import { OpenAcIssueRefusal } from '@agenticprimitives/privacy-credentials-openac/issuer';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
+import { membershipAccountProfiles } from './organization-member-profile.js';
 import { REQUEST_PREFIX, type CredentialRequestV1 } from './credential-request.js';
 import { subjectOfRead } from '@agenticprimitives/context';
 
@@ -50,7 +51,8 @@ export const CREDENTIAL_ISSUE_TOOL: ToolSpec = {
   verbs: ['issue', 'vouch', 'certify'],
   establishes: 'authoritative',
   description:
-    'Issues a MEMBER of the organization an anonymous credential the organization vouches for (membership; over-18 when '
+    'For an account membership provide org, member and credentialType OrganizationMember. The agent finds the private request. The account profile defaults to ap-account-v1. Specify ap-sa-v1 only for an approved Smart Agent request. Omit deviceKey and claims. '
+    + 'For the ordinary device-bound request this action issues a MEMBER of the organization an anonymous credential the organization vouches for (membership; over-18 when '
     + 'the steward vouches for it), bound to the member\'s device key, so the member can later prove it at a door without '
     + 'saying who she is. Requires a mandate from the organization. Only to a member the organization\'s own records name — '
     + 'it never makes anybody a member (that is an invitation). Args: org (the organization, as the ask names it — whose '
@@ -62,6 +64,9 @@ export const CREDENTIAL_ISSUE_TOOL: ToolSpec = {
     properties: {
       org: { type: 'string', description: 'The issuing organization (a name or an address)' },
       member: { type: 'string', description: 'The member it is issued to (a name or an address)' },
+      credentialType: { type: 'string', enum: ['OrganizationMember'], description: 'Issue an approved organization membership. Omit for a device-bound anonymous credential.' },
+      accountProfile: { type: 'string', enum: [...membershipAccountProfiles], description: 'Only for OrganizationMember. Defaults to ap-account-v1.' },
+      requestDigest: { type: 'string', description: 'Private reference for the approved OrganizationMember account request.' },
       deviceKey: { type: 'object', description: 'The member\'s device key, a P-256 JWK { kty, crv, x, y }' },
       claims: { type: 'object', description: 'Claim name → 7-digit value the steward vouches for (besides membership)' },
     },
@@ -105,6 +110,11 @@ const isP256 = (k: unknown): k is { kty: 'EC'; crv: 'P-256'; x: string; y: strin
 
 export function credentialIssueInvoker(deps: CredentialIssueDeps, mandateDelegator: string, steward: string | undefined): ToolInvoker {
   return async (toolId, args, ctx) => {
+    // The device-bound path accepts only its declared arguments. An unknown or incomplete account
+    // request must never spend an OpenAC mandate, even if called outside the usual harness dispatch.
+    if (Object.keys(args).some(k => !['org', 'member', 'deviceKey', 'claims'].includes(k))) {
+      return { code: 'credential_issue_arguments', refused: 'Use the approved arguments for one credential profile.' };
+    }
     const stepRef = ctx.step.id ?? `s${ctx.index}`;
     const org = String(args.org ?? '').toLowerCase();
     const member = String(args.member ?? '').toLowerCase();

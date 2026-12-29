@@ -1,13 +1,7 @@
-// The Impact home's profile store — the member's COMMUNITY CONTACT profile (name/email/phone/org),
-// re-used across community apps. spec 278: persisted in the member's PER-PERSON ENCRYPTED vault at demo-mcp
-// (the `vault:impact-profile` record, sealed under the member's own GCP Cloud KMS KEK), NOT browser storage.
-//
-// spec 288 §6 / ADR-0044 — the home reaches this THROUGH a2a (never the browser → /mcp direct path): it
-// POSTs the member's address to the same-origin `/a2a/mcp/profile/{get,set}` agentic route (CSRF-protected,
-// edge-admitted when the deployment requires the edge). demo-a2a forwards to demo-mcp over the service-MAC
-// `/tools/{get,set}_impact_profile` (owner-own; demo-a2a asserts the principal — parity with the open demo
-// OAuth mint). The home holds no key material and no copy. No vault-key binding (the member hasn't run the
-// connected-custodian ceremony at /vault-key) ⇒ fail-closed (`vault_key_unauthorized`).
+// Home stores one person profile in the agent's impact-profile vault record.
+// A deployed owner uses the ordinary Home session and interactions grant.
+// Before deployment, the owner can approve this session's personal A2A
+// profile operations. That path never reads or restores a regular bearer.
 
 import type { Address } from '@agenticprimitives/types';
 import { ensureCsrfToken, csrfHeaders } from './csrf';
@@ -155,15 +149,8 @@ export const PROFILE_FIELDS: { key: ImpactContactScalarKey; label: string; type:
   { key: 'organizationCountry', label: 'Organization country',  type: 'text',  placeholder: 'United States',            help: 'Where your organization is based.' },
 ];
 
-// ─── Owner-own profile via the person's InteractionsDO (spec 323 W2 / V-1 remediation) ──────────────
-// Owner-own: demo-a2a asserts the member's principal over service-MAC to demo-mcp, which gates every op on
-// the per-person vault-key authorization (read/write). CSRF-protected like every other /a2a/* mutating call.
-
-// spec 323 W2 (V-1 remediation): owner-own profile is now a DELEGATION-authorized, self-gated
-// record on the person's InteractionsDO (`record.get`/`record.put`, recordType `impact-profile`),
-// KEK-encrypted at demo-mcp exactly as before — but no longer a bearer/service-MAC path any caller
-// could aim at another principal. The DO verifies the broker home session and that its SA IS the
-// principal; the interactions grant's `vault:impact-profile` scope + the vault-key gate bound it.
+// Existing deployed session. Keep its interaction checks and recovery
+// signals separate from session-scoped access before deployment.
 async function postProfile(path: 'get' | 'set', principal: Address, data?: ImpactStoredProfile): Promise<Record<string, unknown>> {
   await ensureCsrfToken();
   const session = homeBearer();
@@ -280,6 +267,33 @@ export async function saveImpactProfile(addr: Address, profile: ImpactStoredProf
   };
   const out = await postProfile('set', addr, next);
   if (out.ok !== true) throw new Error(`save failed: ${String(out.error ?? 'unknown')}`);
+}
+
+// Reserved sessions have a separate transport and optimistic concurrency.
+// A failed read cannot start a new profile. The private adapter verifies the
+// response against the exact operation, owner and revision on the request.
+export async function loadReservedImpactProfile(addr: Address): Promise<{profile: ImpactStoredProfile; revision: number}> {
+  const { personInteraction } = await import('./home/person-interactions');
+  const result = await personInteraction(addr, 'record.get', { recordType: 'impact-profile' });
+  const { revision, record } = result;
+  if (result.ok !== true || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 ||
+      (record === null) !== (revision === 0)) throw new Error('Could not confirm the profile version.');
+  if (record === null) return { profile: { v: 1 }, revision: 0 };
+  const { personProfile } = await import('@ap-home/shared/person-profile');
+  const p = personProfile.parse(record);
+  return { profile: { v: 1, contact: hydrateContact(p.contact ?? {}) }, revision };
+}
+
+export async function saveReservedImpactProfile(addr: Address, profile: ImpactStoredProfile, revision: number): Promise<number> {
+  if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Reload your profile before saving.');
+  // Only the known contact fields travel on this path. Existing attestations
+  // and unrelated fields remain in the vault when the owner edits a profile.
+  const { personProfile } = await import('@ap-home/shared/person-profile');
+  const record = personProfile.parse({ v: 1, contact: persistContact(profile.contact ?? {}) });
+  const { personInteraction } = await import('./home/person-interactions');
+  const result = await personInteraction(addr, 'record.put', { recordType: 'impact-profile', record, revision });
+  if (result.ok !== true || result.revision !== revision + 1) throw new Error('Could not confirm the saved profile.');
+  return revision + 1;
 }
 
 /** The largest photo the record takes. `fileToAvatarDataUrl` makes ~20–40 KB; this refuses anything that is

@@ -48,7 +48,7 @@ function publicKey(jwk: Record<string, unknown> | undefined, keyId: string) {
 // Restrict the serialized configuration to Studio's public Home profile. The
 // underlying reader additionally checks DID/account, key coordinates, digests,
 // suite binding and distinct issuer-controlled list locations.
-function profile(type: BadgeType, p: HomeIssuerProfile, pin: Publication['pins']['EmailVerified'], sibling?: HomeIssuerProfile) {
+function profile(type: BadgeType, p: HomeIssuerProfile, pin: NonNullable<Publication['pins']['EmailVerified']>, sibling?: Pick<HomeIssuerProfile, 'typeId'>) {
   fields(p, ['account', 'did', 'typeId', 'context', 'keyId', 'publicKeyJwk', 'pins',
     'rootDigest', 'frameworkDigest', 'lifetimeSeconds', 'revocationList', 'suspensionList']);
   fields(p.pins, ['definitionDigest', 'policyDigest']);
@@ -91,35 +91,48 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
   const pins: Publication['pins'] = JSON.parse(env.FEDERATED_TRUST_PINS);
   fields(release, ['audience', 'profiles']);
   const { audience, profiles } = release;
-  fields(profiles, ['EmailVerified'], ['NameRegistered', 'EstateMember']);
+  const namesOnly = !Object.hasOwn(profiles, 'EmailVerified');
+  if (namesOnly) fields(profiles, ['NameRegistered']);
+  else fields(profiles, ['EmailVerified'], ['NameRegistered', 'EstateMember']);
   const paired = Object.hasOwn(profiles, 'NameRegistered');
   // The member type exists only beside the naming type, whose issuer it shares.
   const joined = Object.hasOwn(profiles, 'EstateMember');
   check(!joined || paired);
-  fields(pins, [...(paired ? ['EmailVerified', 'NameRegistered'] : ['EmailVerified']), ...(joined ? ['EstateMember'] : [])]);
+  fields(pins, namesOnly ? ['NameRegistered'] : [...(paired ? ['EmailVerified', 'NameRegistered'] : ['EmailVerified']), ...(joined ? ['EstateMember'] : [])]);
   const ports = [env.TRUST_FACETS, env.TRUST_GRANTS, env.TRUST_HEADS, env.TRUST_PUBLICATIONS, env.TRUST_REVISIONS];
   const named = [env.TRUST_NAME_FACETS, env.TRUST_NAME_GRANTS, env.TRUST_NAME_HEADS, env.TRUST_NAME_PUBLICATIONS, env.TRUST_NAME_REVISIONS];
-  const roles = paired ? [...ports, ...named, env.TRUST_OWNERS] : ports;
+  const roles = namesOnly ? [...named, env.TRUST_OWNERS] : paired ? [...ports, ...named, env.TRUST_OWNERS] : ports;
   check(paired
     ? typeof env.TRUST_NAME_FACETS?.resolveFacet === 'function' && typeof env.TRUST_NAME_GRANTS?.resolveProtectedRole === 'function' &&
       typeof env.TRUST_NAME_HEADS?.current === 'function' && typeof env.TRUST_NAME_PUBLICATIONS?.read === 'function' &&
       typeof env.TRUST_NAME_REVISIONS?.verifyStatusRevision === 'function'
     : named.every(port => port === undefined));
   check(new Set(roles).size === roles.length &&
+    (namesOnly ? ports.every(port => port === undefined) :
     typeof env.TRUST_FACETS?.resolveFacet === 'function' && typeof env.TRUST_GRANTS?.resolveProtectedRole === 'function' &&
     typeof env.TRUST_HEADS?.current === 'function' && typeof env.TRUST_PUBLICATIONS?.read === 'function' &&
-    typeof env.TRUST_REVISIONS?.verifyStatusRevision === 'function' &&
+    typeof env.TRUST_REVISIONS?.verifyStatusRevision === 'function') &&
     (paired ? typeof env.TRUST_OWNERS?.verifyOwner === 'function' : env.TRUST_OWNERS === undefined));
 
   const email = profiles.EmailVerified;
-  profile('EmailVerified', email, pins.EmailVerified);
-  const expectedDigests = [email.pins.definitionDigest, email.pins.policyDigest, email.rootDigest, email.frameworkDigest];
-  check(!email.account.endsWith(':' + audience));
+  const expectedDigests: string[] = [];
+  if (!namesOnly) {
+    check(email && pins.EmailVerified);
+    profile('EmailVerified', email, pins.EmailVerified);
+    expectedDigests.push(email.pins.definitionDigest, email.pins.policyDigest, email.rootDigest, email.frameworkDigest);
+    check(!email.account.endsWith(':' + audience));
+  }
   if (paired) {
     const name = profiles.NameRegistered;
     check(name && pins.NameRegistered);
-    profile('NameRegistered', name, pins.NameRegistered, joined ? profiles.EstateMember : undefined);
-    check(!name.account.endsWith(':' + audience) && name.frameworkDigest === email.frameworkDigest &&
+    // The Commons publisher signs one list for these two types, even on Homes that
+    // issue membership locally. Pin the sibling ID without granting it any actions.
+    const shared = namesOnly && name.typeId === 'https://names.agenticprimitives.net/credentials/NameRegistered/1'
+      ? { typeId: 'https://names.agenticprimitives.net/credentials/EstateMember/1' } : undefined;
+    profile('NameRegistered', name, pins.NameRegistered, joined ? profiles.EstateMember : shared);
+    check(!name.account.endsWith(':' + audience));
+    if (namesOnly) expectedDigests.push(name.frameworkDigest);
+    else check(email && name.frameworkDigest === email.frameworkDigest &&
       name.account.split(':')[1] === email.account.split(':')[1]);
     expectedDigests.push(name.pins.definitionDigest, name.pins.policyDigest, name.rootDigest);
     if (joined) {
@@ -131,7 +144,7 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
       check(member.account === name.account && member.did === name.did && member.keyId === name.keyId &&
         member.publicKeyJwk.x === name.publicKeyJwk.x && member.publicKeyJwk.y === name.publicKeyJwk.y &&
         member.revocationList === name.revocationList && member.suspensionList === name.suspensionList &&
-        member.frameworkDigest === name.frameworkDigest && member.typeId !== name.typeId && member.typeId !== email.typeId &&
+        member.frameworkDigest === name.frameworkDigest && member.typeId !== name.typeId && member.typeId !== email?.typeId &&
         JSON.stringify(pin) === JSON.stringify(namePin));
       expectedDigests.push(member.pins.definitionDigest, member.pins.policyDigest, member.rootDigest);
     }
@@ -140,23 +153,23 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
   // The station is chosen from this installation's approved profiles, never
   // from a caller's value: a call that names neither approved issuer is refused.
   const name = paired ? profiles.NameRegistered! : undefined;
-  check(!name || (name.did !== email.did && name.account !== email.account));
+  check(!name || !email || (name.did !== email.did && name.account !== email.account));
   const naming = (type: BadgeType) => {
-    check(type === 'EmailVerified' || (type === 'NameRegistered' && paired) || (type === 'EstateMember' && joined));
+    check((type === 'EmailVerified' && !namesOnly) || (type === 'NameRegistered' && paired) || (type === 'EstateMember' && joined));
     return type !== 'EmailVerified';
   };
   // The naming station publishes one status set for both of its types and
   // answers for it under its own station type.
   const station = (type: BadgeType): BadgeType => naming(type) ? 'NameRegistered' : type;
-  const namingIssuer = (value: string, email_: string, name_?: string) => {
-    check(value === email_ || (name_ !== undefined && value === name_));
+  const namingIssuer = (value: string, email_: string | undefined, name_?: string) => {
+    check((email_ !== undefined && value === email_) || (name_ !== undefined && value === name_));
     return value !== email_;
   };
   // Invoke each method on its bound service so Cloudflare RPC retains its receiver.
   return createFederatedTrust({
     audience, profiles, holderChainId: Number(env.CHAIN_ID), now,
     readers: {
-      resolveFacet: (keyId, context) => namingIssuer(context.issuerDid, email.did, name?.did)
+      resolveFacet: (keyId, context) => namingIssuer(context.issuerDid, email?.did, name?.did)
         ? env.TRUST_NAME_FACETS!.resolveFacet(keyId, context) : env.TRUST_FACETS.resolveFacet(keyId, context),
       resolveProtectedRole: (type, query) => naming(type)
         ? env.TRUST_NAME_GRANTS!.resolveProtectedRole(type, query) : env.TRUST_GRANTS.resolveProtectedRole(type, query),
@@ -171,7 +184,7 @@ export function createTrustWorker(env: TrustWorkerEnv, now: () => number = Date.
         ? env.TRUST_NAME_HEADS!.current(station(type), expected) : env.TRUST_HEADS.current(type, expected),
       read: (type, sequence) => naming(type)
         ? env.TRUST_NAME_PUBLICATIONS!.read(station(type), sequence) : env.TRUST_PUBLICATIONS.read(type, sequence),
-      verifyStatusRevision: (token, expected) => namingIssuer(expected.issuer, email.account, name?.account)
+      verifyStatusRevision: (token, expected) => namingIssuer(expected.issuer, email?.account, name?.account)
         ? env.TRUST_NAME_REVISIONS!.verifyStatusRevision(token, expected) : env.TRUST_REVISIONS.verifyStatusRevision(token, expected),
     },
   });

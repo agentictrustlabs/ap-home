@@ -22,7 +22,7 @@ const issuer='eip155:41:'+agent;
 function fixture() {
   const facets=ESTATE_ISSUER_SUITES.map((suite,i)=>({suite,akcsKeyId:randomUUID(),attestation:hash(String(i+3)),
     document:{signature:'0x00',facetHash:'sha256:'+String(i+3).repeat(64),
-      facet:estateIssuerFacet({agent,estate:id,suite,publicKeyJwk:point(),validFrom:'2026-01-01T00:00:00Z'})}}));
+      facet:estateIssuerFacet({ homeOrigin: 'https://home.example', agent,estate:id,suite,publicKeyJwk:point(),validFrom:'2026-01-01T00:00:00Z'})}}));
   const declared={type:'ap.estate-issuer.v1' as const,agent,chainId:41,attestationRegistry:'0x'+'a'.repeat(40),
     facets,statusMode:'bootstrap' as const};
   const estate={id,homeHost,zone:homeHost,town:'town-a',agents:{interactions:agent},issuer:declared};

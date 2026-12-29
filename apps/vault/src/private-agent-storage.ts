@@ -1,0 +1,325 @@
+// Spec 470. Only the trusted private gate holds this binding. It verifies the
+// enrollment proof and the owner's signatures before asking to create a record.
+// Personal documents have their own strictly scoped commands. No arbitrary
+// resource, key operation or HTTP route is available.
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { composeFailHardSinks, createPiiGuardrailSink } from '@agenticprimitives/audit';
+import { buildMethodAuthorityCaveats, hashDelegation, ROOT_AUTHORITY } from '@agenticprimitives/delegation';
+import { AKCS_KEY_REF_PREFIX, akcsVaultKeyRef, provisionEnvelopeKey, selectVaultKeyProvider } from '@agenticprimitives/key-custody';
+import { sealEnvelope, openEnvelope } from '@agenticprimitives/vault';
+import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
+import { addr, enrolled, signedGrant, privateRecordCommand, privateRecordKind, privateRecordCapacity, privateRecord,
+  type PrivateRecordCommand, type PrivateRecordMeta, type PrivateRecordReply } from '@ap-home/shared/private-agent';
+import { personHomeOf, reservedAuthorization, reservedHolder, personAskAssignmentReply, personAskAssignmentRequest, personAskProposal,
+  type PersonAskAssignmentRequest, type PersonAskAssignmentReply, personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
+import type { PersonProfileReply } from '@ap-home/shared/person-profile';
+import { accessProfile, validGoogleEnrollment, validProfileAccess, type ProfileEnv } from './person-profile-vault.js';
+import { z } from 'zod';
+import { keccak256, sha256, stringToHex, type Hex } from 'viem';
+import { agenticKmsConfig, isAgenticKms, type AkcsEnv } from './akcs.js';
+import { withPosture } from './audit-posture.js';
+import { createD1AuditSink, getVaultObjectRowAny, putVaultObjectRowGuarded, VaultRevConflictError, type VaultObjectRow } from './db.js';
+
+type Env = AkcsEnv & ProfileEnv & {
+  DB: D1Database; CHAIN_ID: string; ESTATE_ID?: string; DELEGATION_MANAGER: string;
+  ALLOWED_METHODS_ENFORCER: string; ALLOWED_TARGETS_ENFORCER: string; TIMESTAMP_ENFORCER: string;
+  DEMO_VAULT_PROVISION_ENABLED?: string; DEMO_VAULT_PROVISION_SKIP_PROOF?: string;
+};
+const classification = 'secret.high';
+const bytes = (s: string) => new Uint8Array(Buffer.from(s, 'base64'));
+const base64 = (b: Uint8Array) => Buffer.from(b).toString('base64');
+
+// The ontology binds content.artifact.* to fulfillment:Artifact. These are
+// documents, never executable playbooks, credentials accepted as proof, or
+// changes to an agent's live profile, grants or settings.
+const artifact = z.strictObject({
+  type: z.literal('https://agenticprimitives.dev/ns/fulfillment#Artifact'), kind: privateRecordKind,
+  commitment: z.string().regex(/^sha256:[0-9a-f]{64}$/), record: privateRecord,
+});
+const commitment = (body: string) => 'sha256:' + sha256(stringToHex(body)).slice(2);
+const now = () => Math.floor(Date.now() / 1000);
+function scoped(env: Env, owner: Hex, id: Hex) {
+  const chain = Number(env.CHAIN_ID);
+  if (!Number.isSafeInteger(chain) || chain < 1 || String(chain) !== env.CHAIN_ID ||
+      !addr.safeParse(owner).success || typeof id !== 'string' || !/^0x(?!0{64}$)[a-f0-9]{64}$/.test(id) ||
+      !isAgenticKms(env) || !env.ESTATE_ID || env.AKCS_TENANT_ID !== env.ESTATE_ID ||
+      !env.AKCS_TOKEN?.trim() || !env.AKCS_BASE_URL?.startsWith('https://') ||
+      new URL(env.AKCS_BASE_URL).origin !== env.AKCS_BASE_URL || env.DEMO_VAULT_PROVISION_SKIP_PROOF === 'true')
+    throw Error('private_vault_scope');
+  const cfg = agenticKmsConfig(env);
+  const protectionLevel = env.AKCS_KEY_PROTECTION_LEVEL ?? 'CVM_WRAPPED';
+  if ((protectionLevel !== 'CVM_WRAPPED' && protectionLevel !== 'CVM_DERIVED') ||
+      !cfg.acceptedProtectionLevels?.includes(protectionLevel) ||
+      cfg.acceptedProtectionLevels.some(level => level !== 'CVM_WRAPPED' && level !== 'CVM_DERIVED'))
+    throw Error('private_vault_protection');
+  const kmsKeyRef = akcsVaultKeyRef(owner);
+  const provision = { purpose: kmsKeyRef.slice(AKCS_KEY_REF_PREFIX.length),
+    externalName: 'vault-kek-' + owner, protectionLevel } as const;
+  const auditSink = withPosture(composeFailHardSinks(createPiiGuardrailSink(createD1AuditSink(env.DB), { mode: 'redact' })));
+  const wrapper = selectVaultKeyProvider({ kmsKeyRef, agenticKms: cfg, auditSink });
+  const scope = { owner: 'eip155:' + chain + ':' + owner, resource: 'private-agent:' + id, classification } as const;
+
+  const home = personHomeOf(env);
+
+  // Reconstruct the storage key from the exact approved record. A grant's ID is
+  // the signed delegation digest, including its owner, target, window and actor.
+  function validateEnrollment(record: z.infer<typeof enrolled>, ref: Hex) {
+    const { plan } = record;
+    const custodyMatches = record.method === 'email' ? !!record.custody && 'hash' in record.custody
+      : record.method === 'google' ? validGoogleEnrollment(record, home)
+      : !record.custody;
+    if (plan.address !== owner || plan.chainId !== chain || plan.initializationDigest !== keccak256(plan.factoryCalldata) ||
+        !custodyMatches || accountDigest(record) !== ref)
+      throw Error('private_vault_plan');
+    return record;
+  }
+  function validate(raw: unknown) {
+    const enrollment = enrolled.safeParse(raw);
+    if (enrollment.success) return validateEnrollment(enrollment.data, id);
+    const access = personProfileAccess.safeParse(raw);
+    if (access.success) {
+      if (accountDigest(access.data) !== id || !validProfileAccess(env, owner, access.data)) throw Error('profile_access_invalid');
+      return access.data;
+    }
+    const holder = reservedHolder.safeParse(raw);
+    if (holder.success) {
+      const file = holder.data;
+      if (!home || file.owner !== owner || accountDigest(file) !== id)
+        throw Error('invalid_member_record');
+      return file;
+    }
+    const approval = reservedAuthorization.safeParse(raw);
+    if (approval.success) {
+      const { proof, plan } = approval.data;
+      if (proof.owner !== owner || plan.address !== owner || proof.chainId !== chain || plan.chainId !== chain ||
+          proof.estate !== env.ESTATE_ID || proof.created > now() || proof.expires <= now() ||
+          proof.initializationDigest !== plan.initializationDigest || accountDigest(approval.data) !== id)
+        throw Error('invalid_member_proof');
+      return approval.data;
+    }
+    const proposal = personAskProposal.safeParse(raw);
+    if (proposal.success) {
+      const p = proposal.data;
+      if (!home || p.iss !== home.iss ||
+          p.owner !== owner || p.chainId !== chain || p.created > now() ||
+          p.expires <= now() || accountDigest(p) !== id) throw Error('ask_proposal_invalid');
+      return p;
+    }
+    const record = signedGrant.parse(raw);
+    const enforcers = {
+      allowedMethods: addr.parse(env.ALLOWED_METHODS_ENFORCER.toLowerCase()),
+      allowedTargets: addr.parse(env.ALLOWED_TARGETS_ENFORCER.toLowerCase()),
+      timestamp: addr.parse(env.TIMESTAMP_ENFORCER.toLowerCase()),
+    };
+    const method = 'agent.profile.displayName.read';
+    if (record.delegate === owner || record.grant !== id || record.expires !== record.created + 900 ||
+        hashDelegation({
+          delegator: owner, delegate: record.delegate, authority: ROOT_AUTHORITY,
+          salt: BigInt(record.salt), signature: '0x', caveats: buildMethodAuthorityCaveats({
+            target: owner, method, enforcers, window: { validAfter: record.created, validUntil: record.expires - 1 },
+          }),
+        }, chain, addr.parse(env.DELEGATION_MANAGER.toLowerCase())) !== id) throw Error('private_vault_grant');
+    return record;
+  }
+
+  async function readSealed<T>(resource: string, check: (raw: unknown) => T): Promise<T | null> {
+    const row = await getVaultObjectRowAny(env.DB, scope.owner, resource);
+    if (!row) return null;
+    if (row.owner_address !== scope.owner || row.resource !== resource || row.deleted_at !== null ||
+        row.rev !== 0 || row.classification !== classification) throw Error('private_vault_row');
+    const crypto = JSON.parse(row.crypto_meta);
+    if (crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || typeof crypto.dekKid !== 'string' ||
+        !crypto.dekKid || !/^[1-9][0-9]*$/.test(crypto.keyVersion)) throw Error('private_vault_crypto');
+    const data = await openEnvelope({ envelope: { ...scope, resource, crypto }, wrapper,
+      ciphertext: bytes(row.ciphertext_b64), wrappedDek: bytes(row.wrapped_dek_b64) });
+    return check(data);
+  }
+
+  // A revision-zero key can also hold a grant or a document. Open this
+  // reference only as an enrollment. Never follow a chain of record links.
+  async function checkMemberEnrollment(data: ReturnType<typeof validate>) {
+    const ref = 'proof' in data ? data.proof.enrollment : 'credential' in data ? data.enrollment : null;
+    if (!ref) return;
+    const pin = await readSealed('private-agent:' + ref, raw => validateEnrollment(enrolled.parse(raw), ref));
+    if (!pin || ('proof' in data && (pin.method !== data.proof.method || accountDigest(pin.plan) !== accountDigest(data.plan) ||
+        data.proof.expires <= now()))) throw Error('invalid_member_enrollment');
+    return ref;
+  }
+
+  async function read() {
+    const data = await readSealed(scope.resource, validate);
+    const ref = data && await checkMemberEnrollment(data);
+    // An unwrap is asynchronous. Both immutable rows must still be present
+    // together when a member record leaves Vault, including on a put retry.
+    if (ref && data) {
+      const live = await env.DB.prepare(
+        'SELECT count(*) AS live FROM vault_objects WHERE owner_address=? AND resource IN (?,?) ' +
+        'AND classification=? AND rev=0 AND deleted_at IS NULL'
+      ).bind(scope.owner, scope.resource, 'private-agent:' + ref, classification).first<{ live: number }>();
+      if (live?.live !== 2 || ('proof' in data && data.proof.expires <= now())) throw Error('invalid_member_enrollment');
+    }
+    return data;
+  }
+
+  async function put(input: object) {
+    const data = validate(input);
+    const enrollment = 'proof' in data ? data.proof.enrollment : 'profile' in data ? data.enrollment : null;
+    const guard = enrollment ? { resource: 'private-agent:' + enrollment, rev: 0 } : undefined;
+    const existing = await read();
+    if (existing) return accountDigest(existing) === accountDigest(data);
+    await checkMemberEnrollment(data);
+    if ('plan' in data && !('proof' in data)) {
+      if (env.DEMO_VAULT_PROVISION_ENABLED !== 'true') return false;
+      await provisionEnvelopeKey(cfg, provision);
+    }
+    const sealed = await sealEnvelope({ ...scope, data, wrapper });
+    if (!sealed.wrappedDek.length || !sealed.envelope.crypto.dekKid) return false;
+    try {
+      await putVaultObjectRowGuarded(env.DB, {
+        owner_address: scope.owner, resource: scope.resource, classification,
+        ciphertext_b64: base64(sealed.ciphertext), wrapped_dek_b64: base64(sealed.wrappedDek),
+        crypto_meta: JSON.stringify(sealed.envelope.crypto),
+      }, { expectRev: -1, ...(guard && { guard }) });
+    } catch (e) {
+      if (!(e instanceof VaultRevConflictError)) throw e;
+    }
+    // An overlapping create must return the same authenticated contents.
+    const saved = await read();
+    return !!saved && accountDigest(saved) === accountDigest(data);
+  }
+  async function personal(expires: number, input: PrivateRecordCommand): Promise<PrivateRecordReply | null> {
+    const cmd = privateRecordCommand.parse(input);
+    const { kind } = cmd;
+    const max = privateRecordCapacity(kind);
+    const prefix = 'vault:content.artifact.private-home.' + kind + '.';
+    const fresh = () => Number.isSafeInteger(expires) && expires > now() && expires <= now() + 905;
+    if (!fresh()) return null;
+    // The gate verified and opened the exact enrollment. Do not allow a
+    // missing, replaced or tombstoned pin to create a second vault namespace.
+    const pin = await read();
+    if (!pin || !('plan' in pin) || 'proof' in pin || !fresh()) return null;
+
+    async function open(row: VaultObjectRow, resource: string) {
+      if (!fresh() || row.owner_address !== scope.owner || row.resource !== resource ||
+          row.deleted_at !== null || row.classification !== classification || !Number.isSafeInteger(row.rev) || row.rev < 0)
+        throw Error('private_document_scope');
+      const crypto = JSON.parse(row.crypto_meta);
+      if (crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || !crypto.dekKid ||
+          !/^[1-9][0-9]*$/.test(crypto.keyVersion)) throw Error('private_document_crypto');
+      const value = artifact.parse(await openEnvelope({ envelope: { ...scope, resource, crypto }, wrapper,
+        ciphertext: bytes(row.ciphertext_b64), wrappedDek: bytes(row.wrapped_dek_b64) }));
+      if (value.kind !== kind || prefix + value.record.id !== resource || value.record.revision !== row.rev + 1 ||
+          value.commitment !== commitment(value.record.body) || !fresh()) throw Error('private_document_mismatch');
+      return value.record;
+    }
+
+    if (cmd.action === 'list') {
+      // One bounded snapshot. Decrypt inside the Vault Worker only, with
+      // limited KMS parallelism. A single failure withholds the whole list.
+      const rows = await env.DB.prepare(`SELECT * FROM vault_objects
+        WHERE owner_address=? AND resource>=? AND resource<? AND deleted_at IS NULL
+        ORDER BY updated_at DESC, resource LIMIT ?`)
+        .bind(scope.owner, prefix, prefix.slice(0,-1) + '/', max + 1).all<VaultObjectRow>();
+      if (!Array.isArray(rows.results) || rows.results.length > max) return null;
+      const records: PrivateRecordMeta[] = [];
+      for (let i = 0; i < rows.results.length; i += 4) {
+        records.push(...await Promise.all(rows.results.slice(i, i + 4).map(async row => {
+          const { id, title, revision } = await open(row, row.resource);
+          return { id, title, revision };
+        })));
+      }
+      return fresh() ? { action: 'list', kind, records } : null;
+    }
+    const key = cmd.action === 'save' ? cmd.record.id : cmd.id;
+    const resource = prefix + key;
+    const row = await getVaultObjectRowAny(env.DB, scope.owner, resource);
+    const existing = row ? await open(row, resource) : null;
+    if (cmd.action === 'get') return existing ? { action: 'get', kind, record: existing } : null;
+    if (cmd.action === 'remove') {
+      if (!existing || existing.revision !== cmd.revision || !fresh()) return null;
+      const result = await env.DB.prepare(`UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP,
+        updated_at=CURRENT_TIMESTAMP, rev=rev+1
+        WHERE owner_address=? AND resource=? AND rev=? AND deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM vault_objects WHERE owner_address=? AND resource=? AND rev=0 AND deleted_at IS NULL)`)
+        .bind(scope.owner, resource, cmd.revision - 1, scope.owner, scope.resource).run();
+      return result.meta?.changes === 1 && fresh() ? { action: 'remove', kind, id: key } : null;
+    }
+    if ((existing?.revision ?? 0) !== cmd.record.revision || !fresh()) return null;
+    const record = privateRecord.parse({ ...cmd.record, revision: cmd.record.revision + 1 });
+    const data = artifact.parse({ type: 'https://agenticprimitives.dev/ns/fulfillment#Artifact',
+      kind, commitment: commitment(record.body), record });
+    const sealed = await sealEnvelope({ ...scope, resource, data, wrapper });
+    if (!fresh() || !sealed.wrappedDek.length || !sealed.envelope.crypto.dekKid) return null;
+    await putVaultObjectRowGuarded(env.DB, {
+      owner_address: scope.owner, resource, classification, ciphertext_b64: base64(sealed.ciphertext),
+      wrapped_dek_b64: base64(sealed.wrappedDek), crypto_meta: JSON.stringify(sealed.envelope.crypto),
+    }, { expectRev: cmd.record.revision - 1, guard: { resource: scope.resource, rev: 0 },
+      ...(!existing && { createLimit: { prefix, max } }) });
+    const saved = await getVaultObjectRowAny(env.DB, scope.owner, resource);
+    if (!saved || saved.rev !== record.revision - 1 || saved.deleted_at !== null ||
+        saved.ciphertext_b64 !== base64(sealed.ciphertext) || saved.wrapped_dek_b64 !== base64(sealed.wrappedDek) ||
+        saved.crypto_meta !== JSON.stringify(sealed.envelope.crypto) || !fresh()) return null;
+    return { action: 'save', kind, record };
+  }
+  async function profile(input: PersonProfileRequest) {
+    const pin = enrolled.parse(await read());
+    return accessProfile(env, input, wrapper, pin);
+  }
+  // Private binding only. A tombstone, unreadable envelope or invalid key
+  // state is not evidence that the person has no assigned playbook.
+  async function assignment(input: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null> {
+    const { expires } = input;
+    const fresh = () => now() < expires && expires <= now() + 905;
+    if (!home || !fresh() ||
+        await env.PRIVATE_AGENT_ACCOUNT?.state(owner) !== 'undeployed') return null;
+    enrolled.parse(await read());
+    const resource = 'vault:archetype.assignment';
+    const row = await getVaultObjectRowAny(env.DB, owner, resource);
+    let data: unknown = null;
+    if (row) {
+      if (row.owner_address !== owner || row.resource !== resource || row.deleted_at !== null ||
+          row.classification !== 'internal' || !Number.isSafeInteger(row.rev) || row.rev < 0) return null;
+      const crypto = JSON.parse(row.crypto_meta);
+      if (crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || !crypto.dekKid ||
+          !/^[1-9][0-9]*$/.test(crypto.keyVersion)) return null;
+      data = await openEnvelope({ envelope: { owner, resource, classification: 'internal', crypto }, wrapper,
+        ciphertext: bytes(row.ciphertext_b64), wrappedDek: bytes(row.wrapped_dek_b64) });
+      if (!data) return null;
+    }
+    const current = await env.DB.prepare(`SELECT 1 AS ok WHERE unixepoch() < ?
+      AND EXISTS (SELECT 1 FROM vault_objects WHERE owner_address=? AND resource=? AND rev=0
+        AND classification='secret.high' AND deleted_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM vault_key_bindings WHERE owner_address=?)
+      AND NOT EXISTS (SELECT 1 FROM vault_key_revocations WHERE owner_address=?)
+      AND COALESCE((SELECT CASE WHEN deleted_at IS NULL THEN rev ELSE -2 END FROM vault_objects
+        WHERE owner_address=? AND resource=?),-1)=?`)
+      .bind(expires, scope.owner, scope.resource, owner, owner, owner, resource, row?.rev ?? -1).first<{ok: number}>();
+    if (current?.ok !== 1 || !fresh()) return null;
+    return personAskAssignmentReply.parse({ ok: true, assignment: data });
+  }
+  return { read, put, personal, profile, assignment };
+}
+
+export class HomePrivateAgentVault extends WorkerEntrypoint<Env> {
+  async assignment(raw: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null> {
+    try {
+      const input = personAskAssignmentRequest.parse(raw);
+      return await scoped(this.env, input.owner, input.enrollment).assignment(input);
+    } catch { return null; }
+  }
+  async profile(raw: PersonProfileRequest): Promise<PersonProfileReply | null> {
+    try {
+      const input = personProfileRequest.parse(raw);
+      return await scoped(this.env, input.owner, input.enrollment).profile(input);
+    } catch { return null; }
+  }
+  async personal(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null> {
+    try { return await scoped(this.env, owner, enrollment).personal(expires, cmd); } catch { return null; }
+  }
+  async read(owner: Hex, id: Hex): Promise<object | null> {
+    try { return await scoped(this.env, owner, id).read(); } catch { return null; }
+  }
+  async put(owner: Hex, id: Hex, data: object): Promise<boolean> {
+    try { return await scoped(this.env, owner, id).put(data); } catch { return false; }
+  }
+}

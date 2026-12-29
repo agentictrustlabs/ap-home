@@ -259,7 +259,7 @@ export async function registerPasskey(label: string): Promise<DemoPasskey> {
   // [pk-probe] TEMPORARY: where did the credential actually land? attachment='cross-platform' or
   // transports incl. 'hybrid' ⇒ it was saved to a PHONE/security key, so the platform-only deploy get()
   // can never find it → "No passkeys available". 'platform'/'internal' ⇒ Windows Hello (expected).
-  try { console.log('[pk-probe] created', { attachment: credential.authenticatorAttachment, transports: (response as AuthenticatorAttestationResponse).getTransports?.() ?? null, rpId, host: window.location.hostname, credId: passkey.credentialIdB64.slice(0, 16) }); } catch { /* */ }
+  try { console.log('[pk-probe] created', { attachment: credential.authenticatorAttachment, transports: (response as AuthenticatorAttestationResponse).getTransports?.() ?? null, rpId, host: window.location.hostname }); } catch { /* */ }
   localStorage.setItem(STORAGE_KEY, JSON.stringify(toStored(passkey)));
   return passkey;
 }
@@ -439,7 +439,7 @@ async function signAssertion(digest: Hex, credentialIdBytes: Uint8Array, opts: S
   const transports = (opts.transports?.length ? opts.transports : PASSKEY_TRANSPORTS) as AuthenticatorTransport[] | undefined;
   // [pk-probe] TEMPORARY: what is the deploy get() asking for? reqCredId must equal the [pk-probe] created
   // credId (else loadPasskey returned a STALE cache); rpId must equal the create rpId.
-  try { console.log('[pk-probe] signAssertion get()', { rpId: passkeyRpId(), host: window.location.hostname, reqCredId: bytesToHex(credentialIdBytes).slice(0, 18), justCreated, transports }); } catch { /* */ }
+  try { console.log('[pk-probe] signAssertion get()', { rpId: passkeyRpId(), host: window.location.hostname, justCreated, transports }); } catch { /* */ }
   for (let attempt = 0; ; attempt++) {
     const startedAt = Date.now();
     let credential: PublicKeyCredential | null;

@@ -1,4 +1,5 @@
 'use client';
+import { withPersonalSection } from '../../../src/components/portal/AgentHome';
 // Settings → Behaviour → Playbook (spec 348 §2.3): the ARCHETYPE the person's own agent runs under
 // (spec 354 K3) — the compiled behaviour: which acts it knows how to do, the doctrine it answers under,
 // what follows each act. Assigned at onboarding (`home/default-archetype.ts`) and re-assignable here,
@@ -14,7 +15,7 @@ import { SectionShell } from '../../../src/components/portal/SectionShell';
 import { BehaviourPlaybook } from '../../../src/components/portal/BehaviourPlaybook';
 import { useSession } from '../../../src/context/session';
 
-export default function PlaybookPage() {
+function PlaybookPage() {
   const { agentAddress, agentName } = useSession();
   return (
     <SectionShell title="Playbook">
@@ -24,3 +25,5 @@ export default function PlaybookPage() {
     </SectionShell>
   );
 }
+
+export default withPersonalSection('playbook', PlaybookPage);

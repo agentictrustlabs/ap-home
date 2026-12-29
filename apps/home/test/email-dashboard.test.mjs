@@ -29,9 +29,9 @@ async function dashboard() {
       };
     ` },
     platform: 'browser', bundle: true, write: false, jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' },
+    define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
     plugins: [{ name: 'dashboard-fixtures', setup(builder) {
-      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|ConfirmSession|TodayView|ExplorerLink|config|stewardship|AddressChip|Icons|Avatar|avatar-store|use-avatar|ui)$/ },
+      builder.onResolve({ filter: /\/(session|credentials|onboarding|federated-mailbox-grant|profile-store|ConfirmSession|TodayView|ExplorerLink|config|stewardship|AddressChip|Icons|Avatar|avatar-store|use-avatar|ui|CredentialRequests|ReservedEstateMember|CommonsNameCard|domain)$/ },
         () => ({ path: 'fixtures', namespace: 'test' }));
       builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
         export const useSession = () => window.current;
@@ -47,11 +47,12 @@ async function dashboard() {
           return { contact: { email: window.profileEmail } }; };
         export const whitelabel = { brand: {}, copy: {}, services: {} }, stewardedThings = () => [];
         const empty = () => null;
+        export const usePersonNameRoute = () => 'off', ESTATE_NAME = 'fixture', NEW_PERSON_TLD = 'me', CommonsNameCard = empty;
         export { empty as TodayView, empty as ExplorerLink, empty as AddressChip, empty as LockIcon,
           empty as BuildingIcon, empty as LandmarkIcon, empty as DatabaseIcon, empty as ExternalLinkIcon,
           empty as ShieldIcon, empty as CheckIcon, empty as Avatar, empty as personAvatarKey,
           empty as useAvatar, empty as PageHead, empty as Section, empty as Card, empty as KeyValue,
-          empty as ConfirmSession };
+          empty as ConfirmSession, empty as CredentialRequests, empty as ReservedEstateMember };
       ` }));
     } }],
   });
