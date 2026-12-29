@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterEach, afterAll, vi } from 'vitest';
 import { generateBrokerKeypair, mintIdToken } from '@agenticprimitives/connect';
-import { networkHost, origin } from '@ap-home/shared/network-mandate';
+import { faithnetNetwork, networkHost, origin } from '@ap-home/shared/network-mandate';
 import { resolveOrigin } from '../_lib/origin';
 import { getServer } from '../_lib/server-broker';
 import { recordSignout } from '../_lib/signout-time';
@@ -46,9 +46,9 @@ async function idToken(opts: { nonce?: string; ageSec?: number; aud?: string; pe
   );
 }
 
-const post = (body: unknown, bearer: string | null, from?: string) =>
+const postAt = (body: unknown, bearer: string | null, from: string | undefined, at: string) =>
   onRequestPost({
-    request: new Request(base, {
+    request: new Request(at, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -59,6 +59,7 @@ const post = (body: unknown, bearer: string | null, from?: string) =>
     }),
     env,
   } as any);
+const post = (body: unknown, bearer: string | null, from?: string) => postAt(body, bearer, from, base);
 const caller = (bearer: string, opts?: Parameters<typeof callerFromInviteAuth>[2]) =>
   callerFromInviteAuth(env, new Request(base, { method: 'POST', headers: { authorization: `Bearer ${bearer}` } }), opts);
 
@@ -115,6 +116,8 @@ describe('/connect/app-invite/email and the login token', () => {
 });
 
 describe('Salt Exchange private network invitations', () => {
+  // The invitation goes out from the Home of the site itself (network-mandate.ts), so it is asked at that address.
+  const post = (body: unknown, bearer: string | null, from?: string) => postAt(body, bearer, from, faithnetNetwork.home + '/connect/app-invite/email');
   const login = { aud: 'saltexchange', nonce: 'salt-login', ageSec: 3700 };
   const message = {
     network: 'message', owner: PERSON, person: '0x' + '2'.repeat(40), name: 'sam.me',
@@ -122,6 +125,9 @@ describe('Salt Exchange private network invitations', () => {
   };
   const review = { network: 'review', token: 'f'.repeat(64) };
 
+  let homeIss = '';
+  beforeAll(() => { homeIss = iss; iss = resolveOrigin(new Request(faithnetNetwork.home), env); });
+  afterAll(() => { iss = homeIss; });
   afterEach(() => {
     env.AUTH_CODES.m.clear();
     vi.unstubAllGlobals();
