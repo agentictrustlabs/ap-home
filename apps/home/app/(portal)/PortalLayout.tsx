@@ -6,18 +6,20 @@
 import dynamic from 'next/dynamic';
 import { usePathname } from 'next/navigation';
 import { ReadyProvider } from '../../src/ui/ready';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { SessionProvider, useSession } from '../../src/context/session';
 import { ContractMoveOffer } from '../../src/components/portal/ContractMoveOffer';
 import { GrantScopeOfferHost } from '../../src/components/portal/GrantScopeOfferHost';
 import { activateVaultIfNeeded } from '../../src/home/onboarding';
 import { EntryExperience } from '../../src/components/onboarding/EntryExperience';
 import { appRequestOf, takeAppRequestReturn } from '../../src/lib/app-request';
-import { GoogleSecureHome } from '../../src/components/onboarding/GoogleSecureHome';
-import { GoogleEnrollResume, readPendingEnroll } from '../../src/components/onboarding/GoogleEnrollResume';
 import { HomeResolvedView } from '../../src/components/onboarding/HomeResolvedView';
 import { parseEnrollReq } from '../../src/components/onboarding/useEnrollReq';
-import { enrollResumeHref, isConnectPopup } from '../../src/components/onboarding/pending-enroll';
+import { enrollResumeHref, isConnectPopup, readPendingEnroll } from '../../src/components/onboarding/pending-enroll';
+
+// Only a provider return needs the account setup or enrollment continuation.
+const GoogleSecureHome = lazy(() => import('../../src/components/onboarding/GoogleSecureHome').then(m => ({ default: m.GoogleSecureHome })));
+const GoogleEnrollResume = lazy(() => import('../../src/components/onboarding/GoogleEnrollResume').then(m => ({ default: m.GoogleEnrollResume })));
 
 function FullBleedSpinner() {
   return (
@@ -201,7 +203,7 @@ function Gate({ children, initialOptions }: EntryProps) {
           <button className="notice-banner-close" onClick={clearNotice} aria-label="Dismiss">×</button>
         </div>
       )}
-      {content}
+      <Suspense fallback={<FullBleedSpinner />}>{content}</Suspense>
       {/* REVIEW2 HOME-integration B1 — the one offer to re-issue an organization's grant that predates a record scope. */}
       {phase === 'authed' && !focusedApproval && !settingUp && <GrantScopeOfferHost />}
       {phase === 'authed' && !focusedApproval && !settingUp && <ContractMoveOffer />}

@@ -8,7 +8,7 @@
 // full loop: the server signs with its private key, the client verifies with the
 // public key it fetched from /jwks.
 
-import { importJwks, verifyAgentSession, type VerifyResult } from '@agenticprimitives/connect';
+import type { VerifyResult } from '@agenticprimitives/connect';
 
 /** Redirect the browser to the Connect origin to begin Google OIDC. When
  *  `linkToken` (a custody-grade AgentSession) is given, the callback LINKS the
@@ -58,7 +58,7 @@ export async function rotateGoogleHome(token: string): Promise<void> {
 
 /** Verify a server-issued AgentSession against the broker's published JWKS. */
 export async function verifyServerSession(token: string, aud: string): Promise<VerifyResult> {
-  const res = await fetch('/jwks');
+  const [res, { importJwks, verifyAgentSession }] = await Promise.all([fetch('/jwks'), import('@agenticprimitives/connect')]);
   if (!res.ok) throw new Error(`/jwks returned ${res.status} — is the server broker running (wrangler pages dev)?`);
   const jwks = (await res.json()) as Parameters<typeof importJwks>[0];
   const keys = await importJwks(jwks);

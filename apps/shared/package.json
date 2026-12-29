@@ -29,6 +29,10 @@
       "types": "./src/workspace-session.ts",
       "import": "./src/workspace-session.ts"
     },
+    "./home-siwe": {
+      "types": "./src/home-siwe.ts",
+      "import": "./src/home-siwe.ts"
+    },
     "./private-agent": {
       "types": "./src/private-agent.ts",
       "import": "./src/private-agent.ts"

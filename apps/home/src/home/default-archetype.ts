@@ -10,7 +10,7 @@
 // or a grant that does not yet carry the scope all leave onboarding successful and the agent working.
 // Failing a person's enrolment because a *behaviour* could not be attached would be the tail wagging the
 // dog, and behaviour grants nothing.
-import { validateAgentHarnessDefinition, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
+import type { AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 import { SKILLS_REGISTRY_ORIGIN } from '../lib/domain';
 import { ensureCsrfToken, csrfHeaders } from '../csrf';
 
@@ -68,7 +68,11 @@ export async function assignDefaultArchetype(
   if (!target) return { ok: false, reason: `no default archetype for ${kind}` };
   try {
     const base = SKILLS_REGISTRY_ORIGIN.replace(/\/$/, '');
-    const r = await fetch(`${base}/context/contexts/${target.context}/archetypes/${target.archetype}/definition`);
+    // Start registration on time. Only a new assignment needs the validator.
+    const [r, { validateAgentHarnessDefinition }] = await Promise.all([
+      fetch(`${base}/context/contexts/${target.context}/archetypes/${target.archetype}/definition`),
+      import('@agenticprimitives/capability-claims'),
+    ]);
     if (!r.ok) return { ok: false, reason: `registry ${r.status}` };
     const body = (await r.json()) as { definition?: AgentHarnessDefinitionV1; digest?: string };
     const definition = body.definition;

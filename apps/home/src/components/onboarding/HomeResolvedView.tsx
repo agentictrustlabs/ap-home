@@ -13,7 +13,7 @@ import type { Address } from '@agenticprimitives/types';
 import { listMyOrgs, type MyOrg } from '../../connect-client';
 import { reverseAgentName } from '../../lib/reverse-name';
 import { nameLabel } from '../../lib/domain';
-import { purposeLabel } from '../portal/OrgList';
+import { purposeLabel } from '../portal/purpose-label';
 import { BrandShield } from '../shared/BrandShield';
 
 function Shell({ children }: { children: React.ReactNode }) {

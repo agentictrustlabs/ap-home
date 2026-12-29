@@ -9,13 +9,8 @@ import { vaultListWithDelegation, vaultReadWithDelegation, type VaultRecordRef }
 import { AddressChip } from '../shared/AddressChip';
 import { BuildingIcon } from '../shared/Icons';
 import { FleetLines } from './FleetLines';
-
-
-export function purposeLabel(p: string): string {
-  if (p === 'jp-adopter-org') return 'Adopter org';
-  if (p === 'jp-facilitator-org') return 'Facilitator org';
-  return p.replace(/-/g, ' ');
-}
+import { purposeLabel } from './purpose-label';
+export { purposeLabel };
 
 /** Read this org's vault using the STEWARDSHIP delegation (org→person) the person holds
  *  (spec 246): the person oversees the org, so they can list + read its records. The owner

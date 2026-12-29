@@ -9,9 +9,9 @@
 // the estate's default for a person — the identical act onboarding performs, under the person's own session, written
 // to their own vault, replaceable on Behaviour → Playbook. Behaviour, never authority: a playbook grants nothing.
 // Best-effort and said: a registry that cannot be reached leaves the bare harness standing and a console line.
-import { definitionDigest, validateAgentHarnessDefinition, type AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
+import type { AgentHarnessDefinitionV1 } from '@agenticprimitives/capability-claims';
 import { assignDefaultArchetype, currentDefaultArchetype } from './default-archetype';
-import { reconcileRolePacks, recomposePlaybook, type ComposedAssignmentRecord } from './role-playbook';
+import type { ComposedAssignmentRecord } from './role-playbook';
 
 // ONCE PER SESSION PER AGENT — but only once it has LANDED. The latch used to close before the attempt, so
 // a single failure (the registry unreachable for a beat, a grant that could not be written yet, a page
@@ -40,7 +40,13 @@ export async function ensurePlaybook(agent: string, token: string): Promise<void
   const settle = () => { done.add(key); };
   try {
     if (await beingBorn.get(key)?.catch(() => false)) { settle(); return; }
-    const r = await fetch('/connect/channels', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ action: 'archetypeAssignmentGet', communityId: key }) });
+    // Keep assignment tracking synchronous during onboarding. Fetch the validator
+    // and reconciliation code alongside the first authenticated assignment read.
+    const [r, { definitionDigest, validateAgentHarnessDefinition },
+      { reconcileRolePacks, recomposePlaybook }] = await Promise.all([
+      fetch('/connect/channels', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ action: 'archetypeAssignmentGet', communityId: key }) }),
+      import('@agenticprimitives/capability-claims'), import('./role-playbook'),
+    ]);
     const b = (await r.json().catch(() => ({}))) as { ok?: boolean; record?: { archetypeId?: string; definitionDigest?: string; definition?: AgentHarnessDefinitionV1; composedFrom?: ComposedAssignmentRecord['composedFrom'] } | null };
     if (!r.ok) { console.warn('[playbook] assignment could not be read; not assigning a default over an unknown'); return; }  // unsettled: retried next load
     // THE RUNTIME'S OWN RULE (harness `loadPlaybook`): an assignment stands only when its embedded definition hashes to

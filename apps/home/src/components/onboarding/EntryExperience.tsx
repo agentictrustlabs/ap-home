@@ -5,7 +5,7 @@ import { WorkingBar } from './WorkingBar';
 // Full-bleed entry experience shown by the portal gate when NOT authed (or mid relying-app
 // enrollment). Routes: relying-app enroll (new / existing / org-create) and self-serve
 // (onboarding / sign-in). The onboarding journey itself lives in <OnboardingJourney/>.
-import { useEffect, useRef, useState } from 'react';
+import { lazy, useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { submitOrganizationGrant } from '../../home/studio-business';
 import { openHome, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, continueWithGoogle, continueWithYouVersion, resolveVia, signHashFor, secureHomeWalletNoName, type Via, type Auth } from '../../home/onboarding';
@@ -34,9 +34,7 @@ const phoneEnabled = whitelabel.onboarding.credentialMethods.includes('phone');
 import { useEnrollReq, type EnrollApi, usesSessionCeremony, isDeployTemplate } from './useEnrollReq';
 import { HomeRouteChoice } from './HomeRouteChoice';
 import { OWNER_CHOOSES_HOME_ROUTE } from '../../lib/home-routing';
-import { OnboardingJourney } from './OnboardingJourney';
 import { DemoPeopleFold } from './DemoPeopleFold';
-import { RecognizedEnroll } from './RecognizedEnroll';
 import { CeremonyProgress } from './CeremonyProgress';
 import { OrgChooser, type OrgChoice } from './OrgChooser';
 import { defaultCommonName } from './org-chooser-label';
@@ -47,9 +45,13 @@ import { HomeResolvedView } from './HomeResolvedView';
 import { AgentReachFold } from './AgentReachFold';
 import { socialButtonsForNamedHome } from '../../lib/named-home-door';
 import { RequiredNameGate } from './RequiredNameGate';
-import { NewMemberSetup } from './NewMemberSetup';
 import { isNewHomeMoment, newMemberPlan, planIsEmpty, type NewMemberPlan } from '../../lib/new-member';
 import { displayAppDomain, displayAppName } from './org-chooser-label';
+
+// PortalLayout covers the wait when a visitor enters one of these ceremonies.
+const RecognizedEnroll = lazy(() => import('./RecognizedEnroll').then(m => ({ default: m.RecognizedEnroll })));
+const OnboardingJourney = lazy(() => import('./OnboardingJourney').then(m => ({ default: m.OnboardingJourney })));
+const NewMemberSetup = lazy(() => import('./NewMemberSetup').then(m => ({ default: m.NewMemberSetup })));
 
 interface NameInfo { exists?: boolean; agent?: Address; deployed?: boolean; hasEoa?: boolean; hasPasskey?: boolean; connectionKind?: string | null; connectionAddress?: string | null; passkeySigningAvailable?: boolean | null }
 /** Human label for the owner-published connection kind (spec 280) — guides which button to use. */

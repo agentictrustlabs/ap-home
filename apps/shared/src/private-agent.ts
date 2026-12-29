@@ -2,8 +2,7 @@
 // credential ceremony. None of these inputs are accepted as a general session.
 import { z } from 'zod';
 import type { Hex } from 'viem';
-// EIP-4361 statement characters must be ASCII.
-export const HOME_SIWE_STATEMENT = 'Sign in to Agentic Connect to prove you control this wallet.';
+export { HOME_SIWE_STATEMENT } from './home-siwe.js';
 export type PrivateAgentProof =
   | { kind: 'google'; iss: 'https://accounts.google.com'; sub: string; rotation: 0; nonce: string }
   | { kind: 'email'; hash: string; rotation: number; nonce: string }
