@@ -136,6 +136,9 @@ import { handleEndeavorOp, reduceEventLog, coordinationEventsResource, COORDINAT
 import type { CoordinationEventV1 } from '@agenticprimitives/coordination';
 import { verifySignatureClassified } from '@ap-home/shared/classified-signature';
 import { networkEnrollment, NETWORK_AUTH_OP, selfService } from './network-enrollment.js';
+import { reviewInvitation, acceptInvitation } from './workspace-invitation.js';
+import { createPrivateAgentReader } from './private-agent-reader.js';
+import { privateSettings } from './private-agent-ap1.js';
 import { GovernorWitnessUnavailable, NETWORK_MEMBER_OP, recordedNetworkWitness } from './network-membership.js';
 import { PREFERENCES_RECORD } from '@agenticprimitives/context';
 import { mergePreferences } from './public-name-preferences.js';
@@ -3116,6 +3119,42 @@ export class InteractionsDO {
         }, Date.now, memberIssuer(this.env));
         return json({ok:true,...out});
       })().catch(() => json({ok:false,error:'Private holder authorization unavailable'},403));
+    }
+    // Only the private account service invokes these in-Worker checks. The
+    // organization reads one invitation and one membership under its own grants.
+    if (op === 'internal.member.workspaceInvitation' || op === 'internal.member.workspaceAccept') {
+      const deny = () => json({ ok: false }, 403);
+      if (!isInternalCall(request, this.env) || request.method !== 'POST') return deny();
+      return this.serialize(async () => {
+        const state = ((await this.state.storage.get('state')) ?? {}) as StoredState;
+        const grant = state.grant;
+        const covers = (wire: IncomingDelegation | undefined, resource: string, ops: ('read'|'write')[]) =>
+          !!wire && wire.delegator.toLowerCase() === principal && this.grantCoversStrict(wire, [{ resource, ops }]);
+        if (!grant || !this.grantIsCurrent(grant) || !covers(grant, 'vault:org.membership:*', ['read'])) return deny();
+        const invites = covers(grant, 'vault:org.invite:*', ['read']) ? grant : state.deliveryGrant;
+        if (!invites || !covers(invites, 'vault:org.invite:*', ['read'])) return deny();
+        const ports = {
+          env: this.env, principal,
+          invitation: (key: string) => this.readDoc(invites, key, null),
+          membership: (key: string) => this.readDoc(grant, key, null),
+          verify: (w: IncomingDelegation, owner: Address) => this.verifyWire(w, principal, owner,
+            this.deps?.authorityReads ?? actReadsOf(this.env as unknown as AuthorityEnv)),
+        };
+        if (op === 'internal.member.workspaceInvitation') {
+          const invitation = await reviewInvitation(ports, body);
+          return invitation ? json({ ok: true, invitation }) : deny();
+        }
+        const accepted = await acceptInvitation({
+          ...ports, reader: createPrivateAgentReader(this.env, privateSettings(this.env.ESTATE_ID)),
+          write: async (key, value) => {
+            if (!covers(grant, 'vault:org.membership:*', ['write'])) throw Error('membership_write_refused');
+            const governedBy = governorOf(await this.readDoc(grant, WORKSPACE_GOVERNOR_RECORD, null));
+            if (governedBy && governedBy !== principal) throw Error('workspace_has_no_members');
+            await this.writeDoc(grant, key, value);
+          },
+        }, body);
+        return accepted ? json({ ok: true, accepted }) : deny();
+      }).catch(deny);
     }
     // Spec 470. Only this in-Worker operation can read the private opening or create a membership.
     // The generic record, steward, app and harness doors below refuse the whole prefix.

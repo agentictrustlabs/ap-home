@@ -9,7 +9,9 @@ import { custodyIdentity } from './private-agent-principal.js';
 import { privateAgentCustodian } from './private-agent-custodian.js';
 import { principal, purpose, messageFor, privateSettings, type AccountService } from './private-agent-ap1.js';
 import { createPrivateAgentReader } from './private-agent-reader.js';
-import { accountClient, bridgeEnvToProcessEnv, type Env } from './index.js';
+import { registeredWorkspaceMembership, workspaceAcceptance, workspaceInvitation, workspaceInvitationQuery,
+  type WorkspaceAcceptance, type WorkspaceInvitationQuery } from './workspace-invitation.js';
+import { accountClient, bridgeEnvToProcessEnv, callInteractionsInternal, type Env } from './index.js';
 
 type Subject = Parameters<AccountService['initialSigner']>[0];
 type Query<K extends keyof AccountService> = Parameters<NonNullable<AccountService[K]>>[0];
@@ -53,6 +55,27 @@ export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements Ac
   describe(input: Query<'describe'>) { return this.#reader().describe(input); }
   verify(input: Query<'verify'>) { return this.#reader().verify(input); }
   verifyAt(input: Query<'verify'>) { return this.#reader().verifyAt!(input); }
+  async workspaceInvitation(input: WorkspaceInvitationQuery) {
+    try {
+      const q = workspaceInvitationQuery.parse(input);
+      if (!registeredWorkspaceMembership(this.env, q) || await this.#reader().state(q.owner) !== 'undeployed') return null;
+      const result = await callInteractionsInternal(this.env, q.governor, 'internal.member.workspaceInvitation', q);
+      if (result.ok !== true) return null;
+      const invitation = workspaceInvitation.parse(result.invitation);
+      const w = invitation.memberAccessDelegation;
+      return w.delegator === q.governor && w.delegate === q.owner &&
+        invitation.expiresAt > Date.now() / 1000 ? invitation : null;
+    } catch { return null; }
+  }
+  async workspaceAccept(input: WorkspaceAcceptance) {
+    try {
+      bound(this.env);
+      const q = workspaceAcceptance.parse(input);
+      if (!registeredWorkspaceMembership(this.env, q)) return false;
+      const result = await callInteractionsInternal(this.env, q.governor, 'internal.member.workspaceAccept', q);
+      return result.ok === true && result.accepted === true;
+    } catch { return false; }
+  }
   async initialSigner(subject: Subject) {
     try { return (await ap1Signer(this.env, subject)).cSub; }
     catch { throw Error('private_signer_unavailable'); }
@@ -64,6 +87,11 @@ export class HomePrivateAgentAccount extends WorkerEntrypoint<Env> implements Ac
       const settings = bound(this.env);
       if (intent.kind === 'profile' && this.env.INTERACTIONS_SERVICE_SA?.toLowerCase() !== personHomeAt(settings.issuer, settings.chainId)?.issuer)
         throw Error('private_profile_delegate');
+      if (intent.kind === 'workspace-member' || (intent.kind === 'workspace' && intent.proof.membership)) {
+        const { client, owner } = intent.proof;
+        if (!registeredWorkspaceMembership(this.env, { owner, governor: client.governor,
+          workspace: client.workspace, client_id: client.client_id })) throw Error('workspace_client_refused');
+      }
       const digest = messageFor(subject, intent, now(), settings);
       const key = await ap1Signer(this.env, subject);
       const reader = this.#reader();
