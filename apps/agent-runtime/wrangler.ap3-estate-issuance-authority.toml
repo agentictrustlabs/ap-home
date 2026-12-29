@@ -9,7 +9,6 @@ preview_urls = false
 routes = []
 
 [vars]
-AUTHORITY_CONFIG = '{"tenantId":"ap3-estate","chainId":3436996,"issuer":"https://presentation-release.faithnet.internal","audience":"akcs-pilot-evidence","enforcers":{"delegationManager":"0xab5c4bc3ce0d175a077a53439a305c65f2f58369","digestBinding":"0x7c3b90830bb23a2fa61378d4489190aa09299dd5","allowedMethods":"0xeb9835d78b765f6d065beb8f8df68bfdf46f8c3d","allowedTargets":"0x018cd3a6a1d129131441b062dfab14f39508b349","timestamp":"0x0aec8202fbdda9c2336b9d1ae876849f40f69160","value":"0x035836b6701bebb7c428ab17ee03c35e78a43eaa"},"facets":[{"kind":"estate-membership","actor":"0xa2a7bf0abc76a8b3488496ab6b17c1f87f37369f","subject":"0x8a3d9b8d980030b37cdaddae487d184918d92990","keyId":"issuer-key:vc-jose:ap3-estate-connect-1","akcsKeyId":"01a2a042-a30a-7532-9b89-06015945cd97","credentialType":"urn:ap:EstateMembership","badge":{"estate":"ap3-estate","homeOrigin":"https://ap3.agenticprimitives.net","definitionDigest":"0xa1282680a4474ea67d0049c69b05474bc5bd7c9c0f190e23b178984f754dc0e5","policyDigest":"0x906228819516dfb6613e30d5be8ed90a87e3149913daa02179abac8f79c9f68a","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"OHZpKYenRJTjP7jFuzbT2ddi_TyT5DnuKlEDaB-OIDA","y":"c_RYg5PYIUft4dWbCFEF7cUtLzhDYC4j9LJeQxPGNWE"}},"standing":{"standingHash":"0x1c481adfe0cb3c6d4a557514f281bd033503f4d1feaef0403c8aa91a1b444b75","approver":"0x6e5410c14592cbde0b2573fd941dc1fb6dc02a8f"}},{"kind":"estate-membership","actor":"0xa2a7bf0abc76a8b3488496ab6b17c1f87f37369f","subject":"0x8a3d9b8d980030b37cdaddae487d184918d92990","keyId":"issuer-key:vc-jose:ap3-estate-connect-1","akcsKeyId":"01a2a042-a30a-7532-9b89-06015945cd97","credentialType":"urn:ap:EstateEmailVerified","badge":{"estate":"ap3-estate","homeOrigin":"https://ap3.agenticprimitives.net","definitionDigest":"0x1c4c4357d65ab572eeed8706e750a328db9f510f7b3fea12a7a297e03deef1f7","policyDigest":"0x68c7e35fa2d6c8f70131edf713e647b407f190368a936f1327c4394d72c0b21d","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"OHZpKYenRJTjP7jFuzbT2ddi_TyT5DnuKlEDaB-OIDA","y":"c_RYg5PYIUft4dWbCFEF7cUtLzhDYC4j9LJeQxPGNWE"}},"standing":{"standingHash":"0x1c481adfe0cb3c6d4a557514f281bd033503f4d1feaef0403c8aa91a1b444b75","approver":"0x6e5410c14592cbde0b2573fd941dc1fb6dc02a8f"}}],"callers":[{"role":"issuer","actor":"0xa2a7bf0abc76a8b3488496ab6b17c1f87f37369f","tokenHash":"0x7e8b1053ba1d87c4e9306531504d207823eff85a28db0c8ddcfb14a92f5d3672","validFrom":1798503250,"expiresAt":1806279550}]}'
 UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
 TOWN_EPOCH = "ep_dca0781823f96c45"
 MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"JBPXDxeoqloVmuT5Fi3fZ5k-kLjQNjpdj7vfcjE8Iwg","y":"8Btn0Hx6FqpRMOuXyh5U32uPEHIAbm8uZQflXjF63Zc"}'
@@ -36,3 +35,6 @@ class_name = "EstateAuthorityLedger"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["EstateAuthorityLedger"]
+
+[alias]
+"#estate-rules" = "./estate-rules/ap3-estate.authority.json"

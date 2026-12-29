@@ -33,6 +33,7 @@ import { authorityConfig, createEvidenceAuthority, type EstateEvidenceRequest, t
 import { liveChecksOver } from './chain.js';
 import { ESTATE_AUTHORITY_ORIGIN } from './client.js';
 import { callBroker, type Bridge } from './email-transport.js';
+import { withEstateRules } from './estate-rules.js';
 import { issuerGrant } from './grants.js';
 import { ledgerPorts, objectLedger, type LedgerObject, type LedgerStorage } from './object-ledger.js';
 import { chainJudgement, custodyCall, operatorBatch, operatorChain, type OperatorChainEnv } from './operator-chain.js';
@@ -167,11 +168,12 @@ export class EstateAuthorityLedger extends DurableObject<EstateAuthorityEnv> {
 }
 
 export default class EstateAuthority extends WorkerEntrypoint<EstateAuthorityEnv> {
+  readonly #env = withEstateRules(this.env);
   /** `POST https://credential-evidence.internal/v1/credential-evidence` with the runtime's issuer caller token. */
   override async fetch(request: Request): Promise<Response> {
     // Account-only Email Verified (account-email/): another route, another standing approval, the same ledger object.
-    if (request.url === ACCOUNT_EMAIL_URLS.issue && this.env.ACCOUNT_EMAIL)
-      return accountEmailIssue(request, this.env, { state: () => this.env.AUTHORITY_LEDGER.get(this.env.AUTHORITY_LEDGER.idFromName('authority')) });
-    return estateAuthorityRequest(request, () => estateAuthorityPorts(this.env));
+    if (request.url === ACCOUNT_EMAIL_URLS.issue && this.#env.ACCOUNT_EMAIL)
+      return accountEmailIssue(request, this.#env, { state: () => this.#env.AUTHORITY_LEDGER.get(this.#env.AUTHORITY_LEDGER.idFromName('authority')) });
+    return estateAuthorityRequest(request, () => estateAuthorityPorts(this.#env));
   }
 }

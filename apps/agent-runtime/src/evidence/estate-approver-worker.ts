@@ -32,6 +32,7 @@ import { reservedStanding } from './estate-badge.js';
 import { authorityConfig } from './authority.js';
 import type { EstateBadgeOrder } from './client.js';
 import { createEstateBadgeApprover, type EstateApproverPorts } from './estate-approver.js';
+import { withEstateRules } from './estate-rules.js';
 import { estateApproverReads, type ApproverHost } from './estate-approver-reads.js';
 import { deriveIssuanceChild, parseIssuanceStanding, standingPinsOf } from './issuance-standing.js';
 import { ledgerPorts, objectLedger, type LedgerObject, type LedgerStorage } from './object-ledger.js';
@@ -217,16 +218,17 @@ export class EstateApproverState extends DurableObject<EstateApproverEnv> {
 }
 
 export default class EstateApprover extends WorkerEntrypoint<EstateApproverEnv> {
+  readonly #env = withEstateRules(this.env);
   /** `POST https://estate-approver.internal/v1/credential-issue-grants` with the authority's approver token. Every
    *  refusal is the handler's one 403. */
   override async fetch(request: Request): Promise<Response> {
     // Account-only Email Verified (account-email/): another route, another standing approval, the same ledger object.
-    if (request.url === ACCOUNT_EMAIL_URLS.grant && this.env.ACCOUNT_EMAIL) return accountEmailGrant(request, this.env, {
-      state: () => this.env.APPROVER_STATE.get(this.env.APPROVER_STATE.idFromName('approver')),
-      signer: () => approverKeySigner(this.env), accredited: (q) => estateApproverPorts(this.env).accredited(q),
+    if (request.url === ACCOUNT_EMAIL_URLS.grant && this.#env.ACCOUNT_EMAIL) return accountEmailGrant(request, this.#env, {
+      state: () => this.#env.APPROVER_STATE.get(this.#env.APPROVER_STATE.idFromName('approver')),
+      signer: () => approverKeySigner(this.#env), accredited: (q) => estateApproverPorts(this.#env).accredited(q),
     });
     try {
-      return await createEstateBadgeApprover(estateApproverPorts(this.env))(request);
+      return await createEstateBadgeApprover(estateApproverPorts(this.#env))(request);
     } catch {
       return Response.json({ error: 'issuer_grant_denied' }, { status: 403, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
     }

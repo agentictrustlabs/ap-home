@@ -7,7 +7,7 @@
 // Every request runs in ONE Durable Object, because the checkers' ledger is synchronous SQLite and a publication is
 // one at a time.
 //
-// Variables (data): SIGNER_CONFIG (`estateSignerConfig`), TOWN_EPOCH.
+// Rules (bundled, estate-rules.ts): SIGNER_CONFIG (`estateSignerConfig`). Variable: TOWN_EPOCH.
 // Secrets: RPC_URL (this Worker's own chain reader), AKCS_ISSUE_TOKEN, AKCS_STATUS_TOKEN, AKCS_REVISION_TOKEN,
 //   AKCS_ACCREDITOR_TOKEN (only with accreditors), RELEASE_TOKEN.
 // Bindings: TOWN_FINALITY (service), RELEASE_SIGNER (the private network service to the operator's release signer,
@@ -17,6 +17,7 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { ACCOUNT_EMAIL_URLS, accountEmailSign, type SignerWiring } from '../account-email/workers.js';
 import { createEstateSigner, estateSignerConfig, keyServiceSigner, signerLedger, STATUS_READ, type SignerSql } from './estate-signer.js';
 import { custodyAtVerifiedHead, nameAtVerifiedHead, operatorChain, type OperatorChainEnv } from './operator-chain.js';
+import { withEstateRules } from './estate-rules.js';
 import { releaseClient, type ReleaseBinding } from './release-signer.js';
 
 interface ObjectNamespace { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } }
@@ -54,14 +55,15 @@ const offline = () => Response.json({ error: 'refused' }, { status: 403, headers
 
 /** The one object: the ledger and every decision. */
 export class EstateSignerStation extends DurableObject<EstateSignerEnv> {
+  readonly #env = withEstateRules(this.env);
   #signer: ReturnType<typeof estateSignerOf> | undefined;
   override async fetch(request: Request): Promise<Response> {
     // Account-only Email Verified (account-email/): another route and another standing approval, over this object's one ledger.
-    if (request.url === ACCOUNT_EMAIL_URLS.sign && this.env.ACCOUNT_EMAIL) {
-      const config = estateSignerConfig(this.env.SIGNER_CONFIG);
-      return accountEmailSign(request, this.env, { config: () => config, ledger: () => signerLedger((this.ctx as unknown as { storage: { sql: SignerSql } }).storage.sql, config.publication.pins.estate) });
+    if (request.url === ACCOUNT_EMAIL_URLS.sign && this.#env.ACCOUNT_EMAIL) {
+      const config = estateSignerConfig(this.#env.SIGNER_CONFIG);
+      return accountEmailSign(request, this.#env, { config: () => config, ledger: () => signerLedger((this.ctx as unknown as { storage: { sql: SignerSql } }).storage.sql, config.publication.pins.estate) });
     }
-    try { this.#signer ??= estateSignerOf(this.env, (this.ctx as unknown as { storage: { sql: SignerSql } }).storage.sql); }
+    try { this.#signer ??= estateSignerOf(this.#env, (this.ctx as unknown as { storage: { sql: SignerSql } }).storage.sql); }
     catch { console.warn(JSON.stringify({ kind: 'estate_signer_refused', error: 'estate_signer_not_configured' })); return offline(); }
     return this.#signer(request);
   }

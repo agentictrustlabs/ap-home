@@ -65,6 +65,7 @@ import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
 import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
 import { issuerHostConfigured, routeIssuerPublication } from './estate-membership.mts';
 import { routeAuthorityConfig } from './estate-issuance-steps.mts';
+import { rulesFileOf, splitRules } from '../lib/estate-rules.mts';
 import { mintToken } from './kms.mts';
 
 /** Chain reads a second an estate may make at its town's gateway (burst: twice that). One budget serves its Home, its
@@ -689,6 +690,13 @@ function writeOrShow(path: string, text: string) {
   if (!DRY) { writeFileSync(path, text); return; }
   would(`write ${path} (${text.length} bytes${existsSync(path) && readFileSync(path, 'utf8') === text ? ', unchanged' : ''})`);
   console.log(`\n--- ${path} as it would be written ---\n${text.trimEnd()}\n---`);
+}
+/** An estate credential Worker's settings: the wrangler file, and its rules bundled into it (scripts/lib/estate-rules.mts). */
+function writeWorkerSettings(path: string, whole: string) {
+  const { settings, rules } = splitRules(whole, path), file = rulesFileOf(path).path;
+  if (!DRY) mkdirSync(dirname(file), { recursive: true });
+  writeOrShow(file, rules);
+  writeOrShow(path, settings);
 }
 /** The custody file's entries by name, minting each missing one. A dry run mints nothing and says which are stand-ins. */
 function custodyTokens(namesWanted: readonly string[], comment: string): Record<string, string> {
@@ -2054,8 +2062,8 @@ const steps: Record<string, Step> = {
         // One arrangement, by the estate's record: the signer Worker's service binding, or the station's VPC service.
         ...(record.signing === 'direct' ? { signerService: signerNames(request.id).worker } : operator.issuance.vpcServiceId ? { vpcServiceId: operator.issuance.vpcServiceId } : {}),
       });
-      writeOrShow(files.approver, configs.approver);
-      writeOrShow(files.authority, configs.authority);
+      writeWorkerSettings(files.approver, configs.approver);
+      writeWorkerSettings(files.authority, configs.authority);
       // 3. Each Worker with a chain reader of its own, never the runtime's. The approver first: the authority binds it.
       const all = { ...custody(), ...tokens, [ISSUANCE_CUSTODY.approverRpc]: readerAddress(configs.names.approver, ISSUANCE_CUSTODY.approverRpc), [ISSUANCE_CUSTODY.authorityRpc]: readerAddress(configs.names.authority, ISSUANCE_CUSTODY.authorityRpc) };
       const secretsOf = (list: readonly (readonly [string, string])[]) => Object.fromEntries(list.map(([secret, kept]) => [secret, (all as Record<string, string | undefined>)[kept] ?? (DRY ? 'dry' : '')]));
@@ -2273,7 +2281,7 @@ const steps: Record<string, Step> = {
       }
       releaseInstall(nextRelease);
       // 4. The signer Worker, with a chain reader of its own.
-      writeOrShow(n.file, signerWorkerConfig({ estate: request.id, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: operator.townFinalityService, releaseVpcServiceId: nextRelease.vpcServiceId, townEpoch, publicFetch: !!TOWN.deployment,
+      writeWorkerSettings(n.file, signerWorkerConfig({ estate: request.id, template: readFileSync('apps/agent-runtime/wrangler.estate-signer.toml', 'utf8'), config, townFinalityService: operator.townFinalityService, releaseVpcServiceId: nextRelease.vpcServiceId, townEpoch, publicFetch: !!TOWN.deployment,
         ...(record.accountEmail ? { accountEmailRuntime: names.runtime } : {}) }));
       const all = { ...custody(), ...tokens, [DIRECT_CUSTODY.rpc]: readerAddress(n.worker, DIRECT_CUSTODY.rpc) } as Record<string, string | undefined>;
       const list = [...SIGNER_SECRETS, ...(acc ? [['AKCS_ACCREDITOR_TOKEN', DIRECT_CUSTODY.accreditor] as const] : [])];
@@ -2496,7 +2504,8 @@ function persist(message: string) {
   if (!process.env.ESTATE_BRANCH && !DRY) return; // a local run: the files are simply on disk
   const branch = process.env.ESTATE_BRANCH ?? `estate/${request.id}`;
   const releaseFile = [RELEASE_RECORD_FILE];
-  const files = [DECL, STATE_FILE, RECORD, ...Object.values(issuanceWorkerFiles(request.id)), signerNames(request.id).file, ...releaseFile, ...Object.values(TOML_PATHS), 'scripts/estate-shape.mts'].filter((f) => existsSync(f));
+  const credentialFiles = [issuanceWorkerFiles(request.id).approver, issuanceWorkerFiles(request.id).authority, signerNames(request.id).file];
+  const files = [DECL, STATE_FILE, RECORD, ...Object.values(issuanceWorkerFiles(request.id)), signerNames(request.id).file, ...credentialFiles.map((f) => rulesFileOf(f).path), ...releaseFile, ...Object.values(TOML_PATHS), 'scripts/estate-shape.mts'].filter((f) => existsSync(f));
   ctx.sh('git', ['add', '-f', ...files]);
   ctx.sh('git', ['-c', 'user.name=createestate', '-c', `user.email=createestate@${new URL(TOWN.townOrigin).host}`, 'commit', '--allow-empty', '-m', message]);
   ctx.sh('git', ['push', 'origin', `HEAD:refs/heads/${branch}`]);

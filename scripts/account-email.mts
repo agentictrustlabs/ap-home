@@ -20,6 +20,7 @@ import { authorityConfig } from '../apps/agent-runtime/src/evidence/authority.ts
 import { estateSignerConfig } from '../apps/agent-runtime/src/evidence/estate-signer.ts';
 import { parseIssuanceStanding } from '../apps/agent-runtime/src/evidence/issuance-standing.ts';
 import { parseIssuanceRecord } from './estate-oneclick/estate-issuance-steps.mts';
+import { readWorkerSettings } from './lib/estate-rules.mts';
 import { wranglerVars } from './estate-shape.mts';
 import { planOf, readGround, settingsText, type AccountEmailFacts, type AccountEmailPlan } from './lib/account-email-plan.mts';
 
@@ -39,7 +40,7 @@ async function main() {
   // The estate's public facts, from its own generated files.
   const text = (p: string) => readFileSync(join(root, p), 'utf8');
   const record = parseIssuanceRecord(text(`estates/${estate}.issuance.json`), estate), rv = wranglerVars(join(root, 'apps/agent-runtime/wrangler.toml'), estate);
-  const varOf = (file: string, name: string) => { const m = new RegExp(`^${name} = '(.*)'$`, 'm').exec(text(`apps/agent-runtime/wrangler.${estate}-issuance-${file}.toml`)); if (!m) throw new Error(`the ${file} configuration has no ${name}`); return m[1]!; };
+  const varOf = (file: string, name: string) => { const m = new RegExp(`^${name} = '(.*)'$`, 'm').exec(readWorkerSettings(join(root, `apps/agent-runtime/wrangler.${estate}-issuance-${file}.toml`))); if (!m) throw new Error(`the ${file} configuration has no ${name}`); return m[1]!; };
   const signer = estateSignerConfig(varOf('signer', 'SIGNER_CONFIG')), { issue } = signer;
   const authority = authorityConfig.parse(JSON.parse(varOf('authority', 'AUTHORITY_CONFIG'))), approver = authorityConfig.parse(JSON.parse(varOf('approver', 'AUTHORITY_CONFIG')));
   if (!issue.mailbox) throw new Error('the signer has no mailbox pins');
