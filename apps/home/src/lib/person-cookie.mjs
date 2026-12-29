@@ -8,10 +8,10 @@ export function scopePersonCookie(request) {
   const path = new URL(request.url).pathname;
   const headers = new Headers(request.headers);
   if (request.method === 'POST' && path === '/connect/private-agent' ||
-      headers.get('x-home-setup') === 'deploy-v1' && /^\/connect\/(?:email\/(?:start|verify)|passkey(?:-challenge)?|siwe|nonce)$/.test(path)) {
+      headers.get('x-home-setup') === 'deploy-v1' && /^\/connect\/(?:email\/(?:start|verify)|passkey(?:-challenge)?|siwe|nonce|google-setup)$/.test(path)) {
     return request;
   }
-  const approval = /^\/connect\/workspace-session\/(?:list|review|approve|withdraw)$/.test(path);
+  const approval = /^\/connect\/(?:workspace-session\/(?:list|review|approve|withdraw)|app-access\/(?:prepare|approve|list|withdraw))$/.test(path);
   if (request.method === 'POST' && (approval || /^\/a2a\/interactions\/0x[a-f0-9]{40}\/(?:member\.(?:check|prepare|issue)|profile\.(?:prepare|open|enable|disable|status)|record\.(?:get|put)|personal\.(?:record|grant)|person\.(?:ask|confirm))$/.test(path))
       && headers.get('x-home-private') === 'reserved-v1') {
     // Preserve duplicates so the runtime rejects ambiguity.
