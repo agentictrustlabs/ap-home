@@ -5,7 +5,7 @@ import { accountDigest as digest } from '@agenticprimitives/verifiable-credentia
 import { addr, type descriptor, type enrolled, type PrivateAgentGate } from '@ap-home/shared/private-agent';
 import {
   workspaceAuthorization, workspaceClients, workspaceDigest, workspaceProof, workspaceQuery,
-  workspaceStatus, type WorkspaceProof,
+  workspaceStatus, type WorkspaceApprovals, type WorkspaceProof,
 } from '@ap-home/shared/workspace-session';
 import { hexToBytes, sha256, stringToHex, toHex, type Hex } from 'viem';
 import type { z } from 'zod';
@@ -76,7 +76,7 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
   return async raw => {
     try {
       const { iss, chainId, command: q } = workspaceQuery.parse(raw);
-      if (iss !== p.issuer || chainId !== p.chainId || (!installed && q.op !== 'withdraw')) return null;
+      if (iss !== p.issuer || chainId !== p.chainId || (!installed && q.op !== 'withdraw' && q.op !== 'list')) return null;
       if ('session' in q) {
         const { agent } = q, me = account(agent), homeSession = sessionId(agent, q.session);
         const pin = ledger.pin(me);
@@ -90,6 +90,32 @@ export function reservedWorkspace(p: PrivateAgentPorts, gate: Gate): NonNullable
             run('DELETE FROM workspace_sessions WHERE scope=?', scope);
           });
           return { withdrawn: true };
+        }
+        if (q.op === 'list') {
+          if (!installed) return { owner: agent, grants: [] };
+          const grants: WorkspaceApprovals['grants'] = [];
+          // Look up only this owner's scopes. Do not enumerate other accounts or
+          // require a live chain to find and withdraw an unexpired approval.
+          for (const { client_id } of workspaceClients.parse(JSON.parse(installed.clients))) {
+            const scope = scopeOf(agent, client_id);
+            const row = run('SELECT proof, expires FROM workspace_sessions WHERE scope=? AND expires>?', scope, now())[0];
+            if (!row) continue;
+            let details: WorkspaceApprovals['grants'][number]['details'] = null;
+            try {
+              const ref = row.proof as Hex;
+              const grant = workspaceAuthorization.parse(await vault.read(agent, ref));
+              const { owner, client } = grant.proof;
+              if (digest(grant) === ref && owner === agent && client.client_id === client_id &&
+                  client.issuer === iss && client.chainId === chainId) {
+                details = { clientName: client.clientName, workspace: client.workspace,
+                  origin: new URL(client.redirect_uri).origin, actions: client.operations };
+              }
+            } catch { /* Withdrawal stays available without vault metadata. */ }
+            if (run('SELECT scope FROM workspace_sessions WHERE scope=? AND proof=? AND expires>?',
+              scope, row.proof as Hex, now()).length)
+              grants.push({ client_id, expires: Number(row.expires), details });
+          }
+          return ledger.session(homeSession, me, pin.plan as Hex) ? { owner: agent, grants } : null;
         }
         const request = q.request, client = policy(request.client_id), scope = scopeOf(agent, client.client_id);
         if (client.redirect_uri !== request.redirect_uri || !reader.verifyAt) return null;

@@ -171,3 +171,28 @@ it('releases only reciprocal evidence for one approved governor, rechecking with
   });
   expect((await read()).status).toBe(403);
 });
+
+it('lists only the signed-in owner’s approval metadata, without granting access or exporting secrets', async () => {
+  const f = await setup();
+  const list = async () => (await f.post('list', {}, f.browser)).json();
+  expect(await list()).toEqual({ owner: f.actor, grants: [] });
+  await f.review();
+  expect(await list()).toEqual({ owner: f.actor, grants: [] });
+  const { expiresAt } = await f.token();
+  const other = await f.person(f.owner);
+  const second = { ...f.browser, cookie: '__Host-ap-private=' + f.owner + '.' + other.input.session };
+  expect(await (await f.post('list', {}, second)).json()).toEqual({ owner: f.owner, grants: [] });
+  expect((await f.post('list', { agent: f.actor }, second)).status).toBe(403);
+  expect((await f.post('list', {})).status).toBe(403);
+  expect((await f.post('withdraw', { client_id }, { ...second, 'x-home-agent': f.actor })).status).toBe(403);
+  // Show the approved scope, never a later more permissive registration.
+  f.policy.clients = JSON.stringify([{ ...client, operations: ['extra'] }]);
+  expect(await list()).toEqual({ owner: f.actor, grants: [{ client_id, expires: expiresAt,
+    details: { origin: 'https://salt.example', workspace: client.workspace, clientName: 'Salt', actions: client.operations } }] });
+  f.rows.clear();
+  expect(await list()).toEqual({ owner: f.actor, grants: [{ client_id, expires: expiresAt, details: null }] });
+  expect((await f.post('withdraw', { client_id }, { ...f.browser, 'x-home-agent': f.actor })).ok).toBe(true);
+  expect(await list()).toEqual({ owner: f.actor, grants: [] });
+  await f.login.act({ action: 'logout' });
+  expect((await f.post('list', {}, f.browser)).status).toBe(403);
+});

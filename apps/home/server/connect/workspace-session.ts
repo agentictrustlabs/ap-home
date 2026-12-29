@@ -33,12 +33,12 @@ export async function workspaceSession(ctx: Pick<FnContext, 'request' | 'env'>) 
   try {
     const { request, env } = ctx;
     const url = new URL(request.url), h = request.headers, gate = env.PRIVATE_AGENT_GATE;
-    const op = /^\/connect\/workspace-session\/(review|approve|withdraw|token|status|related-orgs)$/.exec(url.pathname)?.[1];
+    const op = /^\/connect\/workspace-session\/(list|review|approve|withdraw|token|status|related-orgs)$/.exec(url.pathname)?.[1];
     if (!op || !gate?.workspace || request.method !== 'POST' || url.search || url.protocol !== 'https:' ||
         !isAllowedIssuerHost(url.host, env) || resolveOrigin(request, env) !== url.origin ||
         h.get('content-type')?.split(';')[0] !== 'application/json' || h.has('authorization')) return refused();
     let browser;
-    if (op === 'review' || op === 'approve' || op === 'withdraw') {
+    if (op === 'list' || op === 'review' || op === 'approve' || op === 'withdraw') {
       if (!privateScope(ctx)) return refused();
       const values = (h.get('cookie') ?? '').split(';').map(v => v.trim()).filter(v => v.startsWith(cookie));
       if (values.length !== 1) return refused();
@@ -57,6 +57,7 @@ export async function workspaceSession(ctx: Pick<FnContext, 'request' | 'env'>) 
     const query = workspaceQuery.parse({ iss: url.origin, chainId: CHAIN_ID, command: { op, ...browser, ...body } });
     const result = workspaceReply.parse(await gate.workspace(query));
     switch (op) {
+      case 'list': return 'grants' in result && result.owner === browser?.agent ? answer(result) : refused();
       case 'review': return 'review' in result && result.owner === browser?.agent ? answer(result) : refused();
       case 'approve': {
         if (!('redirect' in result) || query.command.op !== 'approve') return refused();

@@ -32,6 +32,7 @@ export type WorkspaceRequest = z.infer<typeof workspaceRequest>;
 const browser = { agent: addr, session: hash };
 const token = { sessionToken: hash };
 export const workspaceCommand = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('list'), ...browser }),
   z.strictObject({ op: z.literal('review'), ...browser, request: workspaceRequest }),
   z.strictObject({ op: z.literal('approve'), ...browser, request: workspaceRequest, review: hash }),
   z.strictObject({ op: z.literal('withdraw'), ...browser, client_id: id }),
@@ -51,7 +52,15 @@ const claims = { ...deployment, workspace: addr, origin, owner: addr, enrollment
 export const workspaceStatus = z.strictObject({ ...claims, active: z.literal(true), block: time, checkedAt: time });
 export const workspaceToken = workspaceStatus.extend(token);
 export type WorkspaceStatus = z.infer<typeof workspaceStatus>;
-export const workspaceReply = z.union([workspaceReview, workspaceStatus, workspaceToken,
+// Only approval metadata leaves the vault. This list is never admission evidence.
+export const workspaceApprovals = z.strictObject({
+  owner: addr, grants: z.array(z.strictObject({
+    client_id: id, expires: time,
+    details: z.strictObject({ clientName: z.string(), origin, workspace: addr, actions: operations }).nullable(),
+  })).max(32),
+});
+export type WorkspaceApprovals = z.infer<typeof workspaceApprovals>;
+export const workspaceReply = z.union([workspaceApprovals, workspaceReview, workspaceStatus, workspaceToken,
   z.strictObject({ redirect: z.url({ protocol: /^https$/ }) }),
   z.strictObject({ withdrawn: z.literal(true) }),
   z.strictObject({ governor: addr, owner: addr, session: hash }),

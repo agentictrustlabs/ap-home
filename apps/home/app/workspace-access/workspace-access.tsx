@@ -1,13 +1,13 @@
 'use client';
 import { useEffect, useState } from 'react';
-import type { WorkspaceReview } from '@ap-home/shared/workspace-session';
+import { workspaceApprovals, type WorkspaceApprovals, type WorkspaceReview } from '@ap-home/shared/workspace-session';
 import { PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER } from '../../src/lib/private-sign-in';
 import { approvedRedirect, checkReview, consentInput } from '../../src/lib/workspace-consent';
 
-async function send(action: 'review' | 'approve' | 'withdraw', body: object) {
+async function send(action: 'list' | 'review' | 'approve' | 'withdraw', body: object, owner?: string) {
   const response = await fetch('/connect/workspace-session/' + action, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-    headers: { 'content-type': 'application/json', [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN },
+    headers: { 'content-type': 'application/json', [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN, ...(owner && { 'x-home-agent': owner }) },
     body: JSON.stringify(body),
   });
   if (!response.ok) throw Error('Access unavailable');
@@ -17,6 +17,7 @@ async function send(action: 'review' | 'approve' | 'withdraw', body: object) {
 export function WorkspaceAccess() {
   const [input, setInput] = useState<ReturnType<typeof consentInput>>();
   const [review, setReview] = useState<WorkspaceReview>();
+  const [approvals, setApprovals] = useState<WorkspaceApprovals>();
   const [busy, setBusy] = useState(false);
   const [finished, setFinished] = useState('');
   const [error, setError] = useState(false);
@@ -24,6 +25,14 @@ export function WorkspaceAccess() {
   useEffect(() => {
     let active = true;
     async function start() {
+      if (!location.search) {
+        setError(false);
+        try {
+          const list = workspaceApprovals.parse(await send('list', {}));
+          if (active) setApprovals(list);
+        } catch { if (active) setError(true); }
+        return;
+      }
       let parsed;
       try { parsed = consentInput(location.search); }
       catch { setFinished('This request is incomplete. Start again from your workspace.'); return; }
@@ -46,7 +55,7 @@ export function WorkspaceAccess() {
     try {
       const { id, request } = input;
       if (withdraw) {
-        const result = await send('withdraw', { client_id: id });
+        const result = await send('withdraw', { client_id: id }, review?.owner);
         if (result?.withdrawn !== true) throw Error();
         setFinished('Access withdrawn. Return to your workspace or close this tab.');
       } else if (request && review) {
@@ -60,8 +69,38 @@ export function WorkspaceAccess() {
   }
 
   if (finished) return <p role="status">{finished}</p>;
-  if (!input) return <p role="status">Checking your request…</p>;
+  async function remove(id: string) {
+    if (!approvals || busy) return;
+    setBusy(true);
+    try {
+      const result = await send('withdraw', { client_id: id }, approvals.owner);
+      if (result?.withdrawn !== true) throw Error();
+      setApprovals({ ...approvals, grants: approvals.grants.filter(g => g.client_id !== id) });
+    } catch { setApprovals(undefined); setError(true); }
+    finally { setBusy(false); }
+  }
   const button = { padding: '.65rem 1rem', margin: '0 .5rem .75rem 0', borderRadius: 8, cursor: 'pointer' };
+  if (!input) {
+    if (error) return <div role="alert">
+      <p>Home couldn’t load your workspace approvals. Check your <a href="/private-agent" target="_blank" rel="noopener noreferrer">private sign-in</a> and try again.</p>
+      <button style={button} onClick={() => retry(attempt + 1)}>Try again</button>
+    </div>;
+    if (!approvals) return <p role="status">Checking your request…</p>;
+    return <>
+      <p>Reserved account<br /><code>{approvals.owner}</code></p>
+      <p>These approvals cover registered workspaces on this Home. Each action still requires a live access check. Withdrawal stops future use without a transaction.</p>
+      {!approvals.grants.length && <p role="status">No unexpired workspace approvals found.</p>}
+      {approvals.grants.map(({ client_id, details, expires }) => <section key={client_id}>
+        <h2>{details?.clientName ?? client_id}</h2>
+        {details ? <><p>{details.origin}<br /><code>{details.workspace}</code></p>
+          <ul>{details.actions.map(op => <li key={op}><code>{op}</code></li>)}</ul></>
+          : <p>Approval details are unavailable. You can still withdraw access.</p>}
+        <p>Expires {new Date(expires * 1000).toLocaleString()}</p>
+        <button style={button} disabled={busy} onClick={() => remove(client_id)}>Withdraw access for {client_id}</button>
+      </section>)}
+      <p><a href="/">Back to Home</a></p>
+    </>;
+  }
   return <>
     {error && <div role="alert">
       <p>Home could not confirm access. Check that you’re signed in to the right private agent and that this workspace supports it.</p>
