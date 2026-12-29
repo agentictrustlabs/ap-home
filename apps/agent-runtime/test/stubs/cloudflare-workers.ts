@@ -13,3 +13,6 @@ export type WorkflowStep = {
 export class DurableObject<E = unknown> { constructor(public ctx: unknown, public env: E) {} }
 export class WorkerEntrypoint<E = unknown, P = unknown> { env!: E; declare protected __p?: P; }
 export const env: Record<string, unknown> = {};
+
+/** Work kept alive past the reply: a test runs it beside the assertion. */
+export const waitUntil = (p: Promise<unknown>): void => { void p.catch(() => undefined); };
