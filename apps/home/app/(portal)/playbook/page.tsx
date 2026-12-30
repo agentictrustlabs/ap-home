@@ -14,16 +14,23 @@ import { withPersonalSection } from '../../../src/components/portal/AgentHome';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
 import { BehaviourPlaybook } from '../../../src/components/portal/BehaviourPlaybook';
 import { useSession } from '../../../src/context/session';
+import { OwnList } from '../../../src/components/portal/OwnList';
 
 function PlaybookPage() {
-  const { agentAddress, agentName } = useSession();
-  return (
+  const { agentAddress, agentName, reserved } = useSession();
+  return (<>
     <SectionShell title="Playbook">
-      {agentAddress
+      {reserved
+        ? <p className="manage-card-blurb">Your agent's playbook is assigned when your account is deployed. You can draft one below now.</p>
+        : agentAddress
         ? <BehaviourPlaybook agent={agentAddress} kind="person" name={agentName || undefined} />
         : <p className="manage-card-blurb">Sign in to see your agent’s playbook.</p>}
     </SectionShell>
-  );
+    {/* Spec 473: a draft is the person's own words. It is inactive: no planner reads it and nothing compiles it. */}
+    <SectionShell title="Drafts" description="Your own words for how you want your agent to behave. A draft is inactive until it becomes a playbook.">
+      <OwnList kind="draft" heading="Playbook drafts" emptyWords="No drafts yet." />
+    </SectionShell>
+  </>);
 }
 
 export default withPersonalSection('playbook', PlaybookPage);

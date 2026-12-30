@@ -7,7 +7,7 @@
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import { routinesOf, keepRoutine, dropRoutine, ROUTINES_RECORD, type DeclaredRoutineV1 } from '@agenticprimitives/context';
 import { parseRoutineSentence, routineWords } from './routine-sentence.js';
-import { requirePersonsTurn } from './persons-turn.js';
+import { requirePersonsTurn } from '@agenticprimitives/orchestration';
 import type { TriggerScheduleV1 } from './triggers.js';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 

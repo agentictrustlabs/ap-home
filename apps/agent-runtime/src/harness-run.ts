@@ -65,10 +65,11 @@ import { GITHUB_TOOLS, GITHUB_ACTS, githubInvoker } from './connectors/github-to
 import { CALENDAR_TOOLS, CALENDAR_ACTS, calendarInvoker } from './connectors/calendar-tools.js';
 import { MAIL_DRIVE_TOOLS, MAIL_DRIVE_ACTS, mailDriveInvoker } from './connectors/mail-drive-tools.js';
 import { connectorStatus } from './connectors/google-token.js';
-import { MEMORY_TOOLS, MEMORY_ACTS, MEMORY_LIST_TOOL, MEMORY_REMEMBER, memoryFactsInvoker, memoryProposalFor, connectorMemoryProposal } from './memory-facts-tools.js';
+import { PERSON_LIST_TOOLS, PERSON_LIST_ACTS, PERSON_LIST_READS, isPersonListTool, personListsInvoker } from '@agenticprimitives/context';
+import { MEMORY_TOOLS, MEMORY_ACTS, MEMORY_LIST_TOOL, MEMORY_REMEMBER, memoryFactsInvoker, memoryProposalFor, connectorMemoryProposal } from '@agenticprimitives/context';
 import { ROUTINE_TOOLS, ROUTINE_ACTS, ROUTINE_LIST, routineInvoker, compiledRoutine } from './routine-tools.js';
 import { WEB_TOOLS, webReadInvoker } from './web-read.js';
-import { requirePersonsTurn } from './persons-turn.js';
+import { requirePersonsTurn } from '@agenticprimitives/orchestration';
 import { WEB_SEARCH_TOOLS, webSearchInvoker } from './web-search.js';
 import { BUILD_TOOLS, BUILD_ACTS, buildInvoker } from './build-tools.js';
 import { executorInvokeInvoker, readExecutors, type ExecutorSessionSeam } from './executor-invoke.js';
@@ -598,6 +599,8 @@ export const HARNESS_ACTION_TOOLS: ToolSpec[] = [
   ...BUILD_TOOLS.filter((t) => BUILD_ACTS.has(t.id)),
   // Spec 402 W1 — memory that follows the person: remember / forget, self-acting (a note about herself, in her vault).
   ...MEMORY_TOOLS.filter((t) => MEMORY_ACTS.has(t.id)),
+  // Spec 473 — a person's own lists (tasks, address book, playbook drafts): self-acting, as memory is.
+  ...PERSON_LIST_TOOLS.filter((t) => PERSON_LIST_ACTS.has(t.id)),
   // Spec 421 — accepting an invitation: the invitee's own act; her Home runs the Join ceremony, her records say it happened.
   MEMBERSHIP_ACCEPT_TOOL,
   // Spec 427 — a steward sets what a member does in the organization: the organization's act, under its mandate.
@@ -1585,6 +1588,7 @@ export function harnessReconcilePort(deps: HarnessDeps, env: HarnessEnv, present
     [HOUSEHOLD_RECORD_CAPABILITY]: ledger(self, 'write'),
     [MEMORY_REMEMBER]: ledger(self, 'write'),
     'person.memory.forget': ledger(self, 'write'),
+    ...Object.fromEntries([...PERSON_LIST_ACTS].map((id) => [id, ledger(self, 'write')])),
     'person.friend.add': ledger(self, 'write'),
     'person.friend.remove': ledger(self, 'write'),
     ...Object.fromEntries([...PREFERENCES_ACTS, ...ROUTINE_ACTS].map((id) => [id, ledger(self, 'write')])),
@@ -3289,6 +3293,7 @@ export function harnessInvoker(deps: HarnessDeps, env: HarnessEnv, presentedInpu
       return credentialRequestInvoker({ memberRoleAt: deps.memberRoleAt, survey: deps.survey, readRecord: deps.readSubjectRecord, writeRecord: deps.writeSubjectRecord, ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, person)(toolId, args, ctx);
     }
     if (toolId === MEMBERSHIP_ACCEPT_CAPABILITY) return membershipAcceptInvoker({ ...(deps.readSubjectRecord ? { readSubjectRecord: deps.readSubjectRecord } : {}), ...(deps.nameOf ? { nameOf: deps.nameOf } : {}) }, person)(toolId, args, ctx);
+    if (isPersonListTool(toolId)) return personListsInvoker(deps, person, addressee)(toolId, args, ctx);
     if (MEMORY_TOOLS.some((t) => t.id === toolId)) return memoryFactsInvoker(deps, person, (ctx as { runRef?: string }).runRef ?? (ctx.idempotencyKey ? ctx.idempotencyKey.split(':').slice(0, -1).join(':') : undefined), addressee)(toolId, args, ctx);
     // Spec 387 W2 — the addressee's own catalog: bound by ITS name's records at call time (cached by the reader),
     // so an unattended run at a service (a gateway's task, a routed ask) reads it exactly as a person's does.
@@ -6954,6 +6959,8 @@ step is then handed to that agent under authority the person grants; leave it ou
     ...WEB_SEARCH_TOOLS.flatMap((t) => (playbook?.tools?.[t.id] ? [mergeContractTool(t, playbook.tools[t.id]!)] : [])),
     // The person's own reads, under their CONTRACTS when the playbook carries them (the result app a contract names
     // rides on the merged tool; spec 402 W4) — the built-in spec otherwise.
+    // Spec 473 — the reads of a person's own lists, only where the playbook carries their contracts.
+    ...(deps.readSubjectRecord ? PERSON_LIST_READS.flatMap((t) => (playbook?.tools?.[t.id] ? [mergeContractTool(t, playbook.tools[t.id]!)] : [])) : []),
     ...(deps.readSubjectRecord ? [PROFILE_READ_TOOL, HOUSEHOLD_READ_TOOL, MEMORY_LIST_TOOL].map((t) => (playbook?.tools?.[t.id] ? mergeContractTool(t, playbook.tools[t.id]!) : t)) : []),
     ...(deps.listTriggers ? ROUTINE_TOOLS.filter((t) => t.id === ROUTINE_LIST).map((t) => (playbook?.tools?.[t.id] ? mergeContractTool(t, playbook.tools[t.id]!) : t)) : []),
     ...(deps.readSubjectRecord ? PREFERENCES_TOOLS.filter((t) => t.id === PREFERENCES_GET).map((t) => (playbook?.tools?.[t.id] ? mergeContractTool(t, playbook.tools[t.id]!) : t)) : []),
@@ -6974,7 +6981,7 @@ step is then handed to that agent under authority the person grants; leave it ou
   const reads = new Set([
     DISCOVERY_FIND_TOOL, DISCOVERY_INSPECT_TOOL, KB_QUESTION_TOOL, KB_RETRIEVE_TOOL,
     PLAYBOOK_ANSWER_TOOL, UNSUPPORTED_TOOL, ASK_CLARIFY_TOOL, PROFILE_READ_TOOL,
-    HOUSEHOLD_READ_TOOL, MEMORY_LIST_TOOL, MEMBERSHIP_LIST_TOOL, PERSON_ROLES_TOOL,
+    HOUSEHOLD_READ_TOOL, MEMORY_LIST_TOOL, MEMBERSHIP_LIST_TOOL, PERSON_ROLES_TOOL, ...PERSON_LIST_READS,
     BALANCE_READ_TOOL, HOLDINGS_READ_TOOL, INBOX_LIST_TOOL, FRIEND_LIST_TOOL,
     INVITATIONS_RECEIVED_TOOL, WAITING_LIST_TOOL, ...ASK_DISCOVERY_TOOLS,
   ].map(t => t.id));

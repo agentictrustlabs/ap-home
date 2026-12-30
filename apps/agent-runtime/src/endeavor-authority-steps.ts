@@ -132,6 +132,10 @@ export const NOT_PLAN_STEPS: readonly string[] = [
   // Spec 402 W1 — MEMORY is the person's own note about herself: self-acting, no mandate, never work.
   'person.memory.remember',
   'person.memory.forget',
+  // Spec 473 — a person's own lists are theirs alone: self-acting, no mandate, never work an endeavor allocates.
+  'person.task.add', 'person.task.update', 'person.task.done', 'person.task.remove',
+  'person.addressbook.add', 'person.addressbook.update', 'person.addressbook.remove',
+  'person.playbook.draft.save', 'person.playbook.draft.remove',
   // Spec 402 W3 — a ROUTINE of the person's own is her clock, not work: self-acting, no mandate.
   'person.routine.declare',
   'person.routine.remove',

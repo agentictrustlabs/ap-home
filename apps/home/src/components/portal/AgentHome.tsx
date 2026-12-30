@@ -171,7 +171,8 @@ export function withPersonalSection(section: PersonalSection, Connected: Compone
   return function SessionPage() {
     const { reserved } = useSession();
     // The Library is the same page over the same records before deployment (Ring 0 spec 472 step 2).
-    if (!reserved || section === 'note' || section === 'memory') return <Connected />;
+    // Tasks, the address book and playbook drafts are the same pages too (spec 473).
+    if (!reserved || section === 'note' || section === 'memory' || section === 'task' || section === 'contact' || section === 'playbook') return <Connected />;
     const { agent } = reserved;
     return <div className="person-records">
       {section === 'search' || section === 'records'

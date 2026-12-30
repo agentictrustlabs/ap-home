@@ -4,7 +4,7 @@
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
 import { preferencesOf, setPreferences, PREFERENCES_RECORD } from '@agenticprimitives/context';
 import { mergePreferences } from './public-name-preferences.js';
-import { requirePersonsTurn } from './persons-turn.js';
+import { requirePersonsTurn } from '@agenticprimitives/orchestration';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 
 export const PREFERENCES_SET = 'person.preferences.set' as const;

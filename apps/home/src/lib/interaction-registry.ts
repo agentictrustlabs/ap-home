@@ -45,6 +45,13 @@ export function resolveNavigationTarget(target: string, realm: InteractionRealm)
       return realm.kind === 'person' || !realm.kind ? { href: '/profile', label: 'Open profile' } : null;
     case 'settings':
       return { href: '/settings', label: 'Open settings' };
+    // Spec 473 — a person's own lists.
+    case 'tasks':
+      return realm.kind === 'person' || !realm.kind ? { href: '/work', label: 'Open your tasks' } : null;
+    case 'address-book':
+      return realm.kind === 'person' || !realm.kind ? { href: '/friends', label: 'Open your address book' } : null;
+    case 'playbook-drafts':
+      return realm.kind === 'person' || !realm.kind ? { href: '/playbook', label: 'Open your drafts' } : null;
     case 'work':
       return org ? { href: `/org/${org}/work`, label: 'Open work' } : { href: '/work', label: 'Open work' };
     case 'library':

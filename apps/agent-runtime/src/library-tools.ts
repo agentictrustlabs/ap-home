@@ -20,7 +20,7 @@ import {
 import { delegationOfWire, type DelegationWireLike, type SkillHandler } from '@agenticprimitives/a2a';
 import { isConfirmedEvidence } from '@agenticprimitives/chain-state';
 import { keccak256, toBytes, type Hex } from 'viem';
-import { requirePersonsTurn } from './persons-turn.js';
+import { requirePersonsTurn } from '@agenticprimitives/orchestration';
 import { ADAPTER } from './adapter-declarations.js';
 import { libraryWritePaged, pagedRootOf, PAGED_CATALOG_MAX, type CatalogStore } from './library-paged.js';
 

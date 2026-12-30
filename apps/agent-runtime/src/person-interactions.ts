@@ -15,7 +15,7 @@ interface PersonEnv extends PersonAskModelEnv {
 const cookie = '__Host-ap-private=';
 const limit = 320 * 1024;
 const ops = new Set(['profile.status', 'profile.open', 'profile.prepare', 'profile.enable', 'profile.disable',
-  'record.get', 'record.put', 'memory.list', 'memory.remember', 'memory.forget', 'personal.record', 'personal.grant', 'person.ask', 'person.confirm', 'member.check', 'member.prepare', 'member.issue']);
+  'record.get', 'record.put', 'memory.list', 'memory.remember', 'memory.forget', 'person.list', 'personal.record', 'personal.grant', 'person.ask', 'person.confirm', 'member.check', 'member.prepare', 'member.issue']);
 
 export const selectsPersonSession = (r: Request) => r.headers.has('x-home-private') || r.headers.has('x-home-agent');
 const respond = (value: unknown, status = 200) => Response.json(value, {

@@ -55,8 +55,9 @@ describe('spec 410 §2 — every consequential built-in declares its adapter', (
     const undeclared = HARNESS_ACTION_TOOLS.filter((t) => t.risk && t.risk !== 'informational' && !t.adapter).map((t) => t.id);
     expect(undeclared).toEqual([]);
     // And every declaration is one of the four families — a fifth is a decision, not a typo.
-    const families = new Set(Object.values(ADAPTER));
-    expect(HARNESS_ACTION_TOOLS.filter((t) => t.adapter && !families.has(t.adapter)).map((t) => t.id)).toEqual([]);
+    // Compared by what is declared: a tool from a shared package states the same family in its own object.
+    const families = new Set(Object.values(ADAPTER).map((a) => JSON.stringify(a)));
+    expect(HARNESS_ACTION_TOOLS.filter((t) => t.adapter && !families.has(JSON.stringify(t.adapter))).map((t) => t.id)).toEqual([]);
   });
 });
 
