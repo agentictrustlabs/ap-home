@@ -246,8 +246,10 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
             wrap(plan, signature) !== wrapper || !authorized() ||
             !await check(plan, signed, wrapper, 'delegation-grant') || !authorized()) return null;
         if (cmd.op === 'profile.status' || cmd.op === 'profile.open') return { op: cmd.op, enabled: true, expires };
-        const answer = await vault.profile({ owner: agent, enrollment: active.ref, expires, command: cmd, authorization });
-        if (!answer || await reader.state(agent) !== 'undeployed' || !authorized()) return null;
+        // The vault is asked only after this gate's own verification passed. The account's state is read alongside.
+        const [answer, state] = await Promise.all([
+          vault.profile({ owner: agent, enrollment: active.ref, expires, command: cmd, authorization }), reader.state(agent)]);
+        if (!answer || state !== 'undeployed' || !authorized()) return null;
         return checkedPersonReply(cmd, answer);
       } catch { return null; }
     },
