@@ -669,6 +669,7 @@
         "/harness/instructions/forget",
         "/harness/memory",
         "/harness/memory/forget",
+        "/harness/memory/remember",
         "/harness/preferences"
       ],
       "gates": [
