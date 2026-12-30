@@ -328,8 +328,15 @@ function scoped(env: Env, owner: Hex, id: Hex) {
   const library = (input: AppLibraryRequest) => signInHome
     ? appLibrary(env, signInHome, scope.owner, cachingDekWrapper(wrapper), input) : Promise.resolve({ refused: 'unavailable' as const });
   async function profile(input: PersonProfileRequest) {
-    const pin = enrolled.parse(await read());
-    return accessProfile(env, input, wrapper, pin);
+    // Read while the vault checks the permission's own rows. Nothing is answered before it is read and compared.
+    const pin = read().then(r => enrolled.parse(r));
+    pin.catch(() => {});
+    // The unwrapped key of an ORDINARY record is kept for a minute in this isolate (`dek-cache`), as the ordinary vault
+    // does, so a repeat read within that minute makes no key-service call and leaves no unwrap audit row. The sealed
+    // enrollment is unwrapped and audited on every request; the permission's row, the signature and the account's
+    // state are read and checked on every request. The permission's own envelope is opened by the gate when it first
+    // loads it; here its content is fixed by its digest and the owner's signature.
+    return accessProfile(env, input, cachingDekWrapper(wrapper), pin);
   }
   // Private binding only. A tombstone, unreadable envelope or invalid key
   // state is not evidence that the person has no assigned playbook.

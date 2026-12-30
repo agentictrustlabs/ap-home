@@ -137,6 +137,9 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
       check(plan, permission(plan.address, g), g.entitlement)])).every(Boolean) && now() < g.expires;
   const inScope = (q: { iss: string; chainId: number; agent: Hex }) =>
     q.iss === iss && q.chainId === chainId && addr.safeParse(q.agent).success;
+  // The signed permission a session enabled, by its digest, while this object stays in memory. A copy of what the vault
+  // holds, used only when its digest is the one the ledger names; the vault checks the row itself on every request.
+  const opened = new Map<Hex, ReturnType<typeof personProfileAccess.parse>>();
   const gate: PrivateAgentGate & PersonAccessGate = {
     ...reservedAppAccess(p, { ledger, account, sessionId, wrap, load, controller: originalController }),
     workspace: reservedWorkspace(p, { ledger, account, sessionId, wrap,
@@ -162,6 +165,29 @@ export function createPrivateAgentGate(p: PrivateAgentPorts): PrivateAgentGate &
         // Reject replay and excess traffic before any Vault or chain RPC.
         if ((cmd.op === 'ask.begin' || cmd.op === 'ask.consume') &&
             !ledger.askRequest(id, me, hash.parse(pin.plan), askRequestRef(id, cmd.requestId))) return null;
+        // Spec 472 (owner decision 2026-12-30): one check for a person's own record, and the vault makes it. This gate
+        // answers only what it holds itself: the session is live, this permission is the one it enabled for it, and it
+        // names this person, this session and the enrollment this gate pinned. The vault then reads the enrollment,
+        // verifies the signature on chain, reads the account's state and the permission's row, on every request.
+        if (cmd.op === 'record.get' || cmd.op === 'record.put') {
+          const saved = ledger.profile(id), enrollment = hash.parse(pin.plan);
+          if (saved === undefined || !vault.profile || pin.frozen !== 0 || !personHomeAt(iss, chainId)) return null;
+          const ref = hash.parse(saved);
+          const authorized = () => ledger.session(id, me, enrollment) && ledger.profile(id) === ref;
+          let authorization = opened.get(ref);
+          if (!authorization) {
+            authorization = personProfileAccess.parse(await vault.read(agent, ref));
+            if (digest(authorization) !== ref) return null;
+            if (opened.size > 500) opened.clear();
+            opened.set(ref, authorization);
+          }
+          const { grant } = authorization, expires = ledger.expiry(id);
+          if (grant.owner !== agent || grant.sessionId !== id || grant.enrollment !== enrollment || grant.iss !== iss ||
+              grant.chainId !== chainId || grant.created > now() || !authorized()) return null;
+          const answer = await vault.profile({ owner: agent, enrollment, expires, command: cmd, authorization });
+          if (!answer || !authorized()) return null;
+          return checkedPersonReply(cmd, answer);
+        }
         const active = await load(agent);
         if (!active) return null;
         const current = () => ledger.session(id, me, active.ref);

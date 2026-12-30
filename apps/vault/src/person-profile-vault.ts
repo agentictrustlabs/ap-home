@@ -98,12 +98,21 @@ async function open(row: VaultObjectRow, owner: Hex, wrapper: DekWrapper) {
 }
 
 export async function accessProfile(env: ProfileEnv, input: PersonProfileRequest,
-  wrapper: DekWrapper, pin: Enrollment): Promise<PersonProfileReply | OwnRecordReply | null> {
+  wrapper: DekWrapper, enrolled: Promise<Enrollment>): Promise<PersonProfileReply | OwnRecordReply | null> {
   const { owner, enrollment, authorization } = input;
   const any = input.command as PersonProfileCommand | OwnRecordCommand;
   const { grant, wrapper: proof } = authorization;
   const reader = env.PRIVATE_AGENT_ACCOUNT;
-  if (!reader || !validProfileAccess(env, owner, authorization) || accountDigest(pin) !== enrollment ||
+  if (!reader || !validProfileAccess(env, owner, authorization) || grant.enrollment !== enrollment ||
+      !grantCovers(grant.resources, any.recordType) || !grant.operations.includes(any.op)) return null;
+  const { sql, args } = profileGuard(input);
+  async function current() {
+    const result = await env.DB.prepare('SELECT 1 AS yes WHERE ' + sql).bind(...args).first<{ yes: number }>();
+    return result?.yes === 1 && validProfileAccess(env, owner, authorization);
+  }
+  // The sealed enrollment is read while the permission's rows are checked.
+  const [pin, held] = await Promise.all([enrolled, current()]);
+  if (!held || accountDigest(pin) !== enrollment ||
       pin.method !== grant.method || pin.plan.address !== owner || pin.plan.chainId !== grant.chainId ||
       !grantCovers(grant.resources, any.recordType) || !grant.operations.includes(any.op)) return null;
   if (grant.method === 'google' && !validGoogleEnrollment(pin, personHomeOf(env))) return null;
@@ -112,14 +121,16 @@ export async function accessProfile(env: ProfileEnv, input: PersonProfileRequest
   if (grant.method === 'siwe-eoa' && pin.subject !== accountDigest({ iss: grant.iss, aud: 'demo-sso',
     chainId: grant.chainId, method: grant.method, eoa: grant.controller })) return null;
 
-  const { sql, args } = profileGuard(input);
-  async function current() {
-    const result = await env.DB.prepare('SELECT 1 AS yes WHERE ' + sql).bind(...args).first<{ yes: number }>();
-    return result?.yes === 1 && validProfileAccess(env, owner, authorization);
-  }
   // verify checks current undeployed state, pinned factory + exact initializer,
   // the owner's signature in ephemeral execution and manager revocation.
-  if (!await current()) return null;
+  const verify = () => reader.verify({ plan: pin.plan, digest: personProfileDigest(grant), wrapper: proof, purpose: 'delegation-grant' });
+  if (isOwnRecord(input.command) && input.command.op === 'record.get') {
+    // A read changes nothing, so the record is opened while the signature is verified. Its own last step reads the
+    // account's state and the permission's rows again. Nothing is returned unless every one of these holds.
+    const [verified, answer] = await Promise.all([verify(),
+      ownRecord(env, owner, input.command as OwnRecordCommand, wrapper, { sql, args }, current, () => reader.state(owner))]);
+    return verified === true && validProfileAccess(env, owner, authorization) ? answer : null;
+  }
   const [state, verified] = await Promise.all([
     reader.state(owner),
     reader.verify({ plan: pin.plan, digest: personProfileDigest(grant), wrapper: proof, purpose: 'delegation-grant' }),
@@ -173,17 +184,20 @@ async function ownRecord(env: ProfileEnv, owner: Hex, command: OwnRecordCommand,
       !Number.isSafeInteger(row.rev) || row.rev < 0 || row.rev > 2147483646)) throw Error('record_row_invalid');
   const live = !!row && row.deleted_at === null, revision = row ? row.rev + 1 : 0;
   if (command.op === 'record.get') {
-    let record: unknown = null;
-    if (live) {
+    const opened = async () => {
+      if (!live) return null;
       const crypto = JSON.parse(row.crypto_meta);
       if (crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || typeof crypto.dekKid !== 'string' ||
           !crypto.dekKid || !/^[1-9][0-9]*$/.test(crypto.keyVersion)) throw Error('record_envelope_invalid');
-      record = await openEnvelope({ envelope: { owner, resource: name, classification, crypto }, wrapper,
+      const body = await openEnvelope({ envelope: { owner, resource: name, classification, crypto }, wrapper,
         ciphertext: new Uint8Array(Buffer.from(row.ciphertext_b64, 'base64')),
         wrappedDek: new Uint8Array(Buffer.from(row.wrapped_dek_b64, 'base64')) });
-      if (record === null || typeof record !== 'object') throw Error('record_body_invalid');
-    }
-    if (await state() !== 'undeployed' || !await current()) return null;
+      if (body === null || typeof body !== 'object') throw Error('record_body_invalid');
+      return body as unknown;
+    };
+    // Opened while the account's state and the permission are read once more. Nothing is returned unless both hold.
+    const [record, stays, allowed] = await Promise.all([opened(), state(), current()]);
+    if (stays !== 'undeployed' || !allowed) return null;
     return record === null ? { ok: true, revision: 0, record: null } : { ok: true, revision, record };
   }
   // The revision a caller names for a record that is absent or removed is 0.
