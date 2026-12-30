@@ -110,38 +110,35 @@ export async function liveHomeBindings(id:string):Promise<Binding[]> {
   return ((await response.json()) as {result:{bindings:Binding[]}}).result.bindings;
 }
 
-/** What the operator reserved for this estate's Home, or null when nothing is reserved. Any other answer stops the build. */
-export async function reservedHomeBindings(id:string):Promise<Binding[]|null> {
-  const response=await homeSettings(id);
-  if(response.status===404) return null;
-  if(!response.ok) throw Error('Could not read the Home reservation ('+response.status+')');
-  return ((await response.json()) as {result:{bindings:Binding[]}}).result.bindings;
-}
-
-/** The numbered pilot estates. They take a Cloudflare Home whatever else is true, as they always have. */
+/** The numbered pilot estates. Cloudflare from their first build, before declarations recorded the provider. */
 export const apSeries=(id:string)=>/^ap[1-9][0-9]*-estate$/.test(id);
 
+/** An express choice of Home provider, from the request or the operator. Anything else stops the build. */
+export function expressHome(...said:unknown[]):'cloudflare'|'vercel'|undefined {
+  const given=said.filter(v=>v!==undefined && v!==null && v!=='');
+  for(const v of given) if(v!=='cloudflare' && v!=='vercel') throw Error('The Home provider is cloudflare or vercel');
+  if(new Set(given).size>1) throw Error('The request and the operator name different Home providers');
+  return given[0] as 'cloudflare'|'vercel'|undefined;
+}
+
 /**
- * WHICH HOME AN ESTATE GETS. The operator's reservation decides, not the estate's name: an estate of any short
- * name whose Home the operator reserved with `ap-studio estate cloudflare` is built on Cloudflare. The Home's
- * host is its passkey domain and cannot change, so nothing here is guessed:
+ * WHICH HOME AN ESTATE GETS. Cloudflare, whatever the estate is called, unless Vercel is expressly chosen. The
+ * Home's host is its passkey domain and cannot change, so there is no fallback: a Cloudflare Home that the
+ * operator has not reserved (`ap-studio estate cloudflare`) stops the build at its address step.
  *   an owner's own build, or a saved Vercel project   stays as it is
- *   a numbered pilot estate                          Cloudflare, reserved or not (the build stops if it is not)
- *   an estate already declared                       what its declaration says
- *   a new estate on a town with its own record       Cloudflare if its exact reservation exists, else Vercel
- * A Worker of the Home's name that is not this estate's reservation in this town stops the build.
+ *   an estate already declared                       what its declaration says (none recorded: Vercel, but
+ *                                                    Cloudflare for the numbered pilot estates)
+ *   a new estate                                     Vercel only when expressly chosen, otherwise Cloudflare
  */
-export async function cloudHomeChosen(o:{id:string;town:string;own:boolean;vercelProjectId?:string;
-    declared?:{homeProvider?:string}|null;descriptorTown:boolean;dry:boolean},
-    read:(id:string)=>Promise<Binding[]|null>=reservedHomeBindings):Promise<boolean> {
+export function cloudHomeChosen(o:{id:string;own:boolean;vercelProjectId?:string;
+    declared?:{homeProvider?:string}|null;express?:'cloudflare'|'vercel'}):boolean {
   if(o.own || o.vercelProjectId) return false;
-  if(apSeries(o.id)) return true;
-  if(o.declared) return o.declared.homeProvider==='cloudflare';
-  if(!o.descriptorTown || o.dry) return false;
-  const bindings=await read(o.id);
-  if(!bindings) return false;
-  reservation(o.id,o.town,bindings);
-  return true;
+  if(o.declared) {
+    const was=o.declared.homeProvider==='cloudflare' || (!o.declared.homeProvider && apSeries(o.id));
+    if(o.express && (o.express==='cloudflare')!==was) throw Error('Refusing a change of Home provider');
+    return was;
+  }
+  return o.express!=='vercel';
 }
 
 export async function prepareCloudflare(id:string,town:string,expected?:string,services:{binding:string;service:string}[]=[],vars:Settings={}) {

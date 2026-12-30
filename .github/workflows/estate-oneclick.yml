@@ -33,6 +33,11 @@ on:
         options: [estate, all, town, finish]
         default: estate
       request_id: { description: 'createestate request id (req_…) — optional', required: false, default: '' }
+      home:
+        description: 'Where the Home runs. Cloudflare unless Vercel is expressly chosen'
+        type: choice
+        options: [cloudflare, vercel]
+        default: cloudflare
 
 # One build per estate at a time; a second run for the same estate waits rather than racing it.
 concurrency:
@@ -124,6 +129,7 @@ jobs:
           REQUEST_ID: ${{ inputs.request_id }}
           ESTATE_BRANCH: estate/${{ inputs.estate_id }}
           AP_HOME_REF: ${{ github.event.repository.default_branch }}
+          ESTATE_HOME_PROVIDER: ${{ inputs.home }}
           AP_TOWN_DIR: ${{ github.workspace }}/ap-town
           TOWN: ${{ vars.TOWN || 'faithchain' }}
           CREATE_ESTATE_SITE: ${{ vars.CREATE_ESTATE_SITE }}
