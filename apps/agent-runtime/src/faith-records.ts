@@ -8,7 +8,7 @@
 // planner or another agent: `person.faith.shared.view` returns only what a named audience may see. The person's own
 // reads return everything — they are hers.
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
-import { requirePersonsTurn } from './persons-turn.js';
+import { requirePersonsTurn } from '@agenticprimitives/orchestration';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { validateRecord, type DomainShapeV1 } from './state-check.js';
 

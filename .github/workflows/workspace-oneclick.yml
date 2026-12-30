@@ -43,7 +43,7 @@ jobs:
           [[ -z "$REQUEST_ID" || "$REQUEST_ID" =~ ^req_[A-Za-z0-9]{6,40}$ ]] || { echo "not a request id"; exit 1; }
 
       - name: Check out ap-home
-        uses: actions/checkout@v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with: { fetch-depth: 0 }
 
       - name: Check the estate is one this town built
@@ -51,24 +51,24 @@ jobs:
         run: test -f "estates/${ESTATE_ID}.estate.json" || { echo "no estates/${ESTATE_ID}.estate.json on the default branch"; exit 1; }
 
       - name: Check out the workspace starter
-        uses: actions/checkout@v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: ${{ vars.WORKSPACE_CLI_REPO || 'agentictrustlabs/create-ap-workspace' }}
           path: .workspace-cli
           token: ${{ secrets.WORKSPACE_REPO_TOKEN }}
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with: { node-version: 22 }
       - name: Install ap-home
-        run: pnpm install --frozen-lockfile=false
+        run: pnpm install --frozen-lockfile
 
       # The key step runs on the town's key-vault VM through `az vm run-command`, as the same operator identity the
       # estate build uses: run-command on that VM and the temporary egress window, nothing else.
       - name: Sign in to Azure as the KMS operator
         id: azlogin
-        uses: azure/login@v2
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
         with: { creds: '${{ secrets.AZURE_CREDENTIALS }}' }
 
       - name: Build the workspace

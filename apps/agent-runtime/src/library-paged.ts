@@ -14,7 +14,7 @@
 //   · a release of a bundle FOLDER (its bundle root covers every document in it) and the indexer hint after a change to
 //     a folder (it names up to 50 documents under it).
 import type { ToolInvoker } from '@agenticprimitives/orchestration';
-import { requirePersonsTurn } from './persons-turn.js';
+import { requirePersonsTurn } from '@agenticprimitives/orchestration';
 import {
   ANNOUNCE_MAX, ID_RE, PUBLISHABLE, RECORD_WRITE_CONCURRENCY, LIBRARY_FILE_PUBLISH, LIBRARY_FILE_SAVE, LIBRARY_FILE_VISIBILITY,
   LIBRARY_GRANT_ISSUE, LIBRARY_GRANT_REVOKE, isGrantRecord, issueLibraryGrant, libraryGrantPlan, revokeLibraryGrant,

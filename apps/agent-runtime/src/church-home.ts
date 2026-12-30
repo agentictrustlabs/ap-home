@@ -14,7 +14,7 @@
 // lists (friends who meet on Thursdays) is kept under the name she gives it. Naming a group tells the church nothing
 // and makes her nobody's member — a roster is the church's own record, kept by the church.
 import type { ToolSpec, ToolInvoker } from '@agenticprimitives/orchestration';
-import { requirePersonsTurn } from './persons-turn.js';
+import { requirePersonsTurn } from '@agenticprimitives/orchestration';
 import { ADAPTER, CARRIES } from './adapter-declarations.js';
 import { askChurchDescribe, groupKindOf, CHURCH_NS, type ChurchGroupKind, type ChurchGroupV1, type ChurchNameRecordsV1 } from './church-describe.js';
 

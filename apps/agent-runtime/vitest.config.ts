@@ -13,9 +13,9 @@ export default defineConfig({
     enforce: 'pre',
     transform(source, id) {
       if (!id.endsWith('/shared/src/person-access.ts?anvil-home')) return;
-      const rows = 'Object.freeze([reservedTerms, faithnetTerms])';
+      const rows = 'Object.freeze([reservedTerms, ap3Terms, faithnetTerms])';
       if (!source.includes(rows)) throw Error('Update the synthetic Home fixture for the new estate registry');
-      return source.replace(rows, `Object.freeze([reservedTerms, faithnetTerms,
+      return source.replace(rows, `Object.freeze([reservedTerms, ap3Terms, faithnetTerms,
         Object.freeze({ ...reservedTerms, iss: 'https://home.example', chainId: 31337, estate: 'local-test' })])`);
     },
   }, {
