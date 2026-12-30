@@ -15,6 +15,7 @@ export async function browserBundle() {
       import { ReservedSecurity } from './src/components/portal/ReservedSections';
       import { PortalFrame } from './src/components/portal/PortalFrame';
       import { ReservedGate, PersonPageGuard, withPersonalSection } from './src/components/portal/AgentHome';
+      import { WorkspaceAccess } from './app/workspace-access/workspace-access';
       import { SessionProvider, useSession } from './src/context/session';
       import HomeDashboard from './app/(portal)/page';
       const ordinary = () => { throw Error('Ordinary page mounted in a reserved session'); };
@@ -28,7 +29,8 @@ export async function browserBundle() {
         return <Page/>;
       }
       const root = createRoot(document.getElementById('root'));
-      root.render(document.body.hasAttribute('data-reserved') ? <ReservedGate><PortalFrame><PersonPageGuard><RoutedPage/></PersonPageGuard></PortalFrame></ReservedGate>
+      root.render(location.pathname === '/workspace-access' ? <WorkspaceAccess/> :
+        document.body.hasAttribute('data-reserved') ? <ReservedGate><PortalFrame><PersonPageGuard><RoutedPage/></PersonPageGuard></PortalFrame></ReservedGate>
         : location.pathname === '/' ? <SessionProvider><EmailAuthCard/></SessionProvider> : <PrivateAgentSignIn/>);
     `},
     platform:'browser',bundle:true,write:false,jsx:'automatic',loader:{'.css':'empty'},
@@ -61,7 +63,7 @@ export async function browserBundle() {
           storageWithDeploy=forbidden,bootstrapWithPasskey=forbidden,bootstrapWithWallet=forbidden,deriveEoaSa=forbidden,
           derivePasskeySa=forbidden,isAgentDeployed=forbidden,passkeyLogin=forbidden,siweLogin=forbidden,
           addPasskeyCredential=forbidden,claimName=forbidden,fetchProfile=async token=>window.profile ? window.profile(token) : forbidden(),chainReady=()=>{},
-          CENTRAL_AUTH_DOMAIN='home.example.test', nameLabel=forbidden,
+          CENTRAL_AUTH_DOMAIN='home.example.test', CONNECT_DOMAIN='home.example.test', nameLabel=forbidden,
           whitelabel={brand:{name:'Home',community:'Community'},services:{devices:true,connectedApps:true},copy:{portalYouLabel:'Person',portalManageHeading:'Manage'},footer:{credit:'',links:[]},onboarding:{credentialMethods:['email']}},
           loadPasskey=()=>null,registerPasskey=forbidden,signWithPasskey=forbidden,
           CHAIN_ID=34348,connectWallet=forbidden,personalSign=forbidden,remoteSignerActive=()=>false,
