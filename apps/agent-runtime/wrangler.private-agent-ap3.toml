@@ -11,6 +11,39 @@ PRIVATE_AGENT_ESTATE = "ap3-estate"
 # Spec 471: apps that may keep a person's records before their account is deployed. Remove a row to stop it at once.
 PRIVATE_APPS = '''[{"client_id":"seed-bible-reader","name":"Seed Bible Reader","key":"0xb77a627a4ad23af518f9626186f7be4d2cc4bff1","folder":"seed-bible"}]'''
 
+# Spec 455: Salt Exchange uses existing reciprocal grants. No Join, Renew or role assignment.
+PRIVATE_WORKSPACE_CLIENTS = '''
+[
+  {
+    "issuer": "https://ap3.agenticprimitives.net",
+    "town": "hn-town",
+    "chainId": 3436996,
+    "epoch": "ep_dca0781823f96c45",
+    "factory": "0xd7af704366cb0abdeed85cf8a36fd9f79fccdd6c",
+    "workspace": "0xf74f304806545766992bf6bc535314e934e0cd18",
+    "operations": [
+      "saltexchange.organizations.identity.self",
+      "saltexchange.organizations.browse.my-status",
+      "saltexchange.organizations.submit",
+      "saltexchange.claims.request",
+      "saltexchange.initiatives.coordinate.interest",
+      "saltexchange.organizations.search",
+      "saltexchange.loyalty.manage.follow",
+      "saltexchange.loyalty.discover.follow",
+      "saltexchange.pledges.commit.register-crowd",
+      "saltexchange.organizations.join.claim",
+      "saltexchange.publications.discover",
+      "saltexchange.publications.read",
+      "saltexchange.initiatives.discover"
+    ],
+    "governor": "0xb04f585842432dde73fe6ab60c878595dfd9ef22",
+    "client_id": "saltexchange",
+    "clientName": "Salt Exchange",
+    "redirect_uri": "https://saltexchange.faithnet.town/auth/workspace/callback"
+  }
+]
+'''
+
 [[durable_objects.bindings]]
 name = "PRIVATE_AGENTS"
 class_name = "PrivateAgentDO"
