@@ -12,6 +12,7 @@
  "NEXT_PUBLIC_CREDENTIAL_METHODS": "google,email,wallet",
  "NEXT_PUBLIC_ACCOUNT_FIRST_HOME": "1",
  "NEXT_PUBLIC_RESERVED_APPS": "1",
+ "NEXT_PUBLIC_DELIVERY_SERVICE_SA": "0x8A3d9B8D980030b37CDaddaE487d184918D92990",
  "NEXT_PUBLIC_DEMO_EDGE_ORIGIN": "https://ap3-estate-edge.richardpedersen3.workers.dev",
  "NEXT_PUBLIC_DISCOVERY_A2A_URL": "https://hn-town-registry.richardpedersen3.workers.dev",
  "NEXT_PUBLIC_ENABLE_DEMO_PEOPLE": "false",

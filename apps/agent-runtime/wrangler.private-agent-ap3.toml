@@ -11,7 +11,7 @@ PRIVATE_AGENT_ESTATE = "ap3-estate"
 # Spec 471: apps that may keep a person's records before their account is deployed. Remove a row to stop it at once.
 PRIVATE_APPS = '''[{"client_id":"seed-bible-reader","name":"Seed Bible Reader","key":"0xb77a627a4ad23af518f9626186f7be4d2cc4bff1","folder":"seed-bible"}]'''
 
-# Spec 455: Salt Exchange uses existing reciprocal grants. No Join, Renew or role assignment.
+# Spec 455: Salt Exchange requires an addressed governor invitation. Join or renew an ordinary membership only.
 PRIVATE_WORKSPACE_CLIENTS = '''
 [
   {
@@ -21,6 +21,7 @@ PRIVATE_WORKSPACE_CLIENTS = '''
     "epoch": "ep_dca0781823f96c45",
     "factory": "0xd7af704366cb0abdeed85cf8a36fd9f79fccdd6c",
     "workspace": "0xf74f304806545766992bf6bc535314e934e0cd18",
+    "membership": "profile-pair-v1",
     "operations": [
       "saltexchange.organizations.identity.self",
       "saltexchange.organizations.browse.my-status",
