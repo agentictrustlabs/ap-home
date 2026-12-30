@@ -53,7 +53,8 @@ it('offers Google only on the registered AP3 Home with its own callback and comp
   const { env } = fixture();
   expect(CHAIN_ID).toBe(3436996);
   expect(privateSignInHomeOf({ ESTATE_ID: 'ap3-estate', CHAIN_ID: String(CHAIN_ID) })?.iss).toBe(origin);
-  expect(personHomeAt(origin, CHAIN_ID)).toBeNull();
+  // AP3 is listed for a person's own records (owner decision 2026-12-30). Estate Member before deployment is a separate switch.
+  expect(personHomeAt(origin, CHAIN_ID)?.issuer).toBe('0x8a3d9b8d980030b37cdaddae487d184918d92990');
   const check = async (google: boolean) => {
     const options = initialSignInOptions(new Headers({ host }));
     expect(options).toStrictEqual({ enabled: true, google });
