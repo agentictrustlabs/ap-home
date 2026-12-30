@@ -40,7 +40,7 @@ import { peerAttestationDigest } from '@agenticprimitives/agent-resolution';
 // Env bindings come from c.env (typed via the Bindings interface below).
 
 import { mergePreferences, publicNamePreferences } from './public-name-preferences.js';
-import { rememberTurn, CONVERSATION_RECORD, rememberConfirmation, forgetConfirmation, CONFIRMATION_RECORD, forgetInstruction, STANDING_RECORD, factsOf, forgetFact, FACTS_RECORD, routinesOf, dropRoutine, ROUTINES_RECORD, preferencesOf, setPreferences, answerPreferencesForPrompt, PREFERENCES_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1, type RememberedFactsV1 } from '@agenticprimitives/context';
+import { rememberTurn, CONVERSATION_RECORD, rememberConfirmation, forgetConfirmation, CONFIRMATION_RECORD, forgetInstruction, STANDING_RECORD, factsOf, forgetFact, rememberFact, FACTS_RECORD, routinesOf, dropRoutine, ROUTINES_RECORD, preferencesOf, setPreferences, answerPreferencesForPrompt, PREFERENCES_RECORD, type ConversationMemoryV1, type ConfirmationPreferencesV1, type StandingInstructionsV1, type RememberedFactsV1 } from '@agenticprimitives/context';
 import { CONTACT_FIELDS } from '@agenticprimitives/ontology';
 import { addUsage, judgeAnswerQuality, judgeOutcomeDelivered, OUTCOME_CHECK_JUDGE, ANSWER_QUALITY_JUDGE, recordOf, runMarks, replayingInvoker, planDigest, traceContextOf, type RunDoorV1, type ModelCallV1, type VariantV1, traceIdOf, spanIdOf, formatTraceparent, withTracestateMember, type TraceContextV1, type Plan, type SuppliedInputV1, type RunEvent, type RunBillV1 } from '@agenticprimitives/orchestration';
 import { putRecord, getRecord, listRecords } from './run-records.js';
@@ -2955,6 +2955,25 @@ app.post('/harness/memory', async (c) => {
   try { raw = await deps.readSubjectRecord(String(who.sa).toLowerCase(), FACTS_RECORD); }
   catch (e) { const why = e instanceof Error ? e.message : String(e); return c.json({ ok: false, error: /record_scope_denied|scope/i.test(why) ? 'record_scope_denied' : 'memory could not be read', detail: why.slice(0, 200) }, 502); }
   return c.json({ ok: true, entries: factsOf(raw).entries });
+});
+// The Memory page's own "remember this": the same function and record as `person.memory.remember`, said by the person.
+app.post('/harness/memory/remember', async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { session?: string; fact?: string } | null;
+  const fact = typeof body?.fact === 'string' ? body.fact.trim().slice(0, 600) : '';
+  if (!body?.session || !fact) return c.json({ ok: false, error: 'session and fact are required' }, 400);
+  const who = await ownRecordsSession(body.session, c.env);
+  if (!who.ok) return c.json({ ok: false, error: who.error }, who.status as 401);
+  const deps = harnessDeps(c.env, buildAuditSink(c.env));
+  if (!deps.readSubjectRecord || !deps.writeSubjectRecord) return c.json({ ok: false, error: 'the private tier is not configured' }, 503);
+  const me = String(who.sa).toLowerCase();
+  let raw: unknown;
+  try { raw = await deps.readSubjectRecord(me, FACTS_RECORD); }
+  catch { return c.json({ ok: false, error: 'memory could not be read, so nothing was kept' }, 502); }
+  const r = rememberFact(factsOf(raw), { fact, source: 'you', saidAs: fact });
+  if ('error' in r) return c.json({ ok: false, error: r.error }, 400);
+  const wrote = await deps.writeSubjectRecord(me, FACTS_RECORD, r.next);
+  if (!wrote.ok) return c.json({ ok: false, error: wrote.error ?? 'the fact could not be kept' }, 502);
+  return c.json({ ok: true, entries: r.next.entries, remembered: r.entry, updated: r.updated });
 });
 app.post('/harness/memory/forget', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { session?: string; id?: string } | null;

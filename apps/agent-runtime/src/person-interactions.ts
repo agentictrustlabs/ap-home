@@ -2,6 +2,7 @@
 // only accepts the selected account's HttpOnly session on its issuing Home.
 import { addr, sessionParts } from '@ap-home/shared/private-agent';
 import type { PersonAskModelEnv } from './person-ask-model.js';
+import { handlePersonMemory, isMemoryOp } from './person-memory.js';
 import { personHomeOf, memberCommand, personAskCommand, checkedPersonReply, personCommand, type PersonAccessGate } from '@ap-home/shared/person-access';
 
 interface PersonEnv extends PersonAskModelEnv {
@@ -14,7 +15,7 @@ interface PersonEnv extends PersonAskModelEnv {
 const cookie = '__Host-ap-private=';
 const limit = 320 * 1024;
 const ops = new Set(['profile.status', 'profile.open', 'profile.prepare', 'profile.enable', 'profile.disable',
-  'record.get', 'record.put', 'personal.record', 'personal.grant', 'person.ask', 'person.confirm', 'member.check', 'member.prepare', 'member.issue']);
+  'record.get', 'record.put', 'memory.list', 'memory.remember', 'memory.forget', 'personal.record', 'personal.grant', 'person.ask', 'person.confirm', 'member.check', 'member.prepare', 'member.issue']);
 
 export const selectsPersonSession = (r: Request) => r.headers.has('x-home-private') || r.headers.has('x-home-agent');
 const respond = (value: unknown, status = 200) => Response.json(value, {
@@ -75,6 +76,11 @@ export async function handlePersonInteraction(request: Request, env: PersonEnv, 
       const input = memberCommand.parse({ ...body, op });
       const { handleEstateMember } = await import('./person-estate-member.js');
       const reply = await handleEstateMember(env, { iss:origin, chainId:Number(env.CHAIN_ID),agent,session },input);
+      if (!reply || JSON.stringify(reply).toLowerCase().includes(session.slice(2))) return refusePerson();
+      return respond(reply);
+    }
+    if (isMemoryOp(op)) {
+      const reply = await handlePersonMemory(env.PERSON_ACCESS, { iss: origin, chainId: Number(env.CHAIN_ID), agent, session }, op, body);
       if (!reply || JSON.stringify(reply).toLowerCase().includes(session.slice(2))) return refusePerson();
       return respond(reply);
     }
