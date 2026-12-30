@@ -17,6 +17,8 @@ type AgentKind = 'person' | 'org' | 'service';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { signCredential, canonicalHash } from '@agenticprimitives/verifiable-credentials';
 import { appMayBear, verifyIdTokenForRelyingClient } from '../_lib/person-bearer';
+import { ownRecordsOf, OwnRecordsRefused } from '../_lib/reserved-records';
+import { OWN_RECORD_MAX } from '@ap-home/shared/person-profile';
 import { getServer, ownIssuer, type FnContext } from '../_lib/server-broker';
 import { isAllowedClientOrigin } from '../../src/lib/oidc-clients';
 // Curated white-label entries AND member-registered ones (server/_lib/oidc-registry.ts).
@@ -54,6 +56,8 @@ function unverifiedAud(token: string): string | null {
 async function personFrom(request: Request, env: FnContext['env']): Promise<string | null> {
   const auth = request.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  // Ring 0 spec 472 step 2: a session whose account is not deployed, under its own permission (see `scopeFor`).
+  if (!auth) return (await ownRecordsOf(request, env))?.agent ?? null;
   if (!token) return null;
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
@@ -295,6 +299,10 @@ interface LibraryScope {
    * catalog is small and its KV cache and the `vault-subject-role` page read them from the listing.
    */
   indexOnly?: boolean;
+  /** The account is not deployed: the person's own documents only. Sharing, publishing and granting need the account. */
+  beforeDeployment?: boolean;
+  /** Put back every document record written since the index last moved. For a scope that keeps no cache to fall back on. */
+  abandon?: () => Promise<void>;
   /** Read one record (`content.artifact.<id>`) — what hydration uses. Org scope only. */
   getRecord?: (recordType: string) => Promise<unknown>;
   /** Read MANY records in one round trip — a steward's hydration. Absent for a scoped (member) reader, whose grant
@@ -358,6 +366,66 @@ function readRefused(e: LibraryReadError, scope: { ownerKind: AgentKind; owner: 
 
 async function scopeFor(request: Request, env: FnContext['env'], person: string, org?: string): Promise<LibraryScope | { ok: false; res: Response }> {
   const bearer = (request.headers.get('authorization') ?? '').slice(7);
+  if (!bearer) {
+    // BEFORE DEPLOYMENT (Ring 0 spec 472 step 2). The same two records a deployed person's Library is made of, in the
+    // person's vault, under the session permission the vault checks with each request. No copy is kept at this Home:
+    // the catalog is an index and each document's bytes are on its own record, the form the person's agent writes.
+    const own = await ownRecordsOf(request, env);
+    if (!own || own.agent !== person || org) return { ok: false, res: jsonCors({ error: 'This needs a deployed account.', code: 'needs_deployed_account' }, request, 403) };
+    let revision = 0;
+    const said = <T,>(recordType: string, work: Promise<T>, write = false) => work.catch((e) => {
+      if (!(e instanceof OwnRecordsRefused)) throw e;
+      // No answer is not "nothing happened": a write may have landed before the reply was lost.
+      throw write ? new LibraryWriteError('Your vault did not answer. Reload to see what was saved, then try again.', recordType, 503)
+        : new LibraryReadError('Your vault did not answer. Try again.', recordType, 503);
+    });
+    // One request to a person's agent is bounded, so a document or an index past that is refused with the number.
+    const fits = (recordType: string, data: unknown) => {
+      if (JSON.stringify(data).length > OWN_RECORD_MAX) throw new LibraryWriteError(recordType === 'content.catalog'
+        ? 'Your Library holds more documents than can be kept before your account is activated.'
+        : `This file is too large to save before your account is activated. The limit is about ${Math.floor(OWN_RECORD_MAX * 0.72 / 1000)} KB.`, recordType, 413);
+    };
+    // Documents are written before the index that names them. If the index then does not move, put each back as it was.
+    const undo: Array<() => Promise<unknown>> = [];
+    const abandon = async () => { for (const step of undo.splice(0).reverse()) await step().catch(() => undefined); };
+    const moved = (recordType: string) => new LibraryWriteError('This was changed somewhere else. Reload, then try again.', recordType, 409);
+    return {
+      ok: true, owner: person, ownerKind: 'person', indexOnly: true, beforeDeployment: true,
+      source: () => 'vault', landed: () => true,
+      getRecord: async (recordType) => (await said(recordType, own.get(recordType))).record,
+      read: async () => {
+        const r = await said('content.catalog', own.get('content.catalog'));
+        if (r.record !== null && !Array.isArray(r.record)) throw new LibraryReadError('content.catalog is not a list', 'content.catalog', 502);
+        revision = r.revision;
+        return (r.record as LibraryArtifact[] | null) ?? [];
+      },
+      write: async (list) => {
+        try {
+          fits('content.catalog', list);
+          const next = await said('content.catalog', own.put('content.catalog', revision, list), true);
+          if (next === false) throw moved('content.catalog');
+          revision = next;
+          undo.length = 0;
+        } catch (e) {
+          await abandon();
+          throw e;
+        }
+      },
+      abandon,
+      putRecord: async (recordType, data) => {
+        fits(recordType, data);
+        const at = await said(recordType, own.get(recordType), true);
+        const now = await said(recordType, own.put(recordType, at.revision, data), true);
+        if (now === false) throw moved(recordType);
+        // What it was before: absent, or the earlier version.
+        undo.push(() => own.put(recordType, now, at.record));
+      },
+      delRecord: async (recordType) => {
+        const at = await said(recordType, own.get(recordType), true);
+        if (at.record !== null && await said(recordType, own.put(recordType, at.revision, null), true) === false) throw moved(recordType);
+      },
+    };
+  }
   if (org) {
     const orgSA = org.toLowerCase();
     // Authorization to act FOR the org is a stewardship wire, re-verified downstream by the org DO.
@@ -468,6 +536,12 @@ async function scopeFor(request: Request, env: FnContext['env'], person: string,
   let canSync = false;
   return {
     ok: true, owner: person, ownerKind: 'person',
+    // A document their agent saved, or one saved before the account was deployed, keeps its bytes on its own record.
+    getRecord: async (recordType) => {
+      const r = await readCapabilityRecordResult<unknown>(env, person, bearer, recordType);
+      if (!r.ok) throw new LibraryReadError('the document could not be read from the vault', recordType, 503);
+      return r.record;
+    },
     landed: () => landed,
     source: () => source,
     canSync: () => canSync,
@@ -538,7 +612,9 @@ export async function libraryListing({ request, env }: FnContext, person: string
   // `name` may be given more than once (`?name=a.json&name=b.json`): a reader whose copy of a library is a few
   // artifacts behind hydrates exactly those in ONE round trip, instead of one per artifact or a whole folder.
   const namesQ = new Set(url.searchParams.getAll('name').filter((n) => n));
-  if (scope.indexOnly && scope.getRecord && (folderQ || namesQ.size)) {
+  // A person's catalog read from the vault may hold entries whose bytes are on their own record (their agent wrote
+  // them, or they were saved before the account was deployed). A cached catalog is never filled from the vault.
+  if (scope.getRecord && (scope.indexOnly || scope.source?.() === 'vault') && (folderQ || namesQ.size)) {
     const wanted = artifacts.filter((a) => !a.isFolder && !a.bytesB64 && a.source === 'blob'
       && (!folderQ || a.folder === folderQ || a.folder.startsWith(`${folderQ}/`))
       && (!namesQ.size || namesQ.has(a.name)));
@@ -585,6 +661,9 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
   try { list = await scope.read(); }
   catch (e) { if (e instanceof LibraryReadError) return readRefused(e, scope, request); throw e; }
 
+  if (scope.beforeDeployment && !['save', 'save-batch', 'delete'].includes(body.action))
+    return jsonCors({ error: 'Sharing, publishing and access requests need a deployed account. Your documents stay as they are.', code: 'needs_deployed_account' }, request, 409);
+  const act = async (): Promise<Response> => {
   switch (body.action) {
     case 'save': {
       const entry = await upsert(list, body.artifact);
@@ -619,7 +698,7 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
           return jsonCors(
             { error: e.message, resource: e.resource, scope: scope.ownerKind, owner: scope.owner, upstreamStatus: e.upstreamStatus },
             request,
-            e.upstreamStatus === 403 ? 403 : 503,
+            [403, 409, 413].includes(e.upstreamStatus) ? e.upstreamStatus : 503,
           );
         }
         throw e;
@@ -635,6 +714,13 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
         next = next.filter((x) => x.folder !== full && !x.folder.startsWith(`${full}/`));
       }
       const removed = list.filter((x) => !next.some((n) => n.id === x.id));
+      if (scope.beforeDeployment) {
+        // Contents first, and strictly, then the list. If either stops, the document is still listed and removing it
+        // again finishes the job. Never a document that is gone from the list and still in the vault.
+        for (const x of removed.filter((r) => !r.isFolder)) await scope.delRecord(`content.artifact.${x.id}`);
+        await scope.write(next);
+        return jsonCors({ ok: true, count: next.length }, request);
+      }
       await scope.write(next);
       // Delete each removed artifact's per-artifact content record (folders have none).
       await Promise.all(removed.filter((x) => !x.isFolder).map((x) => scope.delRecord(`content.artifact.${x.id}`).catch(() => undefined)));
@@ -817,6 +903,14 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     default:
       return jsonCors({ error: `unknown action "${body.action}"` }, request, 400);
   }
+  };
+  try { return await act(); }
+  catch (e) {
+    // Before deployment every write is strict: say what the vault said, never a bare failure.
+    if (scope.beforeDeployment && e instanceof LibraryWriteError)
+      return jsonCors({ error: e.message, resource: e.resource, scope: scope.ownerKind, owner: scope.owner, upstreamStatus: e.upstreamStatus }, request, [409, 413].includes(e.upstreamStatus) ? e.upstreamStatus : 503);
+    throw e;
+  }
 };
 
 /** The same record write, but THROWING when it does not land — `sync` must say which document stayed behind. */
@@ -906,10 +1000,18 @@ function indexOf(list: LibraryArtifact[]): LibraryArtifact[] {
  *  written. Records first, strictly: a refused record stops the write before the index names it. */
 async function persistIndexOnly(scope: LibraryScope, list: LibraryArtifact[]): Promise<void> {
   const carrying = list.filter((e) => !e.isFolder && typeof e.bytesB64 === 'string');
-  for (let i = 0; i < carrying.length; i += HYDRATE_CONCURRENCY) {
-    await Promise.all(carrying.slice(i, i + HYDRATE_CONCURRENCY).map((e) => writeArtifactRecordStrict(scope, e)));
+  try {
+    for (let i = 0; i < carrying.length; i += HYDRATE_CONCURRENCY) {
+      // allSettled: every write in the group finishes before a failure is acted on, so each can be put back.
+      const done = await Promise.allSettled(carrying.slice(i, i + HYDRATE_CONCURRENCY).map((e) => writeArtifactRecordStrict(scope, e)));
+      const failed = done.find((d): d is PromiseRejectedResult => d.status === 'rejected');
+      if (failed) throw failed.reason;
+    }
+    await scope.write(indexOf(list));
+  } catch (e) {
+    await scope.abandon?.();
+    throw e;
   }
-  await scope.write(indexOf(list));
 }
 
 /** A write past the cap is REFUSED, with the numbers — never trimmed to fit and reported as saved. */
@@ -920,7 +1022,7 @@ function tooMany(have: number, max: number, scope: { ownerKind: AgentKind; owner
 /** The org plane refused an artifact's record: say which one and why, with the plane's own status. */
 function recordRefused(e: unknown, entry: LibraryArtifact, scope: { ownerKind: AgentKind; owner: string }, request: Request): Response {
   if (e instanceof LibraryWriteError) {
-    return jsonCors({ error: `${entry.folder ? `${entry.folder}/` : ''}${entry.name}: ${e.message}`, resource: e.resource, scope: scope.ownerKind, owner: scope.owner, upstreamStatus: e.upstreamStatus }, request, e.upstreamStatus === 403 ? 403 : 503);
+    return jsonCors({ error: `${entry.folder ? `${entry.folder}/` : ''}${entry.name}: ${e.message}`, resource: e.resource, scope: scope.ownerKind, owner: scope.owner, upstreamStatus: e.upstreamStatus }, request, [403, 409, 413].includes(e.upstreamStatus) ? e.upstreamStatus : 503);
   }
   throw e;
 }

@@ -11,6 +11,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useSession } from '../../context/session';
+import { ensurePersonProfile, enablePersonProfile } from '../../home/person-interactions';
+import { PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER } from '../../lib/private-sign-in';
 import { nameLabel, personalAuthOrigin } from '../../lib/domain';
 import { whitelabel } from '../../whitelabel/config';
 
@@ -148,8 +150,24 @@ export function LibrarySection({ orgSa, heldAgent }: {
    *  vault over the stewardship delegation, exactly as its Records page reads it (`home/held-agent-library.ts`). */
   heldAgent?: string;
 }) {
-  const { session, agentAddress, agentName } = useSession();
+  const { session, agentAddress, agentName, reserved } = useSession();
   const token = session?.token ?? '';
+  // Before the account is deployed (Ring 0 spec 472 step 2) this is the same page over the same records. The session's
+  // own permission stands in for the token, and the vault checks it with every request.
+  const own = !orgSa && !heldAgent ? reserved : undefined;
+  const [allowed, setAllowed] = useState<boolean | null>(own ? null : true);
+  const [allowing, setAllowing] = useState(false);
+  useEffect(() => {
+    if (!own) return;
+    let live = true;
+    ensurePersonProfile(own).then((ok) => { if (live) setAllowed(ok); }, () => { if (live) setAllowed(false); });
+    return () => { live = false; };
+  }, [own]);
+  const auth = useMemo((): Record<string, string> => {
+    if (own) return { [PRIVATE_SIGN_IN_HEADER]: PRIVATE_SIGN_IN, 'x-home-agent': own.agent };
+    return { authorization: `Bearer ${token}` };
+  }, [own, token]);
+  const ready = own ? allowed === true : !!token;
   const scopeSa = orgSa ?? heldAgent;
   const scopeQ = scopeSa ? `?org=${scopeSa}` : '';
   const ownerSa = (heldAgent ?? orgSa ?? agentAddress ?? '').toLowerCase();
@@ -201,12 +219,12 @@ export function LibrarySection({ orgSa, heldAgent }: {
 
   const api = useCallback(async (method: 'GET' | 'POST', payload?: unknown) => {
     if (heldAgent && method === 'POST') throw new Error(HELD_READ_ONLY);
-    const r = await fetch(`/connect/library${scopeQ}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: payload ? JSON.stringify(payload) : undefined });
+    const r = await fetch(`/connect/library${scopeQ}`, { method, headers: { ...auth, 'content-type': 'application/json' }, body: payload ? JSON.stringify(payload) : undefined });
     const b = await r.json().catch(() => ({}));
     if (r.status === 403) { const e = new Error(b.error ?? 'forbidden'); (e as { forbidden?: boolean }).forbidden = true; throw e; }
     if (!r.ok) throw new Error(b.error ?? `request failed (${r.status})`);
     return b;
-  }, [token, scopeQ, heldAgent]);
+  }, [auth, scopeQ, heldAgent]);
 
   const load = useCallback(async () => {
     setErr(null);
@@ -232,19 +250,19 @@ export function LibrarySection({ orgSa, heldAgent }: {
     catch (e) { if ((e as { forbidden?: boolean }).forbidden) setForbidden(true); else setErr((e as Error).message); }
     finally { setLoading(false); }
   }, [api, heldAgent, managed.loaded, heldSvc, heldDelegation]);
-  useEffect(() => { if (token) void load(); }, [token, load]);
+  useEffect(() => { if (ready) void load(); }, [ready, load]);
 
   // "Shared with me" — the federated inbound lens, fetched separately from the owned vault list.
   const loadShared = useCallback(async () => {
     setSharedLoading(true);
     try {
       const sep = scopeQ ? '&' : '?';
-      const r = await fetch(`/connect/library${scopeQ}${sep}lens=shared`, { headers: { authorization: `Bearer ${token}` } });
+      const r = await fetch(`/connect/library${scopeQ}${sep}lens=shared`, { headers: auth });
       const b = await r.json().catch(() => ({}));
       setSharedItems(Array.isArray(b.artifacts) ? b.artifacts : []);
     } catch { /* non-fatal */ } finally { setSharedLoading(false); }
-  }, [scopeQ, token]);
-  useEffect(() => { if (token && lens === 'shared') void loadShared(); }, [token, lens, loadShared]);
+  }, [scopeQ, auth]);
+  useEffect(() => { if (ready && lens === 'shared') void loadShared(); }, [ready, lens, loadShared]);
 
   const tree = useMemo(() => buildTree(items), [items]);
   const allFolders = useMemo(() => ['', ...flattenPaths(tree).sort()], [tree]);
@@ -342,7 +360,7 @@ export function LibrarySection({ orgSa, heldAgent }: {
     if (scopeSa) q.set('org', scopeSa);
     q.set('name', a.name);
     if (a.folder) q.set('folder', a.folder);
-    const r = await fetch(`/connect/library?${q.toString()}`, { headers: { authorization: `Bearer ${token}` } });
+    const r = await fetch(`/connect/library?${q.toString()}`, { headers: auth });
     const b = (await r.json().catch(() => ({}))) as { artifacts?: Artifact[]; error?: string };
     if (!r.ok) throw new Error(b.error ?? `read failed (${r.status})`);
     const hit = (b.artifacts ?? []).find((x) => x.id === a.id) ?? (b.artifacts ?? []).find((x) => x.name === a.name && x.folder === a.folder);
@@ -371,6 +389,21 @@ export function LibrarySection({ orgSa, heldAgent }: {
   const title = heldAgent ? (heldClass === 'service' ? 'Service Library' : 'Library') : orgSa ? 'Organization Library' : 'Library';
   // Spec 412 — where the world reads what she made public: her Home's /published, rendered from her agent's public lane.
   const shelfHref = orgSa || heldAgent ? null : '/published';
+
+  if (own && allowed === false) return (
+    <SectionShell wide title="Library">
+      <div style={{ ...cardSty, textAlign: 'center', padding: '2rem' }}>
+        <div style={{ display: 'inline-flex', color: 'var(--color-text-muted)' }}><Icon name="vault" size={28} /></div>
+        <h3 style={{ margin: '.4rem 0' }}>Allow this session to open your vault</h3>
+        <p style={mutedText}>Your documents are kept in your own vault. Confirm once and this session can read and save them until you sign out.</p>
+        {err && <p style={{ ...mutedText, color: 'var(--color-danger, #b42318)' }}>{err}</p>}
+        <button style={btnPrimarySty} disabled={allowing} data-testid="library-allow" onClick={() => {
+          setAllowing(true); setErr(null);
+          enablePersonProfile(own).then(() => setAllowed(true), () => setErr('That did not go through. Nothing was changed. Try again.')).finally(() => setAllowing(false));
+        }}>{allowing ? 'Waiting for you to confirm…' : 'Allow'}</button>
+      </div>
+    </SectionShell>
+  );
 
   if (forbidden) return (
     <SectionShell wide title="Organization Library">

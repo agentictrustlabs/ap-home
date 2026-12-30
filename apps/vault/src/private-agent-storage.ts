@@ -16,7 +16,7 @@ import { appLibrary, permitApp, permittedApps, stopApp } from './person-app-libr
 import { workspaceAuthorization } from '@ap-home/shared/workspace-session';
 import { personHomeOf, reservedAuthorization, reservedHolder, personAskAssignmentReply, personAskAssignmentRequest, personAskProposal,
   type PersonAskAssignmentRequest, type PersonAskAssignmentReply, personProfileAccess, personProfileRequest, type PersonProfileRequest } from '@ap-home/shared/person-access';
-import type { PersonProfileReply } from '@ap-home/shared/person-profile';
+import type { OwnRecordReply, PersonProfileReply } from '@ap-home/shared/person-profile';
 import { accessProfile, validGoogleEnrollment, validProfileAccess, type ProfileEnv } from './person-profile-vault.js';
 import { z } from 'zod';
 import { keccak256, sha256, stringToHex, type Hex } from 'viem';
@@ -383,7 +383,7 @@ export class HomePrivateAgentVault extends WorkerEntrypoint<Env> implements AppP
       return await scoped(this.env, input.owner, input.enrollment).assignment(input);
     } catch { return null; }
   }
-  async profile(raw: PersonProfileRequest): Promise<PersonProfileReply | null> {
+  async profile(raw: PersonProfileRequest): Promise<PersonProfileReply | OwnRecordReply | null> {
     try {
       const input = personProfileRequest.parse(raw);
       return await scoped(this.env, input.owner, input.enrollment).profile(input);

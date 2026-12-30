@@ -79,7 +79,7 @@ function setup(testChain = chainId, tenant = service.ESTATE_ID) {
         ['vault:impact-profile','vault:archetype.assignment'].includes(req.aadContext.resource) && req.aadContext.classification === 'internal';
       // Ring 0 spec 472: a person's ordinary Library records, the same before and after deployment.
       const library = req.aadContext.owner === address && req.aadContext.classification === 'internal' &&
-        /^vault:content\.(catalog(\.root)?|artifact\.[a-z0-9-]+)$/.test(req.aadContext.resource);
+        /^vault:(content\.(catalog(\.root)?|artifact\.[a-z0-9-]+)|memory\.facts|person\.tasks|person\.addressbook|playbook\.drafts)$/.test(req.aadContext.resource);
       if (!keyId || (!privateStorage && !contact && !library)) throw Error('bad context');
       const wrappedDataKey = random(), plaintextDataKey = random();
       wraps.set(wrappedDataKey, { keyId, aad, plaintextDataKey });
@@ -283,7 +283,7 @@ it('permits only the same enrolled agent to read a deployed archive through the 
 const contactRead = { op: 'record.get', recordType: 'impact-profile' } as const;
 const nextContact = (revision = 0) => ({ ...contactRead, op: 'record.put', revision,
   record: { v: 1, contact: { firstName: 'Jules', about: 'New bio' } } } as const);
-const profileResource = personProfileTerms.resource;
+const profileResource = 'vault:impact-profile';
 
 async function profileFixture(t: { onTestFinished(fn: () => void): void }, method: 'email' | 'google' = 'email') {
   const file = new URL('../../agent-runtime/test/private-agent-storage-fixture.ts', import.meta.url);
@@ -480,7 +480,7 @@ it('seals the Google subject, verifies the approved grant and preserves the same
   const read = await f.get();
   expect(read).toEqual({ ok: true, revision: 1, record: nextContact().record });
   const req = f.request(), { grant } = req.authorization;
-  expect(grant).toMatchObject({ method: 'google', controller: null, owner, resource: profileResource });
+  expect(grant).toMatchObject({ method: 'google', controller: null, owner, resources: personProfileTerms.resources });
   expect(f.verify).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'delegation-grant',
     digest: personProfileDigest(grant), wrapper: req.authorization.wrapper }));
   expect(await f.gate.read(delegate, req.enrollment)).toBeNull();
@@ -1075,4 +1075,97 @@ it('carries an app’s ask from the person’s agent to their vault and back: th
   expect(f.library()).toEqual(before);
   expect(await ordinary('library.file.save', { ...at, id: saved.file.id, text: 'edited after deployment' }, ctx)).toMatchObject({ saved: true, file: { id: saved.file.id, version: 3 } });
   expect(f.library().map(r => r.resource)).toEqual(before.map(r => r.resource));
+});
+
+// Ring 0 spec 472 step 2: the person's own ordinary records under the session permission.
+it.each(['email', 'google'] as const)('keeps a %s person’s own ordinary records before deployment, the same rows their deployed account reads', async (method, ) => {
+  const cleanup: Array<() => void> = [];
+  const f = await profileFixture({ onTestFinished: x => cleanup.push(x) }, method);
+  const ask = (command: object) => f.person.interact(command);
+  const get = (recordType: string) => ask({ op: 'record.get', recordType });
+  const put = (recordType: string, revision: number, record: unknown) => ask({ op: 'record.put', recordType, revision, record });
+  // One permission names every one of them, and it is the one the person's key signed.
+  expect(f.approved.grant.resources).toEqual(['vault:impact-profile', 'vault:content.catalog', 'vault:content.artifact.*',
+    'vault:memory.facts', 'vault:person.tasks', 'vault:person.addressbook', 'vault:playbook.drafts']);
+  const note = { id: 'art-a1', version: 1, bytesB64: Buffer.from('Friday planning').toString('base64') };
+  const index = [{ id: 'art-a1', name: 'Friday.md', folder: 'notes', version: 1 }];
+  expect(await get('content.catalog')).toEqual({ ok: true, revision: 0, record: null });
+  expect(await put('content.artifact.art-a1', 0, note)).toEqual({ ok: true, revision: 1 });
+  expect(await put('content.catalog', 0, index)).toEqual({ ok: true, revision: 1 });
+  expect(await get('content.catalog')).toEqual({ ok: true, revision: 1, record: index });
+  expect(await put('memory.facts', 0, { v: 1, entries: [{ id: 'f1', fact: 'I read in the morning' }] })).toEqual({ ok: true, revision: 1 });
+  expect(await put('person.tasks', 0, { v: 1, entries: [] })).toEqual({ ok: true, revision: 1 });
+  // A second device with a stale revision is told so, and nothing changes.
+  expect(await put('content.catalog', 0, [])).toEqual({ ok: false, conflict: true });
+  expect(await put('content.catalog', 1, [...index, { id: 'art-a2', name: 'b.md', folder: 'notes', version: 1 }])).toEqual({ ok: true, revision: 2 });
+  // Removing a document: only a document, and a new one may take its name later.
+  expect(await put('content.artifact.art-a2', 0, { id: 'art-a2', version: 1 })).toEqual({ ok: true, revision: 1 });
+  expect(await put('content.artifact.art-a2', 1, null)).toMatchObject({ ok: true });
+  expect(await get('content.artifact.art-a2')).toEqual({ ok: true, revision: 0, record: null });
+  expect(await put('content.artifact.art-a2', 0, { id: 'art-a2', version: 2 })).toMatchObject({ ok: true });
+  expect(await ask({ op: 'record.put', recordType: 'content.catalog', revision: 2, record: null })).toBeNull();
+  // Every other record stays closed, whatever it is called.
+  for (const recordType of ['relationships.data', 'archetype.assignment', 'security.credentials', 'friend:0xabc', 'content.catalog.root',
+    'content.artifact.', 'content.artifact.a/b', 'person.preferences', 'private-agent:x', 'agent.budget'])
+    expect(await get(recordType)).toBeNull();
+  const rows = () => f.rows().filter(r => r.owner_address === owner).map(r => [r.resource, r.classification, r.rev, r.deleted_at === null]);
+  const before = rows();
+  expect(before.map(r => r[0]).sort()).toEqual(['vault:content.artifact.art-a1', 'vault:content.artifact.art-a2', 'vault:content.catalog',
+    'vault:memory.facts', 'vault:person.tasks']);
+  expect(before.every(r => r[1] === 'internal')).toBe(true);
+  expect(JSON.stringify(f.rows())).not.toContain('Friday');
+
+  // The account is deployed. This path closes, and the ordinary vault opens the same rows with the same key.
+  f.checks.deployed = true;
+  expect(await get('content.catalog')).toBeNull();
+  expect(await put('memory.facts', 1, { v: 1, entries: [] })).toBeNull();
+  expect(rows()).toEqual(before);
+  expect((await f.standard.read({ owner, resource: 'vault:content.artifact.art-a1' }))?.data).toEqual(note);
+  expect((await f.standard.read({ owner, resource: 'vault:memory.facts' }))?.data).toMatchObject({ entries: [{ fact: 'I read in the morning' }] });
+  await f.standard.write({ owner, resource: 'vault:content.artifact.art-a1', data: { ...note, version: 2 } });
+  expect(rows().map(r => r[0])).toEqual(before.map(r => r[0]));
+  expect([...f.keys.keys()]).toEqual(['vault-kek:' + owner]);
+  cleanup.forEach(x => x());
+});
+
+it('stops the person’s own records with the session permission, at once, and never without it', async t => {
+  const f = await profileFixture(t);
+  const get = () => f.person.interact({ op: 'record.get', recordType: 'memory.facts' });
+  const put = (revision: number) => f.person.interact({ op: 'record.put', recordType: 'memory.facts', revision, record: { v: 1, entries: [] } });
+  expect(await put(0)).toEqual({ ok: true, revision: 1 });
+  const request = f.request();
+  // The chain cannot be read, or the signature no longer checks: nothing, in either direction.
+  f.checks.deny = true;
+  expect(await get()).toBeNull();
+  expect(await put(1)).toBeNull();
+  f.checks.deny = false;
+  // The same signed permission cannot reach a record it does not name, another person, or outlive its window.
+  for (const change of [
+    { command: { op: 'record.get', recordType: 'relationships.data' } },
+    { owner: reservedTerms.issuer },
+    { authorization: { ...request.authorization, grant: { ...request.authorization.grant, resources: ['vault:impact-profile', 'vault:*'] } } },
+    { expires: request.expires + 1 },
+  ]) expect(await f.gate.profile({ ...request, ...change } as PersonProfileRequest)).toBeNull();
+  // Turned off: the next request is refused, and the record is as it was.
+  expect(await f.person.interact({ op: 'profile.disable' })).toMatchObject({ enabled: false });
+  expect(await get()).toBeNull();
+  expect(await put(1)).toBeNull();
+  expect((await f.standard.read({ owner, resource: 'vault:memory.facts' }))?.data).toEqual({ v: 1, entries: [] });
+});
+
+it('lets an app go on after the person removed one of its documents in their Home', async t => {
+  const f = await libraryFixture(t, Object.values(privateSignInHomes)[0]!), ref = (await f.allow())!;
+  const one = await f.doc('art-one', 'kept');
+  expect(await f.ask(ref, { op: 'save', base: -1, ...one })).toEqual({ op: 'save' });
+  // What Home's own removal leaves: the index without the entry, and the document's row marked removed.
+  await f.ordinary.write({ owner, resource: 'vault:content.catalog', data: [] });
+  f.sqlite.prepare("UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP, rev=rev+1 WHERE owner_address=? AND resource='vault:content.artifact.art-one'").run(owner);
+  expect(await f.ask(ref, { op: 'read', ids: ['art-one'] })).toEqual({ op: 'read', base: 1, entries: [], documents: {} });
+  const again = await f.doc('art-one', 'written again');
+  expect(await f.ask(ref, { op: 'save', base: 1, ...again })).toEqual({ op: 'save' });
+  expect(await f.ask(ref, { op: 'read', ids: ['art-one'] })).toEqual({ op: 'read', base: 2, entries: [again.entry], documents: { 'art-one': again.document } });
+  expect((await f.ordinary.read({ owner, resource: 'vault:content.artifact.art-one' }))?.data).toEqual(again.document);
+  // A removed index is still the ordinary path's alone.
+  f.sqlite.prepare("UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE owner_address=? AND resource='vault:content.catalog'").run(owner);
+  expect(await f.ask(ref, { op: 'read', ids: [] })).toEqual({ refused: 'unavailable' });
 });

@@ -170,7 +170,8 @@ type PersonalSection = Exclude<PrivateRecordKind, 'profile' | 'credential' | 'se
 export function withPersonalSection(section: PersonalSection, Connected: ComponentType) {
   return function SessionPage() {
     const { reserved } = useSession();
-    if (!reserved) return <Connected />;
+    // The Library is the same page over the same records before deployment (Ring 0 spec 472 step 2).
+    if (!reserved || section === 'note') return <Connected />;
     const { agent } = reserved;
     return <div className="person-records">
       {section === 'search' || section === 'records'

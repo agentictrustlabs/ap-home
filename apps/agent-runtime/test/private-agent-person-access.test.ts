@@ -43,7 +43,7 @@ it('enforces the reviewed resource, service, session, subject and key before any
   expect(await interact(get)).toBeNull();
   const { approve, grant, digest } = await f.review();
   expect(grant).toMatchObject({ owner: f.actor, method: 'email', operations: ['record.get','record.put'],
-    noSubdelegation: true, resource: 'vault:impact-profile', kmsKeyRef: 'akcs:vault-kek:' + f.actor });
+    noSubdelegation: true, resources: ['vault:impact-profile', 'vault:content.catalog', 'vault:content.artifact.*', 'vault:memory.facts', 'vault:person.tasks', 'vault:person.addressbook', 'vault:playbook.drafts'], kmsKeyRef: 'akcs:vault-kek:' + f.actor });
   expect(personProfileDigest(grant)).toBe(digest);
   expect(grant.expires - grant.created).toBeLessThanOrEqual(900);
   expect(JSON.stringify(grant)).not.toContain(f.user.input.session);
@@ -110,7 +110,7 @@ it('checks expiration, sign-out, deployment and sealed access on each use', asyn
   f.state.deployed = false;
   const [key, saved] = [...f.rows].find(([,row]) => 'wrapper' in row)!;
   const access = personProfileAccess.parse(saved);
-  for (const fields of [{ nonce: random() }, { owner: f.owner }, { sessionId: random() }, { resource: 'vault:*' }]) {
+  for (const fields of [{ nonce: random() }, { owner: f.owner }, { sessionId: random() }, { resources: ['vault:*'] }, { resources: ['vault:impact-profile'] }]) {
     f.rows.set(key, { ...access, grant: { ...access.grant, ...fields } });
     expect(await interact(get)).toBeNull();
   }
@@ -136,7 +136,7 @@ it('keeps the email signing intent constrained and catches wrong replies and doc
   const intent = { kind: 'profile', agent: f.actor, grant } as const;
   expect(messageFor(subject, intent, grant.created)).toBe(digest);
   for (const patch of [{ method: 'passkey' }, { owner: f.owner }, { delegate: f.owner }, { chainId: 1 },
-    { audience: 'other' }, { resource: 'vault:*' }, { operations: ['record.put'] }, { noSubdelegation: false },
+    { audience: 'other' }, { resources: ['vault:*'] }, { resources: ['vault:impact-profile'] }, { operations: ['record.put'] }, { noSubdelegation: false },
     { kmsKeyRef: 'akcs:vault-kek:' + f.owner }, { expires: grant.created + 901 }]) {
     expect(() => messageFor(subject, { ...intent, grant: { ...grant, ...patch } } as typeof intent, grant.created)).toThrow();
   }
@@ -229,7 +229,7 @@ it.for(['email', 'google'] as const)('opens only the exact %s session grant and 
   expect(f.profile).not.toHaveBeenCalled();
   const [key, saved] = [...f.rows].find(([,row]) => 'wrapper' in row)!;
   const { grant } = personProfileAccess.parse(saved);
-  expect(grant).toMatchObject({ method, owner: f.actor, noSubdelegation: true, resource: 'vault:impact-profile',
+  expect(grant).toMatchObject({ method, owner: f.actor, noSubdelegation: true, resources: ['vault:impact-profile', 'vault:content.catalog', 'vault:content.artifact.*', 'vault:memory.facts', 'vault:person.tasks', 'vault:person.addressbook', 'vault:playbook.drafts'],
     operations: ['record.get','record.put'], kmsKeyRef: 'akcs:vault-kek:' + f.actor });
   expect(await interact(get)).toEqual({ ok: true, revision: 0, record: null });
   expect(await interact(put)).toEqual({ ok: true, revision: 1 });
