@@ -7,7 +7,8 @@ import { accountDigest } from '@agenticprimitives/verifiable-credentials/account
 import {
   addr, descriptor, privateRecord, privateRecordId, checkedPrivateRecordReply, command, privateRecordCommand, privateRecordReply, reply, summary,
 } from './private-agent.js';
-import { checkedPersonProfileReply, personProfileCommand, personProfileReply } from './person-profile.js';
+import type { OwnRecordCommand, PersonProfileCommand } from './person-profile.js';
+import { checkedOwnRecordReply, checkedPersonProfileReply, isOwnRecord, OWN_RECORDS, ownRecordCommand, ownRecordReply, personProfileCommand, personProfileReply } from './person-profile.js';
 
 const hash = z.string().regex(/^0x(?!0{64}$)[a-f0-9]{64}$/).transform(x => x as Hex);
 const signature = z.string().max(4098).regex(/^0x(?:[a-f0-9]{2})+$/).transform(x => x as Hex);
@@ -39,13 +40,21 @@ export const personHomeAt = (iss: string | undefined, chainId: number): PersonHo
 export const personHomeOf = (env: { ESTATE_ID?: string; CHAIN_ID?: string }): PersonHome | null =>
   PERSON_HOMES.find(h => h.estate === env.ESTATE_ID && String(h.chainId) === env.CHAIN_ID) ?? null;
 
+// Ring 0 spec 472 step 2. One permission per session for the person's own ordinary records: the profile, and the
+// records `OWN_RECORDS` names. Each is the same record after deployment.
 export const personProfileTerms = Object.freeze({
-  profile: 'ap-person-profile-v1', resource: 'vault:impact-profile',
+  profile: 'ap-person-records-v1', resources: ['vault:impact-profile', ...OWN_RECORDS.map(r => `vault:${r}` as const)],
   audience: 'urn:mcp:server:person', noSubdelegation: true,
-  disclosure: 'owner-profile-in-current-and-deployed-home-v1',
+  disclosure: 'owner-records-in-current-and-deployed-home-v1',
 } as const);
+/** Whether the permission's own list names this record. */
+export const grantCovers = (resources: readonly string[], recordType: string): boolean => {
+  const name = `vault:${recordType}`;
+  return resources.some(r => r.endsWith('.*') ? name.startsWith(r.slice(0, -1)) && name.length > r.length - 1 : r === name);
+};
 export const personProfileGrant = z.strictObject({
-  profile: z.literal(personProfileTerms.profile), resource: z.literal(personProfileTerms.resource),
+  profile: z.literal(personProfileTerms.profile),
+  resources: z.array(z.string().max(60)).refine(r => JSON.stringify(r) === JSON.stringify(personProfileTerms.resources)),
   audience: z.literal(personProfileTerms.audience), delegate: addr,
   disclosure: z.literal(personProfileTerms.disclosure), noSubdelegation: z.literal(true),
   operations: z.array(z.enum(['record.get', 'record.put'])).length(2)
@@ -57,14 +66,14 @@ export const personProfileGrant = z.strictObject({
   g.kmsKeyRef === 'akcs:vault-kek:' + g.owner && g.owner !== g.delegate && g.expires > g.created && g.expires <= g.created + 900);
 export type PersonProfileGrant = z.infer<typeof personProfileGrant>;
 export function personProfileDigest(grant: PersonProfileGrant): Hex {
-  return accountDigest({ domain: 'ap-person-profile-grant-v1', grant: personProfileGrant.parse(grant) });
+  return accountDigest({ domain: 'ap-person-records-grant-v1', grant: personProfileGrant.parse(grant) });
 }
 export const personProfileAccess = z.strictObject({
   grant: personProfileGrant, wrapper: z.string().max(16386).regex(/^0x(?:[0-9a-f]{2})+$/).transform(x => x as Hex),
 });
 export type PersonProfileAccess = z.infer<typeof personProfileAccess>;
 export const personProfileRequest = z.strictObject({
-  owner: addr, enrollment: hash, expires: time, command: personProfileCommand, authorization: personProfileAccess,
+  owner: addr, enrollment: hash, expires: time, command: z.union([personProfileCommand, ownRecordCommand]), authorization: personProfileAccess,
 }).refine(q => q.owner === q.authorization.grant.owner && q.enrollment === q.authorization.grant.enrollment &&
   q.expires === q.authorization.grant.expires);
 export type PersonProfileRequest = z.infer<typeof personProfileRequest>;
@@ -180,7 +189,7 @@ const personalGrant = command.refine((c): c is Extract<z.infer<typeof command>, 
 const personalGrantReply = reply.refine((r): r is Extract<z.infer<typeof reply>, { action: typeof actions[number] }> =>
   r.action === 'delegate' || r.action === 'withdraw' || r.action === 'read');
 export const personCommand = z.union([
-  memberCommand, enrollCommand, askGateCommand, personProfileCommand,
+  memberCommand, enrollCommand, askGateCommand, personProfileCommand, ownRecordCommand,
   z.strictObject({ op: z.literal('profile.status') }),
   z.strictObject({ op: z.literal('profile.open') }),
   z.strictObject({ op: z.literal('profile.prepare') }),
@@ -197,7 +206,7 @@ const status = z.strictObject({
   (!r.manual || (r.op === 'profile.status' && !r.enabled)) &&
   (r.op === 'profile.status' || r.enabled === (r.op === 'profile.enable' || r.op === 'profile.open')));
 export const personReply = z.union([
-  memberReply, enrollReply, askGateReply, personProfileReply, status,
+  memberReply, enrollReply, askGateReply, personProfileReply, ownRecordReply, status,
   z.strictObject({ op: z.literal('profile.prepare'), grant: personProfileGrant, digest: hash })
     .refine(r => personProfileDigest(r.grant) === r.digest),
   z.strictObject({ op: z.literal('personal.record'), result: privateRecordReply }),
@@ -209,7 +218,7 @@ export function checkedPersonReply(cmd: PersonCommand, input: unknown): PersonRe
   const parsed = personReply.safeParse(input);
   if (!parsed.success) return null;
   const r = parsed.data;
-  if (cmd.op === 'record.get' || cmd.op === 'record.put') return checkedPersonProfileReply(cmd, r);
+  if (cmd.op === 'record.get' || cmd.op === 'record.put') return isOwnRecord(cmd) ? checkedOwnRecordReply(cmd as OwnRecordCommand, input) : checkedPersonProfileReply(cmd as PersonProfileCommand, r);
   if (!('op' in r) || cmd.op !== r.op) return null;
   if (r.op === 'personal.record') return cmd.op === r.op && checkedPrivateRecordReply(cmd.command, r.result) ? r : null;
   if (r.op === 'personal.grant') {

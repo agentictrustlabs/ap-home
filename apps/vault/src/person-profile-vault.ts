@@ -7,8 +7,8 @@ import { akcsVaultKeyRef } from '@agenticprimitives/key-custody';
 import { openEnvelope, sealEnvelope, type DekWrapper } from '@agenticprimitives/vault';
 import { accountDigest } from '@agenticprimitives/verifiable-credentials/account';
 import { enrolled } from '@ap-home/shared/private-agent';
-import { personHomeOf, type PersonHome, personProfileDigest, personProfileTerms, type PersonProfileAccess, type PersonProfileRequest } from '@ap-home/shared/person-access';
-import { personProfile, personProfileContactKeys, personProfileLocationKeys, type PersonProfile, type PersonProfileReply } from '@ap-home/shared/person-profile';
+import { grantCovers, personHomeOf, type PersonHome, personProfileDigest, type PersonProfileAccess, type PersonProfileRequest } from '@ap-home/shared/person-access';
+import { isOwnRecord, personProfile, personProfileContactKeys, personProfileLocationKeys, type OwnRecordCommand, type OwnRecordReply, type PersonProfile, type PersonProfileCommand, type PersonProfileReply } from '@ap-home/shared/person-profile';
 import { getVaultObjectRowAny, type VaultObjectRow } from './db.js';
 
 type Enrollment = z.infer<typeof enrolled>;
@@ -19,7 +19,7 @@ export type ProfileEnv = {
     verify(input: { plan: Enrollment['plan']; purpose: 'delegation-grant'; digest: Hex; wrapper: Hex }): Promise<boolean>;
   };
 };
-const resource = personProfileTerms.resource;
+const resource = 'vault:impact-profile';
 const classification = 'internal';
 const now = () => Math.floor(Date.now() / 1000);
 type RecordData = Record<string, unknown>;
@@ -98,13 +98,14 @@ async function open(row: VaultObjectRow, owner: Hex, wrapper: DekWrapper) {
 }
 
 export async function accessProfile(env: ProfileEnv, input: PersonProfileRequest,
-  wrapper: DekWrapper, pin: Enrollment): Promise<PersonProfileReply | null> {
-  const { owner, command, enrollment, authorization } = input;
+  wrapper: DekWrapper, pin: Enrollment): Promise<PersonProfileReply | OwnRecordReply | null> {
+  const { owner, enrollment, authorization } = input;
+  const any = input.command as PersonProfileCommand | OwnRecordCommand;
   const { grant, wrapper: proof } = authorization;
   const reader = env.PRIVATE_AGENT_ACCOUNT;
   if (!reader || !validProfileAccess(env, owner, authorization) || accountDigest(pin) !== enrollment ||
       pin.method !== grant.method || pin.plan.address !== owner || pin.plan.chainId !== grant.chainId ||
-      grant.resource !== 'vault:' + command.recordType || !grant.operations.includes(command.op)) return null;
+      !grantCovers(grant.resources, any.recordType) || !grant.operations.includes(any.op)) return null;
   if (grant.method === 'google' && !validGoogleEnrollment(pin, personHomeOf(env))) return null;
   if (grant.method === 'email' && (!pin.custody || !('hash' in pin.custody) || pin.subject !== accountDigest({ iss: grant.iss,
     aud: 'demo-sso', chainId: grant.chainId, method: grant.method, hash: pin.custody.hash }))) return null;
@@ -124,6 +125,8 @@ export async function accessProfile(env: ProfileEnv, input: PersonProfileRequest
     reader.verify({ plan: pin.plan, digest: personProfileDigest(grant), wrapper: proof, purpose: 'delegation-grant' }),
   ]);
   if (state !== 'undeployed' || verified !== true || !validProfileAccess(env, owner, authorization)) return null;
+  if (isOwnRecord(input.command)) return ownRecord(env, owner, input.command as OwnRecordCommand, wrapper, { sql, args }, current, () => reader.state(owner));
+  const command = input.command as PersonProfileCommand;
   const row = await getVaultObjectRowAny(env.DB, owner, resource);
   const previous = row ? await open(row, owner, wrapper) : null;
   const revision = row ? row.rev + 1 : 0;
@@ -156,4 +159,61 @@ export async function accessProfile(env: ProfileEnv, input: PersonProfileRequest
       saved.ciphertext_b64 !== ciphertext || saved.wrapped_dek_b64 !== wrapped || saved.crypto_meta !== meta ||
       !await current()) return null;
   return { ok: true, revision: revision + 1 };
+}
+
+// Ring 0 spec 472 step 2. One of the person's own ordinary records, under the same permission and the same guard as
+// the profile. The row is the one their deployed account reads: plain owner, `vault:<recordType>`, class `internal`.
+// A tombstone is an answer ("none"), and a new write over one continues its revisions, as the ordinary store does.
+async function ownRecord(env: ProfileEnv, owner: Hex, command: OwnRecordCommand, wrapper: DekWrapper,
+  guard: { sql: string; args: unknown[] }, current: () => Promise<boolean>,
+  state: () => Promise<'undeployed' | 'deployed' | 'unavailable'>): Promise<OwnRecordReply | null> {
+  const name = 'vault:' + command.recordType, { sql, args } = guard;
+  const row = await getVaultObjectRowAny(env.DB, owner, name);
+  if (row && (row.owner_address !== owner || row.resource !== name || row.classification !== classification ||
+      !Number.isSafeInteger(row.rev) || row.rev < 0 || row.rev > 2147483646)) throw Error('record_row_invalid');
+  const live = !!row && row.deleted_at === null, revision = row ? row.rev + 1 : 0;
+  if (command.op === 'record.get') {
+    let record: unknown = null;
+    if (live) {
+      const crypto = JSON.parse(row.crypto_meta);
+      if (crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || typeof crypto.dekKid !== 'string' ||
+          !crypto.dekKid || !/^[1-9][0-9]*$/.test(crypto.keyVersion)) throw Error('record_envelope_invalid');
+      record = await openEnvelope({ envelope: { owner, resource: name, classification, crypto }, wrapper,
+        ciphertext: new Uint8Array(Buffer.from(row.ciphertext_b64, 'base64')),
+        wrappedDek: new Uint8Array(Buffer.from(row.wrapped_dek_b64, 'base64')) });
+      if (record === null || typeof record !== 'object') throw Error('record_body_invalid');
+    }
+    if (await state() !== 'undeployed' || !await current()) return null;
+    return record === null ? { ok: true, revision: 0, record: null } : { ok: true, revision, record };
+  }
+  // The revision a caller names for a record that is absent or removed is 0.
+  if (command.revision !== (live ? revision : 0)) return { ok: false, conflict: true };
+  let written;
+  if (command.record === null) {
+    written = await env.DB.prepare(`UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP, rev=rev+1
+      WHERE owner_address=? AND resource=? AND classification=? AND rev=? AND deleted_at IS NULL AND ${sql}`)
+      .bind(owner, name, classification, revision - 1, ...args).run();
+    if (written.meta?.changes !== 1) return await current() ? { ok: false, conflict: true } : null;
+    return await current() ? { ok: true, revision: command.revision + 1 } : null;
+  }
+  const sealed = await sealEnvelope({ owner, resource: name, classification, data: command.record, wrapper });
+  if (!sealed.wrappedDek.length || !sealed.envelope.crypto.dekKid || await state() !== 'undeployed') return null;
+  const ciphertext = Buffer.from(sealed.ciphertext).toString('base64');
+  const wrapped = Buffer.from(sealed.wrappedDek).toString('base64');
+  const meta = JSON.stringify(sealed.envelope.crypto);
+  written = !row
+    ? await env.DB.prepare(`INSERT INTO vault_objects
+        (owner_address, resource, classification, ciphertext_b64, wrapped_dek_b64, crypto_meta, rev)
+        SELECT ?, ?, ?, ?, ?, ?, 0 WHERE ${sql} ON CONFLICT(owner_address, resource) DO NOTHING`)
+      .bind(owner, name, classification, ciphertext, wrapped, meta, ...args).run()
+    : await env.DB.prepare(`UPDATE vault_objects SET ciphertext_b64=?, wrapped_dek_b64=?, crypto_meta=?,
+        rev=rev+1, deleted_at=NULL, updated_at=CURRENT_TIMESTAMP
+        WHERE owner_address=? AND resource=? AND classification=? AND rev=? AND ${sql}`)
+      .bind(ciphertext, wrapped, meta, owner, name, classification, row.rev, ...args).run();
+  if (written.meta?.changes !== 1) return await current() ? { ok: false, conflict: true } : null;
+  const saved = await getVaultObjectRowAny(env.DB, owner, name);
+  if (!saved || saved.deleted_at !== null || saved.ciphertext_b64 !== ciphertext || saved.wrapped_dek_b64 !== wrapped ||
+      saved.crypto_meta !== meta || !await current()) return null;
+  // What the next write must name: this row's revision as a reader sees it.
+  return { ok: true, revision: saved.rev + 1 };
 }

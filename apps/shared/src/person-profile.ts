@@ -35,6 +35,43 @@ export const personProfileReply = z.union([
   z.strictObject({ ok: z.literal(true), revision, record: personProfile }),
   z.strictObject({ ok: z.literal(true), revision }),
 ]);
+// Ring 0 spec 472 step 2. The person's own ordinary records that a session permission covers before deployment, besides
+// the profile: the Library's index and documents, remembered facts, and the spec 473 lists. The same keys, the same
+// bodies and the same owner as after deployment. Nothing here is a name that exists only before deployment.
+export const OWN_RECORDS = ['content.catalog', 'content.artifact.*', 'memory.facts', 'person.tasks', 'person.addressbook', 'playbook.drafts'] as const;
+export const ownRecordType = z.string().max(120)
+  .regex(/^(?:content\.catalog|content\.artifact\.[A-Za-z0-9][A-Za-z0-9_-]{0,79}|memory\.facts|person\.tasks|person\.addressbook|playbook\.drafts)$/);
+/** Under the size one request to a person's agent may be (agent-runtime person-interactions). */
+export const OWN_RECORD_MAX = 300_000;
+const json: z.ZodType<unknown> = z.unknown().refine(v => {
+  if (v === null || typeof v !== 'object') return false;
+  try { return JSON.stringify(v).length <= OWN_RECORD_MAX; } catch { return false; }
+});
+/** A put with no record removes it. Only a Library document can be removed; an index or a list is emptied by writing it. */
+export const ownRecordCommand = z.union([
+  z.strictObject({ op: z.literal('record.get'), recordType: ownRecordType }),
+  z.strictObject({ op: z.literal('record.put'), recordType: ownRecordType, record: json, revision: z.int().nonnegative().max(2147483646) }),
+  z.strictObject({ op: z.literal('record.put'), recordType: ownRecordType.refine(t => t.startsWith('content.artifact.')), record: z.null(),
+    revision: z.int().positive().max(2147483646) }),
+]);
+export type OwnRecordCommand = z.infer<typeof ownRecordCommand>;
+export const ownRecordReply = z.union([
+  z.strictObject({ ok: z.literal(true), revision: z.literal(0), record: z.null() }),
+  z.strictObject({ ok: z.literal(true), revision, record: json }),
+  z.strictObject({ ok: z.literal(true), revision }),
+  // The revision the caller named is not the one the vault holds: read again, then decide.
+  z.strictObject({ ok: z.literal(false), conflict: z.literal(true) }),
+]);
+export type OwnRecordReply = z.infer<typeof ownRecordReply>;
+export function checkedOwnRecordReply(command: OwnRecordCommand, input: unknown): OwnRecordReply | null {
+  const parsed = ownRecordReply.safeParse(input);
+  if (!parsed.success) return null;
+  const reply = parsed.data;
+  if (command.op === 'record.get') return reply.ok && 'record' in reply ? reply : null;
+  if (!reply.ok) return reply;
+  return !('record' in reply) && reply.revision > command.revision ? reply : null;
+}
+export const isOwnRecord = (c: { recordType: string }): boolean => c.recordType !== 'impact-profile';
 export type PersonProfile = z.infer<typeof personProfile>;
 export type PersonProfileContact = z.infer<typeof personProfileContact>;
 export type PersonProfileCommand = z.infer<typeof personProfileCommand>;

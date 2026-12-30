@@ -13,7 +13,7 @@ import {
   personHomeAt, checkedPersonReply, personInteraction, personProfileAccess, personProfileDigest, personProfileGrant, personProfileTerms,
   type PersonAccessGate, type PersonProfileRequest, type PersonAskAssignmentRequest, type PersonAskAssignmentReply,
 } from '@ap-home/shared/person-access';
-import type { PersonProfileReply } from '@ap-home/shared/person-profile';
+import type { OwnRecordReply, PersonProfileReply } from '@ap-home/shared/person-profile';
 import { custodyDigest, emailCustody, type CustodySubject } from './private-agent-principal.js';
 import { privateMember, heldMember } from './private-agent-member.js';
 import { askRequestRef, privateAgentAsk } from './private-agent-ask.js';
@@ -71,7 +71,7 @@ export interface PrivateAgentPorts {
     readWorkspace?(owner: Hex, id: Hex, enrollment: Hex): Promise<{ authorization: unknown; enrollment: unknown } | null>;
     // Separate from the immutable plans and grants. No caller-selected paths.
     assignment?(input: PersonAskAssignmentRequest): Promise<PersonAskAssignmentReply | null>;
-    profile?(input: PersonProfileRequest): Promise<PersonProfileReply | null>;
+    profile?(input: PersonProfileRequest): Promise<PersonProfileReply | OwnRecordReply | null>;
     personal?(owner: Hex, enrollment: Hex, expires: number, cmd: PrivateRecordCommand): Promise<PrivateRecordReply | null>;
   } & Partial<AppPermissions>;
   /** The resource independently enforces its own active consent and entitlement. */
