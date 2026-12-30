@@ -405,6 +405,21 @@ export async function listFactsOrWhy(session: { token: string }): Promise<{ ok: 
   const out = (await postA2a('/a2a/harness/memory', { session: session.token })) as { ok?: boolean; entries?: RememberedFact[]; error?: string; detail?: string };
   return out.ok ? { ok: true, entries: out.entries ?? [] } : { ok: false, error: out.detail ?? out.error ?? 'memory could not be read' };
 }
+/** Keep one fact the person typed on the Memory page: the same record their agent reads. */
+export async function rememberFactNow(session: { token: string }, fact: string): Promise<{ ok: true; entries: RememberedFact[] } | { ok: false; error: string }> {
+  const out = (await postA2a('/a2a/harness/memory/remember', { session: session.token, fact })) as { ok?: boolean; entries?: RememberedFact[]; error?: string };
+  return out.ok ? { ok: true, entries: out.entries ?? [] } : { ok: false, error: out.error ?? 'the fact could not be kept' };
+}
+/** Before the account is deployed (Ring 0 spec 472 step 2): the same record, under the session's own permission. */
+export async function ownMemory(agent: string, op: 'list' | 'remember' | 'forget', body: object = {}): Promise<{ ok: true; entries: RememberedFact[] } | { ok: false; error: string }> {
+  const r = await fetch(`/a2a/interactions/${agent}/memory.${op}`, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    headers: { 'content-type': 'application/json', 'x-home-private': 'reserved-v1', 'x-home-agent': agent }, body: JSON.stringify(body),
+  }).catch(() => null);
+  if (!r?.ok) return { ok: false, error: 'Your vault did not answer. Reload to see what was kept, then try again.' };
+  const out = (await r.json().catch(() => null)) as { ok?: boolean; entries?: RememberedFact[]; error?: string } | null;
+  return out?.ok ? { ok: true, entries: out.entries ?? [] } : { ok: false, error: out?.error ?? 'the fact could not be kept' };
+}
 /** Forget one remembered fact; a receipt that cited it keeps its citation. */
 export async function forgetFact(session: { token: string }, id: string): Promise<{ ok: true; entries: RememberedFact[] } | { ok: false; error: string }> {
   const out = (await postA2a('/a2a/harness/memory/forget', { session: session.token, id })) as { ok?: boolean; entries?: RememberedFact[]; error?: string };
