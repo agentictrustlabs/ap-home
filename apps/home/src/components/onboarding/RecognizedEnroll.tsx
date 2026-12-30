@@ -772,7 +772,7 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
           // this person learns is the reason they exist, and one that cannot remember is a name with
           // nothing behind it.
           setGrantProgress({ step: 2, total: 2, label: 'Giving them somewhere to remember…' });
-          const bound = await activateVaultIfNeeded(personAgent, viaLower as Via, auth);
+          const bound = await activateVaultIfNeeded(personAgent, viaLower as Via, auth, 'caller');
           if (!bound.ok) return fail(bound.error);
           const delivery = await activateInboxDeliveryIfNeeded(personAgent, viaLower as Via, auth);
           if (!delivery.ok) console.warn('[person-create] delivery grant not provisioned:', delivery.error);
@@ -870,7 +870,7 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
             : undefined;
         if (freshTeamAgent) {
           setGrantProgress({ step: 2, total: 2, label: 'Enabling the team’s storage…' });
-          const bound = await activateVaultIfNeeded(freshTeamAgent, viaLower as Via, auth);
+          const bound = await activateVaultIfNeeded(freshTeamAgent, viaLower as Via, auth, 'caller');
           if (!bound.ok) return fail(bound.error);
           const delivery = await activateInboxDeliveryIfNeeded(freshTeamAgent, viaLower as Via, auth);
           if (!delivery.ok) console.warn('[team-create] delivery grant not provisioned:', delivery.error);

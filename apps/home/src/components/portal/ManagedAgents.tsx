@@ -245,7 +245,7 @@ export async function enableAgentPlanes(agent: string, via: string, token: strin
   const v = via.toLowerCase() as Via;
   const a = agent as `0x${string}`;
   onStep?.('Enabling storage…');
-  const bound = await activateVaultIfNeeded(a, v, { token });
+  const bound = await activateVaultIfNeeded(a, v, { token }, 'caller');
   if (!bound.ok) return { ok: false, error: `vault key: ${bound.error}` };
   const grant = await activateInboxDeliveryIfNeeded(a, v, { token });
   if (!grant.ok) return { ok: false, error: `delivery grant: ${grant.error}` };

@@ -946,7 +946,7 @@ export async function createOrganization(
   // channels page remains the recovery path.
   try {
     say?.({ step: 3, total: 5, label: 'Opening its private records…', hint: 'The listing will live here — Gather27 only gets a read grant.' });
-    const bound = await activateVaultIfNeeded(x.childAgent, via, auth);
+    const bound = await activateVaultIfNeeded(x.childAgent, via, auth, 'caller');
     if (!bound.ok) throw new Error(bound.error);
     const stewardship = x.stewardshipDelegation;
     await seedNewOrganization({
@@ -1156,7 +1156,7 @@ export async function createGovernedWorkspace(
   // The realm is USABLE from the first approval or it is not created: the same storage trio org-create runs —
   // vault binding is REQUIRED (every ws-* write gates on it), delivery + interactions are best-effort like everywhere.
   step(4, 'Enabling workspace storage…');
-  const bound = await activateVaultIfNeeded(ws, via, auth);
+  const bound = await activateVaultIfNeeded(ws, via, auth, 'caller');
   if (!bound.ok) return { ok: false, error: bound.error };
   const delivery = await activateInboxDeliveryIfNeeded(ws, via, auth);
   if (!delivery.ok) console.warn('[workspace-create] delivery grant not provisioned:', delivery.error);
@@ -1732,6 +1732,8 @@ export async function activateVault(
   owner: Address,
   via: Via = 'passkey',
   auth?: Auth,
+  // A setup step that awaits delivery must own it to avoid requesting two signatures.
+  delivery: 'background' | 'caller' = 'background',
 ): Promise<Result<{ kmsKeyRef: string }>> {
   try {
     const infoRead = fetch(`/mcp-bind/custody/vault-key/server-info?owner=${owner.toLowerCase()}`).then((r) => r.json());
@@ -1788,7 +1790,7 @@ export async function activateVault(
     // idempotent, and INERT until DELIVERY_SERVICE_SA is provisioned (so no extra device prompt today).
     // UX follow-up when provisioned: BATCH this signature with the vault-key authorization above rather
     // than a second consecutive prompt (feedback_value_steps_not_signatures / minimal device prompts).
-    if (bound.ok) void activateInboxDeliveryIfNeeded(owner, via, auth);
+    if (bound.ok && delivery === 'background') void activateInboxDeliveryIfNeeded(owner, via, auth);
     return bound;
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'vault activation failed' };
@@ -1814,6 +1816,8 @@ export async function activateVaultIfNeeded(
   owner: Address,
   via: Via = 'passkey',
   auth?: Auth,
+  // A setup step that awaits delivery must own it to avoid requesting two signatures.
+  delivery: 'background' | 'caller' = 'background',
 ): Promise<Result<{ kmsKeyRef?: string; skipped?: boolean }>> {
   // Skip ONLY when the owner has a live binding that covers the `vault:*` namespace. A STALE binding (one
   // created before the namespace default — its allowedResources lacks `vault:*`) would let the member's app
@@ -1829,10 +1833,10 @@ export async function activateVaultIfNeeded(
   if (status.bound === true && coversNamespace) {
     // Already-bound members (incl. those who predate the inbox-delivery grant) still get it provisioned —
     // idempotent + inert until DELIVERY_SERVICE_SA exists.
-    void activateInboxDeliveryIfNeeded(owner, via, auth);
+    if (delivery === 'background') void activateInboxDeliveryIfNeeded(owner, via, auth);
     return { ok: true, skipped: true };
   }
-  return activateVault(owner, via, auth);
+  return activateVault(owner, via, auth, delivery);
 }
 
 /**
