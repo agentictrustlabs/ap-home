@@ -63,9 +63,11 @@ export async function appLibrary(env: ProfileEnv, home: { iss: string; chainId: 
   if (!allowed || allowed.app_key !== key) return { refused: state === 'deployed' ? 'deployed' : 'not_allowed' };
   if (state !== 'undeployed') return { refused: state === 'deployed' ? 'deployed' : 'unavailable' };
   const { folder } = allowed;
-  const at = (resource: string) => found.results.find(r => r.resource === resource) as VaultObjectRow | undefined;
+  const held = (resource: string) => found.results.find(r => r.resource === resource) as VaultObjectRow | undefined;
+  // A document the person removed in their Home is absent, and its name may be used again.
+  const at = (resource: string) => { const r = held(resource); return r && r.deleted_at === null ? r : undefined; };
   // A paged index or a removed one is written by the ordinary path only, which this person does not have yet.
-  if (at(PAGED) || found.results.some(r => r.resource && r.deleted_at !== null)) return { refused: 'unavailable' };
+  if (held(PAGED) || held(CATALOG)?.deleted_at) return { refused: 'unavailable' };
   const open = async (row: VaultObjectRow) => {
     const crypto = JSON.parse(row.crypto_meta);
     if (row.owner_address !== owner || row.classification !== classification || crypto?.aadFormat !== 2 || crypto.alg !== 'A256GCM' || !crypto.dekKid) throw Error('record_envelope');
@@ -109,7 +111,7 @@ export async function appLibrary(env: ProfileEnv, home: { iss: string; chainId: 
   // written only if THIS index was. A stop, a second save or a new key binding in between leaves both as they were.
   const upsert = (where: string) => `INSERT INTO vault_objects (owner_address,resource,classification,ciphertext_b64,wrapped_dek_b64,crypto_meta,rev)
     SELECT ?,?,?,?,?,?,0 WHERE ${where} ON CONFLICT(owner_address,resource) DO UPDATE SET ciphertext_b64=excluded.ciphertext_b64,
-      wrapped_dek_b64=excluded.wrapped_dek_b64, crypto_meta=excluded.crypto_meta, rev=vault_objects.rev+1, updated_at=CURRENT_TIMESTAMP`;
+      wrapped_dek_b64=excluded.wrapped_dek_b64, crypto_meta=excluded.crypto_meta, rev=vault_objects.rev+1, deleted_at=NULL, updated_at=CURRENT_TIMESTAMP`;
   const [wrote, kept] = await env.DB.batch([
     env.DB.prepare(upsert(`EXISTS (SELECT 1 ${LIVE}) AND COALESCE((SELECT CASE WHEN deleted_at IS NULL THEN rev ELSE -2 END FROM vault_objects WHERE owner_address=? AND resource=?),-1)=?`))
       .bind(owner, CATALOG, classification, ...catalog, ...live(), owner, CATALOG, base),

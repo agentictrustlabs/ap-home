@@ -190,6 +190,7 @@ async function ownRecord(env: ProfileEnv, owner: Hex, command: OwnRecordCommand,
   if (command.revision !== (live ? revision : 0)) return { ok: false, conflict: true };
   let written;
   if (command.record === null) {
+    if (await state() !== 'undeployed') return null;
     written = await env.DB.prepare(`UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP, rev=rev+1
       WHERE owner_address=? AND resource=? AND classification=? AND rev=? AND deleted_at IS NULL AND ${sql}`)
       .bind(owner, name, classification, revision - 1, ...args).run();

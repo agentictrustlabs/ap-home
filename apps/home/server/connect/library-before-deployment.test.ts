@@ -117,5 +117,35 @@ describe('/connect/library before the account is deployed', () => {
     const second = await f.post({ action: "save", artifact: { ...a, name: "b.md" } });
     expect(second).toMatchObject({ status: 409, body: { resource: 'content.catalog' } });
     expect((f.records.get('content.catalog')!.data as unknown[]).length).toBe(1);
+    // The document written ahead of that index was put back: nothing is in the vault that the list does not name.
+    const live = [...f.records].filter(([k, v]) => k.startsWith('content.artifact.') && !v.gone);
+    expect(live.length).toBe(1);
+    // An edit that loses the same race leaves the earlier text.
+    bumped = false;
+    const id = (f.records.get('content.catalog')!.data as { id: string }[])[0]!.id;
+    expect((await f.post({ action: 'save', artifact: { ...a, id, bytesB64: text('two') } })).status).toBe(409);
+    expect(f.records.get(`content.artifact.${id}`)!.data).toMatchObject({ bytesB64: text('one') });
+  });
+
+  it('says a file is too large, with the limit, and removes contents before the list', async () => {
+    const f = setup();
+    const big = await f.post({ action: 'save', artifact: { name: 'big.bin', folder: '', kind: 'document', source: 'blob', contentType: 'application/octet-stream', bytesB64: 'A'.repeat(320_000) } });
+    expect(big).toMatchObject({ status: 413, body: { error: expect.stringContaining('too large') } });
+    expect([...f.records.values()].filter(v => !v.gone)).toEqual([]);
+    const saved = await f.post({ action: 'save', artifact: { name: 'a.md', folder: '', kind: 'document', source: 'blob', contentType: 'text/markdown', bytesB64: text('one') } });
+    const id = saved.body.artifact.id;
+    // The vault stops answering part way through a removal: the document is still listed, and removing again finishes.
+    const fetchNow = globalThis.fetch;
+    let fail = true;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const r = new Request(input, init);
+      if (fail && r.url.endsWith('/record.put') && (await r.clone().json()).recordType === 'content.catalog') return Response.json({ ok: false }, { status: 403 });
+      return fetchNow(r);
+    });
+    expect((await f.post({ action: 'delete', id })).status).toBe(503);
+    expect((await f.list()).body.artifacts).toMatchObject([{ id }]);
+    fail = false;
+    expect(await f.post({ action: 'delete', id })).toMatchObject({ status: 200, body: { count: 0 } });
+    expect(f.records.get(`content.artifact.${id}`)!.gone).toBe(true);
   });
 });

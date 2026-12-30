@@ -1152,3 +1152,20 @@ it('stops the person’s own records with the session permission, at once, and n
   expect(await put(1)).toBeNull();
   expect((await f.standard.read({ owner, resource: 'vault:memory.facts' }))?.data).toEqual({ v: 1, entries: [] });
 });
+
+it('lets an app go on after the person removed one of its documents in their Home', async t => {
+  const f = await libraryFixture(t, Object.values(privateSignInHomes)[0]!), ref = (await f.allow())!;
+  const one = await f.doc('art-one', 'kept');
+  expect(await f.ask(ref, { op: 'save', base: -1, ...one })).toEqual({ op: 'save' });
+  // What Home's own removal leaves: the index without the entry, and the document's row marked removed.
+  await f.ordinary.write({ owner, resource: 'vault:content.catalog', data: [] });
+  f.sqlite.prepare("UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP, rev=rev+1 WHERE owner_address=? AND resource='vault:content.artifact.art-one'").run(owner);
+  expect(await f.ask(ref, { op: 'read', ids: ['art-one'] })).toEqual({ op: 'read', base: 1, entries: [], documents: {} });
+  const again = await f.doc('art-one', 'written again');
+  expect(await f.ask(ref, { op: 'save', base: 1, ...again })).toEqual({ op: 'save' });
+  expect(await f.ask(ref, { op: 'read', ids: ['art-one'] })).toEqual({ op: 'read', base: 2, entries: [again.entry], documents: { 'art-one': again.document } });
+  expect((await f.ordinary.read({ owner, resource: 'vault:content.artifact.art-one' }))?.data).toEqual(again.document);
+  // A removed index is still the ordinary path's alone.
+  f.sqlite.prepare("UPDATE vault_objects SET deleted_at=CURRENT_TIMESTAMP WHERE owner_address=? AND resource='vault:content.catalog'").run(owner);
+  expect(await f.ask(ref, { op: 'read', ids: [] })).toEqual({ refused: 'unavailable' });
+});
