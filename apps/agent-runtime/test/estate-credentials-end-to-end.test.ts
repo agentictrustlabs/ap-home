@@ -802,9 +802,15 @@ describe.runIf(sqliteAvailable)('the estate’s issuance through its signer Work
     expect(d.asked.every((x) => x.evidence!.audience === facets[0])).toBe(true);
     // The evidence: the release signer's, for this estate's facet and issuer agent, 30 seconds.
     expect(d.release.state.asked.map((x) => x.path)).toEqual(['/v1/release/issuance', '/v1/release/issuance']);
-    const claims = JSON.parse(Buffer.from(d.asked[0]!.evidence!.evidenceToken.split('.')[1]!, 'base64url').toString());
-    expect(claims).toMatchObject({ iss: evidence.issuer, aud: evidence.audience, sub: owner, issuer_key_id: facets[0], credential_type: ESTATE_CREDENTIAL_TYPES.member.signedType });
-    expect(claims.exp - claims.iat).toBe(30);
+    // Both issuance requests run concurrently. Verify each proof regardless of arrival order.
+    const proofs = d.asked.map(x => JSON.parse(Buffer.from(x.evidence!.evidenceToken.split('.')[1]!, 'base64url').toString()));
+    expect(proofs.map(p => p.credential_type).sort()).toEqual([
+      ESTATE_CREDENTIAL_TYPES.member.signedType, ESTATE_CREDENTIAL_TYPES.email.signedType,
+    ].sort());
+    for (const claims of proofs) {
+      expect(claims).toMatchObject({ iss: evidence.issuer, aud: evidence.audience, sub: owner, issuer_key_id: facets[0] });
+      expect(claims.exp - claims.iat).toBe(30);
+    }
     // The signer made its own custody read, and spent the mailbox receipt in its own ledger.
     expect(d.signerCustody).toHaveBeenCalled();
     expect(d.signer().db.prepare('SELECT COUNT(*) AS n FROM bound').get()).toEqual({ n: 1 });
