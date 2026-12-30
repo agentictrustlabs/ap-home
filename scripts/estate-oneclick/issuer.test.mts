@@ -200,6 +200,13 @@ test('the AP1 and AP3 Home builds use their own reviewed town deployment and sta
     assert.equal(Number(build.NEXT_PUBLIC_CHAIN_ID), deployment.chainId);
     assert.equal(build.NEXT_PUBLIC_HOME_ORIGIN, 'https://' + estate.homeHost);
     assert.deepEqual(JSON.parse(build.NEXT_PUBLIC_CONTRACTS_JSON), deployment);
+    if (id === 'ap3-estate') {
+      const runtime = readFileSync('apps/agent-runtime/wrangler.toml', 'utf8').split('[env.ap3-estate.vars]')[1]!.split('\n[')[0]!;
+      const service = (name: string) => runtime.match(new RegExp('^' + name + ' = "([^"]+)"', 'm'))?.[1];
+      assert.equal(service('INTERACTIONS_SERVICE_SA'), estate.agents.interactions);
+      assert.equal(build.NEXT_PUBLIC_INTERACTIONS_SERVICE_SA, estate.agents.interactions);
+      assert.equal(build.NEXT_PUBLIC_DELIVERY_SERVICE_SA, service('DELIVERY_SERVICE_SA') ?? estate.agents.interactions);
+    }
     const signIn = signInBuildInputs(true, id, estate.homeHost, deployment.chainId);
     assert.deepEqual(signIn, { NEXT_PUBLIC_CREDENTIAL_METHODS: 'google,email,wallet', NEXT_PUBLIC_ACCOUNT_FIRST_HOME: '1', NEXT_PUBLIC_RESERVED_APPS: '1' });
     for (const [key, value] of Object.entries(signIn)) assert.equal(build[key], value);

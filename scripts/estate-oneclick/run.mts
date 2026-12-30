@@ -1235,6 +1235,9 @@ const steps: Record<string, Step> = {
         ...(v.HOME_MCP_PRIVATE_KEY ? { NEXT_PUBLIC_HOME_MCP_DELEGATE: (await import('viem/accounts')).privateKeyToAccount(v.HOME_MCP_PRIVATE_KEY as `0x${string}`).address } : {}),
         ...(v.HOME_MCP_ACT_KEY ? { NEXT_PUBLIC_HOME_MCP_ACT_DELEGATE: (await import('viem/accounts')).privateKeyToAccount(v.HOME_MCP_ACT_KEY as `0x${string}`).address } : {}),
         NEXT_PUBLIC_INTERACTIONS_SERVICE_SA: d.agents.interactions, NEXT_PUBLIC_DISCOVERY_A2A_URL: TOWN.discoveryA2a,
+        // AP3 serves two independently scoped grants with one agent. Match the runtime's
+        // grant.delivery.put delegate check. Leave other estates' delivery settings alone.
+        ...(cloudHome && request.id === 'ap3-estate' ? { NEXT_PUBLIC_DELIVERY_SERVICE_SA: d.agents.interactions } : {}),
         NEXT_PUBLIC_TOWN_NAMING_ORIGIN: TOWN.naming, NEXT_PUBLIC_TOWN_AGENT_ORIGIN: TOWN.townOrigin, NEXT_PUBLIC_AGENT_NAME_PARENTS: TOWN.nameRoots.join(','),
         // runbook §5 ⚠ — every other default is the first estate's; this one strands a person on sign-out if left.
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',

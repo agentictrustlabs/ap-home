@@ -38,7 +38,7 @@
 import { hashA2aMessage, type A2aMessage, type A2aTransport, A2aWireAdapter } from '@agenticprimitives/a2a';
 import { TASK_STATE_V1, taskStateFromV1, type TaskV1 } from '@agenticprimitives/a2a/standard';
 import { decodeAllowedTargetsTerms } from '@agenticprimitives/delegation';
-import { SESSION_WRAPPED_SIG_TYPE } from '@agenticprimitives/a2a';
+import { parseSessionWrappedSignature } from '@agenticprimitives/a2a';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { keccak256, toBytes } from 'viem';
 
@@ -232,7 +232,7 @@ export async function deliverOutbound(input: OutboundDeliveryInput): Promise<Out
   if (!signature || signature === '0x') {
     throw new Error('outbound delivery message was not signed');
   }
-  if (!signature.startsWith(SESSION_WRAPPED_SIG_TYPE)) {
+  if (!parseSessionWrappedSignature(signature)) {
     // A PLAIN signature here is the failure that already happened once. It would be produced by the
     // right key over the right digest and still be refused at every recipient, because nothing in it
     // says which identity the key is allowed to speak for.

@@ -18,8 +18,21 @@ The direct [AP3 Home](https://ap3.agenticprimitives.net/) on hn-town (3436996) o
 
 ## Salt Exchange private workspace
 
-The [AP3 gate configuration](../../apps/agent-runtime/wrangler.private-agent-ap3.toml) lists 13 Salt Exchange operations under `PRIVATE_WORKSPACE_CLIENTS`. The client allows Home to offer a consent review. The Salt web, A2A and vault policies control availability at the receiving end. Seed Bible Reader uses the separate `PRIVATE_APPS` setting.
+The [AP3 gate configuration](../../apps/agent-runtime/wrangler.private-agent-ap3.toml) keeps the 13 Salt Exchange operations and selects `profile-pair-v1`. The [runtime registration](../../apps/agent-runtime/src/workspace-playbook-readers.json) allows only `workspace.member.consent` for this issuer, client, chain, workspace and governor. It grants no role, playbook or work access. Seed Bible Reader keeps its separate `PRIVATE_APPS` registration. The Salt web, A2A and vault policies still decide access at the receiver.
 
 1. Before release, compare the client with Salt Exchange’s `pnpm playbook:registration --estate ap3-estate` proposal. Check the exact callback, deployment pins, governor and operations against the web, A2A and vault policies. Verify the approved playbook digest, live service wire and replay-protection migration. Keep the gate private. Verify current membership grants on the configured chain before deploying Salt’s authority changes.
-2. Use [restricted workspace consent](../integrations/restricted-workspace.md) with private email or configured Google. This client omits Join and Renew. Member actions require existing reciprocal profile reads for the reserved address and governor. A Salt invitation claim has separate authority and grants no membership. Check donor appointments separately.
-3. Confirm Home shows the expected actions, a signed read succeeds for a member, and missing membership or withdrawal blocks further member reads. Check for empty account code before and after. To stop access, remove the Salt client from the gate and disable the matching Salt policies. Preserve other clients and the private ledger.
+2. Verify both AP3 registrations before testing [restricted workspace consent](../integrations/restricted-workspace.md). Use private email or configured Google. The governor must already hold a plain member invitation for the exact reserved address and a current zero-value grant to read `vault:org.profile`. Expect Home to refuse review when the invitation is missing, expired or addressed to someone else. This applies even to the Salt invitation claim action.
+3. Check all 13 actions at Home. **Join** records ordinary membership only after explicit approval. **Renew** refreshes the temporary read of `vault:member.profile:<governor>` for the same active membership. A Salt listing claim, donor appointment or estate credential cannot substitute for the governor invitation. Check donor appointments separately.
+4. Verify a signed member read and denial after withdrawal. Confirm the personal account has empty code before and after. Withdrawal ends the workspace session while leaving membership in place. To stop this integration, disable its receiver policies, remove the AP3 Salt client and remove its matching runtime consent row. Preserve other clients, the FaithNet registration and the private ledger.
+
+Run the invitation, renewal, withdrawal and registration checks locally with disposable records.
+
+```sh
+pnpm --dir apps/agent-runtime exec vitest run test/ap3-salt-workspace.test.ts test/workspace-registration.test.ts test/reserved-workspace.test.ts test/workspace-invitation.test.ts test/reserved-apps.test.ts
+```
+
+### Recover a governor that cannot store invitations
+
+An active steward can open **Agents**, locate the governing organization and choose **Enable storage (steward)**. Verify the exact governor address. Its interactions status must report both `current` and `deliveryGranted` as true before inviting a reserved address. A working Discussions page alone does not establish delivery. An invitation is usable only after Home confirms storage. Check that result before repeating any approval.
+
+On AP3, the runtime uses `INTERACTIONS_SERVICE_SA` for delivery as well. The [Home build](../../estates/ap3-estate.home-build.json) names that service for both independently scoped grants. Changing the delivery service requires reviewing the runtime delegate, rebuilding Home and verifying existing grants. Keep the Seed Bible Reader `APP_STEPS` registration across runtime releases with `--keep-vars` while it is managed outside the runtime template. Verify the live bindings before and after release.

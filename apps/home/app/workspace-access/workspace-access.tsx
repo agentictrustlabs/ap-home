@@ -1,8 +1,10 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { workspaceApprovals, type WorkspaceApprovals, type WorkspaceReview } from '@ap-home/shared/workspace-session';
+import { Button, Card, PageHead, Toolbar } from '../../src/ui';
+import { takeWorkspaceOwner } from '../../src/lib/app-return';
 import { PRIVATE_SIGN_IN, PRIVATE_SIGN_IN_HEADER } from '../../src/lib/private-sign-in';
-import { approvedRedirect, checkReview, consentInput } from '../../src/lib/workspace-consent';
+import { approvedRedirect, checkReview, consentInput, declinedRedirect, permissionGroups } from '../../src/lib/workspace-consent';
 
 async function send(action: 'list' | 'review' | 'approve' | 'withdraw', body: object, owner?: string) {
   const response = await fetch('/connect/workspace-session/' + action, {
@@ -15,6 +17,7 @@ async function send(action: 'list' | 'review' | 'approve' | 'withdraw', body: ob
 }
 
 export function WorkspaceAccess() {
+  const expected = useRef<string | undefined>(undefined);
   const [input, setInput] = useState<ReturnType<typeof consentInput>>();
   const [review, setReview] = useState<WorkspaceReview>();
   const [approvals, setApprovals] = useState<WorkspaceApprovals>();
@@ -25,6 +28,7 @@ export function WorkspaceAccess() {
   useEffect(() => {
     let active = true;
     async function start() {
+      if (!attempt) expected.current = takeWorkspaceOwner();
       if (!location.search) {
         setError(false);
         try {
@@ -40,7 +44,8 @@ export function WorkspaceAccess() {
       if (!parsed.request) return;
       setError(false);
       try {
-        const data = checkReview(parsed.request, await send('review', { request: parsed.request }));
+        const data = checkReview(parsed.request, await send('review', { request: parsed.request }, expected.current));
+        if (expected.current && expected.current !== data.owner) throw Error('Account changed');
         if (active) setReview(data);
       } catch { if (active) setError(true); }
     }
@@ -48,6 +53,14 @@ export function WorkspaceAccess() {
     const timer = setTimeout(start, 0);
     return () => { active = false; clearTimeout(timer); };
   }, [attempt]);
+
+  function cancel() {
+    try {
+      const back = input?.request && review && declinedRedirect(input.request, review, expected.current);
+      if (back) return location.replace(back);
+    } catch { /* An expired request cannot navigate anywhere. */ }
+    setFinished('Request cancelled. You can return to the app.');
+  }
 
   async function decide(withdraw: boolean) {
     if (busy || !input) return;
@@ -57,7 +70,7 @@ export function WorkspaceAccess() {
       if (withdraw) {
         const result = await send('withdraw', { client_id: id }, review?.owner);
         if (result?.withdrawn !== true) throw Error();
-        setFinished('Access withdrawn. Return to your workspace or close this tab.');
+        setFinished('Access withdrawn. You can return to the app.');
       } else if (request && review) {
         checkReview(request, review);
         const response = await send('approve', { request, review: review.review,
@@ -80,61 +93,72 @@ export function WorkspaceAccess() {
     } catch { setApprovals(undefined); setError(true); }
     finally { setBusy(false); }
   }
-  const button = { padding: '.65rem 1rem', margin: '0 .5rem .75rem 0', borderRadius: 8, cursor: 'pointer' };
   if (!input) {
     if (error) return <div role="alert">
-      <p>Home couldn’t load your workspace approvals. Check your <a href="/private-agent" target="_blank" rel="noopener noreferrer">private sign-in</a> and try again.</p>
-      <button style={button} onClick={() => retry(attempt + 1)}>Try again</button>
+      <p>Home couldn’t load your approvals. <a href="/">Sign in again</a> or retry.</p>
+      <Button onClick={() => retry(attempt + 1)}>Try again</Button>
     </div>;
     if (!approvals) return <p role="status">Checking your request…</p>;
     return <>
-      <p>Reserved account<br /><code>{approvals.owner}</code></p>
-      <p>These approvals cover registered workspaces on this Home. Each action still requires a live access check. Withdrawal stops future use without a transaction.</p>
-      {!approvals.grants.length && <p role="status">No unexpired workspace approvals found.</p>}
-      {approvals.grants.map(({ client_id, details, expires }) => <section key={client_id}>
-        <h2>{details?.clientName ?? client_id}</h2>
-        {details ? <><p>{details.origin}<br /><code>{details.workspace}</code></p>
-          {details.membership && <p>Profile access for <code>{details.governor}</code>. Withdrawing workspace access keeps your organization membership.</p>}
-          <ul>{details.actions.map(op => <li key={op}><code>{op}</code></li>)}</ul></>
-          : <p>Approval details are unavailable. You can still withdraw access.</p>}
+      <PageHead title="Connected workspaces" description="You can stop future access at any time. This won’t undo completed actions." />
+      <details><summary>Your account</summary><code>{approvals.owner}</code></details>
+      {!approvals.grants.length && <p role="status">You have no active workspace approvals.</p>}
+      {approvals.grants.map(({ client_id, details, expires }) => <Card key={client_id} title={details?.clientName ?? client_id}>
+        {details ? <>
+          <p>{details.origin}</p>
+          {details.membership && <p>Withdrawing access keeps your organization membership.</p>}
+          <details><summary>Review permissions and addresses</summary>
+            <p>Workspace<br /><code>{details.workspace}</code></p>
+            {details.membership && <p>Organization with profile access<br /><code>{details.governor}</code></p>}
+            <ul>{details.actions.map(op => <li key={op}><code>{op}</code></li>)}</ul>
+          </details></> : <p>Approval details are unavailable. You can still withdraw access.</p>}
         <p>Expires {new Date(expires * 1000).toLocaleString()}</p>
-        <button style={button} disabled={busy} onClick={() => remove(client_id)}>Withdraw access for {client_id}</button>
-      </section>)}
+        <Button disabled={busy} onClick={() => remove(client_id)}>Withdraw access for {client_id}</Button>
+      </Card>)}
       <p><a href="/">Back to Home</a></p>
     </>;
   }
+  if (error) return <Card>
+    <p role="alert">Home couldn’t confirm access. Check that you used the account that received the invitation. If you just joined, try again to check your membership.</p>
+    <Toolbar>
+      {input.request && <Button variant="primary" onClick={() => retry(attempt + 1)}>Review again</Button>}
+      <Button onClick={cancel}>Cancel</Button>
+    </Toolbar>
+  </Card>;
+  if (!input.request) return <>
+    <PageHead title="Withdraw access" />
+    <Card>
+      <p>End access for <strong>{input.id}</strong>? Pending requests will also expire.</p>
+      <Toolbar>
+        <Button disabled={busy} onClick={() => decide(true)}>Withdraw access</Button>
+        <Button disabled={busy} onClick={cancel}>Cancel</Button>
+      </Toolbar>
+    </Card>
+  </>;
+  if (!review) return <p role="status">Checking your invitation and permissions…</p>;
   return <>
-    {error && <div role="alert">
-      <p>Home could not confirm access. If you accepted an invitation, review again to check your membership. Check that you’re signed in to the right private agent and that this workspace supports it.</p>
-      <p><a href="/private-agent" target="_blank" rel="noopener noreferrer">Open private sign-in</a> in another tab, then return here.</p>
-      {input.request && <button style={button} onClick={() => retry(attempt + 1)}>Review again</button>}
-    </div>}
-    {!input.request ? <>
-      <p>End this private account’s access for client <strong>{input.id}</strong> on this Home. Requests still awaiting approval will also expire.</p>
-      <button style={button} disabled={busy} onClick={() => decide(true)}>Withdraw access</button>
-    </> : review ? <>
-      <h2>{review.clientName}</h2>
-      <p>Allow <strong>{review.origin}</strong> to request the following actions until <strong>{new Date(review.expires * 1000).toLocaleString()}</strong>?</p>
-      <ul>{review.actions.map(op => <li key={op}><code>{op}</code></li>)}</ul>
-      {review.membership && <section>
-        <h3>{review.membership === 'join' ? 'Join the governing organization' : 'Renew profile access'}</h3>
-        <p>Organization<br /><code>{review.governor}</code></p>
-        {review.membership === 'join' && <p>Accept the invitation to become a member. This gives you no staff privileges.</p>}
-        <p>You allow this organization to read only the member profile you share with it until the time shown above.
-          Your membership continues after this access expires or you withdraw workspace access.</p>
-      </section>}
-      <p>Home shares your reserved address and proof of membership in the governing organization for access checks. Your account stays undeployed.</p>
-      <details><summary>Check the addresses</summary>
+    <PageHead title={'Connect to ' + review.clientName} description={review.origin} />
+    <Card>
+      {review.membership === 'join' && <p>Accept your invitation to join the organization that runs this workspace as a member. You won’t get staff privileges.</p>}
+      <p>Home will share your account address{review.membership && ' and proof of membership'} with {review.clientName}.
+        {review.membership && ' The organization can read only the member profile you share with it.'}</p>
+      <p>Allow {review.clientName} to request actions involving {permissionGroups(input.id, review.actions)} until <strong>{new Date(review.expires * 1000).toLocaleString()}</strong>?</p>
+      <details>
+        <summary>Review permissions and addresses</summary>
         <p>Your account<br /><code>{review.owner}</code></p>
         <p>Workspace<br /><code>{review.workspace}</code></p>
-        <p>Governing organization<br /><code>{review.governor}</code></p>
+        <section>Governing organization<br /><code>{review.governor}</code></section>
+        <ul>{review.actions.map(op => <li key={op}><code>{op}</code></li>)}</ul>
+        <Button variant="ghost" disabled={busy} onClick={() => decide(true)}>Withdraw existing access</Button>
       </details>
-      <p>You can withdraw access here at any time. This won’t undo completed actions.</p>
-      <button disabled={busy} style={{ ...button, background: '#164f47', color: 'white' }} onClick={() => decide(false)}>
-        {review.membership === 'join' ? 'Join and allow access' : review.membership === 'renew' ? 'Renew and allow access' : 'Allow access'}
-      </button>
-      <button disabled={busy} style={button} onClick={() => decide(true)}>Withdraw existing access</button>
-    </> : !error && <p role="status">Confirming your private account…</p>}
-    <button style={button} disabled={busy} onClick={() => setFinished('Request cancelled. You can close this tab.')}>Cancel</button>
+      <p className="ui-meta">You can withdraw access at any time. Completed actions{review.membership && ' and your membership'} will remain in place.</p>
+      <Toolbar>
+        <Button disabled={busy} variant="primary" onClick={() => decide(false)}>
+          {review.membership === 'join' ? 'Join and allow access' : review.membership === 'renew' ? 'Renew and allow access' : 'Allow access'}
+        </Button>
+        <Button disabled={busy} onClick={cancel}>Cancel</Button>
+      </Toolbar>
+      {busy && <p role="status">Confirming your choice…</p>}
+    </Card>
   </>;
 }

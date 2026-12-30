@@ -385,7 +385,7 @@ export function OrgDiscussionsView({ org }: { org: Address }) {
       const via = resolveVia(homeProfile?.credential, session.via);
       // Token always passed — KMS and demo-account homes both sign server-side with it.
       const auth = { token: session.token };
-      const bound = await activateVaultIfNeeded(org, via, auth);
+      const bound = await activateVaultIfNeeded(org, via, auth, 'caller');
       if (!bound.ok) throw new Error(bound.error);
       const grant = await activateInboxDeliveryIfNeeded(org, via, auth);
       if (!grant.ok) throw new Error(grant.error);

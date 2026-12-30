@@ -8,7 +8,6 @@ export const metadata: Metadata = {
 
 export default function WorkspaceAccessPage() {
   return <main style={{ maxWidth: 620, margin: '3rem auto', padding: '0 1.25rem', overflowWrap: 'anywhere' }}>
-    <h1>Workspace access</h1>
     <WorkspaceAccess />
   </main>;
 }

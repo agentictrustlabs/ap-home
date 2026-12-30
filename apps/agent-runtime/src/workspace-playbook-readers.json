@@ -15,5 +15,13 @@
       "work.finish",
       "work.close"
     ]
+  },
+  {
+    "issuer": "https://ap3.agenticprimitives.net",
+    "chain": "3436996",
+    "clientId": "saltexchange",
+    "governor": "0xb04f585842432dde73fe6ab60c878595dfd9ef22",
+    "workspace": "0xf74f304806545766992bf6bc535314e934e0cd18",
+    "scopes": ["workspace.member.consent"]
   }
 ]

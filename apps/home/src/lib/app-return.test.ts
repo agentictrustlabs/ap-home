@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  chooseAccount, afterSetup, forgetAppRequest, googleSetupPath, keepAppRequest, rememberGoogleSetup, setupApp,
-  setupFeature, waitingAppRequest,
+  appRequestPath, chooseAccount, afterSetup, forgetAppRequest, googleSetupPath, keepAppRequest, openWorkspaceReview,
+  rememberGoogleSetup, setupApp, setupFeature, takeWorkspaceOwner, waitingAppRequest,
 } from './app-return';
 
 const client = { client_id: 'church', name: 'Church', delegate: '0x' + 'd'.repeat(40),
@@ -88,6 +88,77 @@ describe('an app waiting in this tab', () => {
       REQUEST.replace('S256', 'plain'), REQUEST.replace('P'.repeat(43), 'bad'), REQUEST.replace('openid+agent', 'openid+other'),
       REQUEST + '#redirect',
     ]) expect(await setupApp(path), path).toBeNull();
+  });
+});
+
+describe('one sign-in with a separately reviewed workspace request', () => {
+  const owner = '0x' + '1'.repeat(40);
+  const fields = { workspace_key: '0x' + 'e'.repeat(40), workspace_redirect: 'https://church.example/auth/workspace/callback',
+    workspace_state: 's'.repeat(43), workspace_challenge: 'w'.repeat(43) };
+  const paired = REQUEST + '&' + new URLSearchParams(fields);
+  it('resumes only a checked interactive client and sends only the workspace request to review', async () => {
+    for (const agent of [owner, undefined]) {
+      at(paired);
+      keepAppRequest(agent);
+      at('/');
+      if (agent) expect(waitingAppRequest('other')).toBeNull();
+      expect(waitingAppRequest(owner)).toBe(paired);
+      const app = await setupApp(paired);
+      const url = new URL(app!.workspaceReview!, 'https://home.example');
+      expect(url.pathname).toBe('/workspace-access');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        client_id: client.client_id, redirect_uri: fields.workspace_redirect, session_key: fields.workspace_key,
+        state: fields.workspace_state, code_challenge: fields.workspace_challenge, code_challenge_method: 'S256',
+      });
+      const replace = vi.fn();
+      vi.stubGlobal('window', { location: { replace } });
+      openWorkspaceReview(app!.workspaceReview!, owner);
+      expect(replace).toHaveBeenCalledWith(app!.workspaceReview);
+      at(app!.workspaceReview!);
+      expect(takeWorkspaceOwner()).toBe(owner);
+      expect(takeWorkspaceOwner()).toBeUndefined();
+      at('/');
+      expect(waitingAppRequest(owner)).toBeNull();
+    }
+  });
+  it('rejects incomplete, malformed, unregistered and cross-origin alternatives without choosing setup', async () => {
+    const change = (key: string, value?: string) => {
+      const q = new URLSearchParams(paired.slice(2));
+      if (value === undefined) q.delete(key); else q.set(key, value);
+      return '/?' + q;
+    };
+    for (const path of [
+      ...Object.keys(fields).map(k => change(k)), paired + '&workspace_state=extra', paired + '&mode=popup',
+      paired + '&prompt=none', change('client_id', 'other'), change('redirect_uri', 'https://church.example/other'),
+      change('delegate'), change('delegate', owner), change('delegation_template', 'ask-as-me'),
+      change('delegation_template', 'workspace-join'), change('workspace_key', '0x' + '0'.repeat(40)),
+      change('workspace_redirect', 'http://church.example/return'), change('workspace_redirect', 'https://church.example.evil/'),
+      change('workspace_redirect', client.redirect_uris[0]), change('workspace_redirect', fields.workspace_redirect + '?then=other'),
+      change('workspace_state', state), change('workspace_state', fields.workspace_challenge),
+      change('workspace_challenge', 'P'.repeat(43)), change('workspace_challenge', 'bad'),
+    ]) expect(await setupApp(path), path).toBeNull();
+    at(paired + '&prompt=none'); keepAppRequest(); at('/');
+    expect(waitingAppRequest(owner)).toBeNull();
+  });
+  it('never uses the companion for a regular grant, after setup, or in a Google deployment return', async () => {
+    const app = await setupApp(paired);
+    expect(appRequestPath(paired)).toBeNull();
+    expect(afterSetup(app!)).toBe('/');
+    expect(() => rememberGoogleSetup(session, 'epoch', app!)).toThrow();
+    store.set('ap:google-setup', JSON.stringify({ ...session, epoch: 'epoch', path: paired, at: Date.now() }));
+    expect(googleSetupPath(session, 'epoch')).toBeNull();
+  });
+  it('discards a changed or expired review return', async () => {
+    const app = (await setupApp(paired))!;
+    for (const different of [true, false]) {
+      vi.stubGlobal('window', { location: { replace: vi.fn() } });
+      openWorkspaceReview(app.workspaceReview!, owner);
+      at(app.workspaceReview! + (different ? '&extra=1' : ''));
+      if (!different) vi.useFakeTimers({ now: Date.now() + 60_000 });
+      expect(takeWorkspaceOwner()).toBeUndefined();
+      at(app.workspaceReview!);
+      expect(takeWorkspaceOwner()).toBeUndefined();
+    }
   });
 });
 

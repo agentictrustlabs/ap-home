@@ -18,6 +18,26 @@ export function checkReview(request: WorkspaceRequest, result: unknown, now = Da
   return review;
 }
 
+// Summarize only the registered operations in the review. Always show the
+// exact identifiers alongside these labels in the expandable permission list.
+export function permissionGroups(client: string, actions: readonly string[]) {
+  const subjects = actions.map(op => {
+    const parts = op.split(/[.:/]+/).filter(Boolean);
+    const name = (parts[0] === client && parts[1]) || parts[0] || op;
+    return name.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  });
+  return new Intl.ListFormat('en', { type: 'conjunction' }).format(new Set(subjects));
+}
+
+// Only a paired sign-in whose callback has already passed gate review may
+// navigate back on cancellation. No authorization or exchange code is sent.
+export function declinedRedirect(request: WorkspaceRequest, result: unknown, owner?: string) {
+  if (!owner || checkReview(request, result).owner !== owner) return null;
+  const url = new URL(request.redirect_uri);
+  url.search = new URLSearchParams({ error: 'access_denied', state: request.state }).toString();
+  return url.href;
+}
+
 // Even a malformed response from Home must not turn this screen into an open redirect.
 export function approvedRedirect(request: WorkspaceRequest, result: unknown) {
   const reply = workspaceReply.parse(result);

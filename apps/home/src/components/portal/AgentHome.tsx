@@ -6,7 +6,8 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import type { PrivateRecordKind } from '@ap-home/shared/private-agent';
 import { closePrivateSession, resumePrivateSession, type ReservedSession } from '../../home/private-sign-in';
 import { verificationElapsed, signalPrivateChange } from '../../lib/private-sign-in';
-import { chooseAccount, forgetAppRequest, googleSetupPath, setupApp, setupFeature, waitingAppRequest, type SetupTarget } from '../../lib/app-return';
+import { chooseAccount, forgetAppRequest, googleSetupPath, openWorkspaceReview, setupApp, setupFeature, waitingAppRequest, type SetupTarget } from '../../lib/app-return';
+import { clearPendingEnroll, readPendingEnroll } from '../onboarding/pending-enroll';
 import { DEPLOYMENT_EPOCH } from '../../lib/chain';
 import { FullHomeSetup } from '../FullHomeSetup';
 import { ReservedAppConsent } from '../ReservedAppConsent';
@@ -128,15 +129,31 @@ function ActivationRequest({ session, children }: { session: ReservedSession; ch
     }
     if (path === '/') return;
     let active = true;
+    // Email and Google also keep an ordinary enrollment for deployed users.
+    // Once this specific sign-in resolves here, it cannot resume that way.
+    const query = new URLSearchParams(path.slice(2));
+    if (query.has('workspace_key')) {
+      const pending = readPendingEnroll()?.enroll;
+      if (pending && pending.aud === query.get('client_id') && pending.state === query.get('state') &&
+          pending.codeChallenge === query.get('code_challenge')) clearPendingEnroll();
+    }
     const feature = setupFeature(path);
     if (feature) setTarget(feature);
     else void setupApp(path).then(app => {
       if (!active) return;
+      if (app?.workspaceReview) {
+        forgetAppRequest();
+        if (returning) return setTarget(null);
+        if (session.method === 'email' || session.method === 'google') {
+          try { return openWorkspaceReview(app.workspaceReview, session.agent); }
+          catch { return setTarget(null); }
+        }
+      }
       if (!app) forgetAppRequest();
       setTarget(app);
     });
     return () => { active = false; };
-  }, [path]);
+  }, [path, returning, session.agent, session.method]);
   if (!path) {
     const { pathname, search, hash } = window.location;
     const feature = !search && !hash && setupFeature(pathname);
@@ -148,6 +165,11 @@ function ActivationRequest({ session, children }: { session: ReservedSession; ch
   if (path !== '/' && target === undefined) return <p role="status">Checking the request…</p>;
   if (target === null) return <main className="portal-main"><PageHead title="Could not verify this request" />
     <Card><p>No changes were made. Open the app to try again.</p><Button onClick={decline}>Back to Home</Button></Card>
+  </main>;
+  if (target?.workspaceReview) return <main className="portal-main"><PageHead title={'Continue to ' + target.label} />
+    <Card><p>Sign in with the email or Google account that received your invitation.</p>
+      <Button variant="primary" onClick={() => window.location.replace(target.path + '&prompt=select_account')}>Choose another account</Button>
+      <Button onClick={decline}>Cancel</Button></Card>
   </main>;
   if (target?.reserved && !returning) return <main className="portal-main">
     <ReservedAppConsent session={session} target={target} cancel={decline} />

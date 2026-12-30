@@ -22,6 +22,7 @@ function recordFetch() {
     try { body = JSON.parse(String(init?.body ?? '{}')); } catch { /* GET */ }
     calls.push({ url: u, body });
     if (u.includes('/auth/csrf') || u.endsWith('/csrf')) return new Response(JSON.stringify({ token: 't' }), { status: 200 });
+    if (u.includes('/vault-key/is-bound')) return Response.json({ bound: true, allowedResources: ['vault:*'] });
     if (u.includes('/status')) return new Response(JSON.stringify({ deliveryGranted: false }), { status: 200 });
     if (u.includes('build-call-userop')) return new Response(JSON.stringify({ ok: true, userOpHash: '0x' + '11'.repeat(32), userOp: { nonce: '0x1' } }), { status: 200 });
     return new Response(JSON.stringify({ ok: true, transactionHash: '0x' + '22'.repeat(32) }), { status: 200 });
@@ -41,6 +42,34 @@ describe('the Home session rides sponsored and grant-store calls (audit H-16, P3
     const submit = calls.find((c) => c.url.endsWith('/a2a/account/submit-call-userop'));
     expect(build?.body.session).toBe('home.jwt.token');
     expect(submit?.body.session).toBe('home.jwt.token');
+  });
+
+  it.each(['background', 'caller'] as const)('requests one delivery grant when delivery belongs to %s', async mode => {
+    vi.stubEnv('NEXT_PUBLIC_DELIVERY_SERVICE_SA', '0x' + 'cd'.repeat(20));
+    vi.resetModules();
+    const issue = vi.fn(async () => ({ stub: true }));
+    vi.doMock('../lib/delegation', async (orig) => ({
+      ...(await orig<Record<string, unknown>>()), issueInboxDeliveryDelegation: issue, toWire: (d: unknown) => d,
+    }));
+    try {
+      const calls = recordFetch();
+      const mod = await import('../home/onboarding');
+      const auth = { token: 'home.jwt.token' };
+      const result = mode === 'caller'
+        ? await mod.activateVaultIfNeeded(SA, 'google', auth, 'caller')
+        : await mod.activateVaultIfNeeded(SA, 'google', auth);
+      expect(result).toMatchObject({ ok: true, skipped: true });
+      if (mode === 'caller') {
+        expect(calls.some(c => c.url.endsWith('/status'))).toBe(false);
+        expect((await mod.activateInboxDeliveryIfNeeded(SA, 'google', auth)).ok).toBe(true);
+      }
+      await vi.waitFor(() => expect(calls.filter(c => c.url.endsWith('/grant.delivery.put'))).toHaveLength(1));
+      expect(issue).toHaveBeenCalledOnce();
+    } finally {
+      vi.doUnmock('../lib/delegation');
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 
   it('the inbox-delivery grant store sends the session it was given', async () => {

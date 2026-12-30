@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvedRedirect, checkReview, consentInput } from './workspace-consent';
+import { approvedRedirect, checkReview, consentInput, declinedRedirect, permissionGroups } from './workspace-consent';
 const state = 'b'.repeat(43), code = '0x' + 'a'.repeat(64);
 const uri = 'https://workspace.test/auth/callback';
 const query = new URLSearchParams({ client_id: 'client', redirect_uri: uri, code_challenge: state,
@@ -7,6 +7,20 @@ const query = new URLSearchParams({ client_id: 'client', redirect_uri: uri, code
 const request = consentInput(query).request!;
 const redirect = uri + '?state=' + state + '&code=' + code;
 describe('Home workspace consent', () => {
+  it('summarizes only the registered permission groups without inferring extra actions', () => {
+    expect(permissionGroups('client', ['client.events.search', 'client.events.view', 'client.reading-lists.change'])).toBe('events and reading lists');
+    expect(permissionGroups('client', ['readStatus'])).toBe('read status');
+  });
+  it('only returns a denial to a paired, reviewed callback for the same account', () => {
+    const owner = '0x' + 'c'.repeat(40);
+    const review = { clientName: 'Client', workspace: '0x' + 'a'.repeat(40), governor: '0x' + 'b'.repeat(40), owner,
+      actions: ['read'], expires: Math.floor(Date.now() / 1000) + 60, review: code, origin: 'https://workspace.test' };
+    expect(declinedRedirect(request, review)).toBeNull();
+    expect(declinedRedirect(request, review, review.workspace)).toBeNull();
+    expect(declinedRedirect(request, review, owner)).toBe(uri + '?error=access_denied&state=' + state);
+    expect(() => declinedRedirect(request, { ...review, expires: 1 }, owner)).toThrow();
+    expect(() => declinedRedirect(request, { ...review, origin: 'https://other.test' }, owner)).toThrow();
+  });
   it('only permits withdrawal without a full request', () => {
     expect(consentInput('?client_id=client').request).toBeNull();
     for (const extra of ['&state=' + state, '&other=x', '&client_id=client'])

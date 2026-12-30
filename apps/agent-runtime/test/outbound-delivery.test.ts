@@ -7,6 +7,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { Address, Hex } from '@agenticprimitives/types';
 import { deliverOutbound, DeliveryUnconfirmed, hashDeliveryBody, wireTargets } from '../src/outbound-delivery.js';
 import { encodeAllowedTargetsTerms } from '@agenticprimitives/delegation';
+import { wrapSessionSignature } from '@agenticprimitives/a2a';
 import { AP_DELEGATED_TASK_EXTENSION } from '@agenticprimitives/a2a/standard';
 
 const ALICE = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as Address;
@@ -15,7 +16,10 @@ const SESSION_KEY = '0xdddddddddddddddddddddddddddddddddddddddd' as Address;
 // The TRANSPORT grant: person → person, carrying the caveats. See `outbound-delivery.ts` for why the
 // sender cannot be the key.
 const GRANT = { delegator: ALICE, delegate: ALICE, caveats: [{ enforcer: '0x1', terms: '0x2' }], signature: '0xsig', salt: '12345' };
-const wrapped = (d: Hex): Hex => `0x51${d.slice(2, 10)}${'00'.repeat(60)}` as Hex;
+const wrapped = (d: Hex): Hex => wrapSessionSignature({
+  delegator: ALICE, delegate: SESSION_KEY, caveats: [], authority: '0x' + '00'.repeat(32) as Hex,
+  salt: '12345', signature: '0xab',
+}, d);
 
 const caip = (a: Address): string => `eip155:84532:${a}`;
 const payload = () => ({
@@ -94,6 +98,11 @@ describe('two identities, never collapsed', () => {
     expect(p.message.sender).toBe(ALICE);
     // The key\u2019s participation is inside the signature, with the wire that authorizes it.
     expect(p.message.signature.startsWith('0x51')).toBe(true);
+  });
+
+  it('rejects a type marker without a session envelope', async () => {
+    await expect(run({ signAsPerson: async () => ('0x51' + '00'.repeat(64)) as Hex }).go())
+      .rejects.toThrow(/session-wrapped/);
   });
 
   it('refuses to send a PLAIN signature', async () => {
