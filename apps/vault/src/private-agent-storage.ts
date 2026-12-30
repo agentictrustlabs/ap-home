@@ -26,7 +26,7 @@ import { cachingDekWrapper } from './dek-cache.js';
 import { createD1AuditSink, getVaultObjectRowAny, putVaultObjectRowGuarded, VaultRevConflictError, type VaultObjectRow } from './db.js';
 
 type Env = AkcsEnv & ProfileEnv & {
-  DB: D1Database; CHAIN_ID: string; ESTATE_ID?: string; DELEGATION_MANAGER: string;
+  DB: D1Database; CHAIN_ID: string; ESTATE_ID?: string; RESERVED_ESTATE_MEMBER?: string; DELEGATION_MANAGER: string;
   ALLOWED_METHODS_ENFORCER: string; ALLOWED_TARGETS_ENFORCER: string; TIMESTAMP_ENFORCER: string;
   DEMO_VAULT_PROVISION_ENABLED?: string; DEMO_VAULT_PROVISION_SKIP_PROOF?: string;
 };
@@ -106,7 +106,8 @@ function scoped(env: Env, owner: Hex, id: Hex) {
     const holder = reservedHolder.safeParse(raw);
     if (holder.success) {
       const file = holder.data;
-      if (!home || file.owner !== owner || accountDigest(file) !== id)
+      // An estate listed for a person's own records is not thereby approved for Estate Member before deployment.
+      if (!home || env.RESERVED_ESTATE_MEMBER !== 'v2' || file.owner !== owner || accountDigest(file) !== id)
         throw Error('invalid_member_record');
       return file;
     }

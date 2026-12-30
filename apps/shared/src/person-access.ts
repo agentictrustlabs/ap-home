@@ -32,7 +32,13 @@ export const faithnetTerms = Object.freeze({
   definitionDigest: '0x175599dad6b474376fbdfefa3d91d6b58feef1d50a197158572895ef26950d1e',
   policyDigest: '0x5dca6930ff148659bed2a68280a34c5a53a0117f0fe842d4ddc986c07af997da',
 } as const satisfies PersonHome);
-export const PERSON_HOMES: readonly PersonHome[] = Object.freeze([reservedTerms, faithnetTerms]);
+export const ap3Terms = Object.freeze({
+  profile: 'ap3-estate-membership-request-v2', ...privateSignInHomes.ap3,
+  issuer: '0x8a3d9b8d980030b37cdaddae487d184918d92990',
+  definitionDigest: '0xa1282680a4474ea67d0049c69b05474bc5bd7c9c0f190e23b178984f754dc0e5',
+  policyDigest: '0x1c853c7d159739897f3fec0428dfe1cd73ea6a7473782295a88ce9dce351bb9c',
+} as const satisfies PersonHome);
+export const PERSON_HOMES: readonly PersonHome[] = Object.freeze([reservedTerms, ap3Terms, faithnetTerms]);
 /** The row for a Home's own address on its own chain. */
 export const personHomeAt = (iss: string | undefined, chainId: number): PersonHome | null =>
   PERSON_HOMES.find(h => h.iss === iss && h.chainId === chainId) ?? null;

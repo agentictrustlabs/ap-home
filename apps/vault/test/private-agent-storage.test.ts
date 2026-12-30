@@ -29,7 +29,7 @@ const service = {
   ALLOWED_TARGETS_ENFORCER: enforcers.allowedTargets, TIMESTAMP_ENFORCER: enforcers.timestamp,
   A2A_KMS_BACKEND: 'agentic-kms', ESTATE_ID: 'test-estate', AKCS_TENANT_ID: 'test-estate',
   AKCS_BASE_URL: host, AKCS_TOKEN: 'disposable-test-token', AKCS_ACCEPTED_PROTECTION_LEVELS: 'CVM_WRAPPED,CVM_DERIVED',
-  DEMO_VAULT_PROVISION_ENABLED: 'true', DEMO_VAULT_PROVISION_SKIP_PROOF: 'false',
+  DEMO_VAULT_PROVISION_ENABLED: 'true', DEMO_VAULT_PROVISION_SKIP_PROOF: 'false', RESERVED_ESTATE_MEMBER: 'v2',
 };
 const planFor = (agent: Hex) => ({
   plan: { chainId, address: agent, factory, factoryCalldata: '0x010203', initializationDigest: keccak256('0x010203') },
@@ -462,10 +462,10 @@ it.for([
   expect(await f.vault(config).read(owner, ref)).toEqual(pin);
   expect(JSON.stringify([f.rows(), f.audit()])).not.toContain(custody.sub);
   if (estate === 'ap3-estate') {
-    // An estate may support sign-in without being approved for reserved membership.
+    // An estate may support sign-in and a person's own records without being approved for reserved membership.
     const holder = reservedHolder.parse({ profile: 'ap1-reserved-estate-holder-v2', owner, enrollment: ref,
       credential: 'protectedHeader.privateEstateMembership.opaqueSignature', id: crypto.randomUUID() });
-    expect(await v.put(owner, accountDigest(holder), holder)).toBe(false);
+    expect(await f.vault({ ...config, RESERVED_ESTATE_MEMBER: undefined }).put(owner, accountDigest(holder), holder)).toBe(false);
     expect(f.rows()).toHaveLength(1);
   }
 });
