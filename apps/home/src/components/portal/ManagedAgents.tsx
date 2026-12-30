@@ -24,6 +24,7 @@ import { setOrgLifecycleStatus } from '../../home/org-lifecycle';
 import { orgStatusOf, STATUS_LABEL, type OrgSurface } from '../../lib/org-lifecycle';
 import type { DelegationWire } from '../../lib/delegation';
 import { ORG_INTERACTIONS_SESSION_LEAF_TTL_SECONDS } from '../../lib/delegation';
+import { DELIVERY_SERVICE_SA } from '../../lib/inbox-delivery';
 import { vaultReadWithDelegation, vaultWriteWithDelegation } from '../../lib/vault-client';
 import { COINS, FUNDING_COIN, shown, type Coin } from '../../lib/coins';
 import { CONTRACTS } from '../../lib/chain';
@@ -769,7 +770,9 @@ export function OrganizationsManager({
           {showOrgs && orgs.length > 0 && <Heading n={orgs.length}>Organizations</Heading>}
           {showOrgs && orgs.map((org) => {
             const t = treasuryFor(org.agent);
-            const inactive = orgStatusOf(org) === 'inactive';
+            const status = orgStatusOf(org);
+            const inactive = status === 'inactive';
+            const steward = org.relationship === 'steward' && !!org.stewardshipDelegation;
             return (
               <div className="manage-card" key={org.agent} style={inactive ? { opacity: 0.72 } : undefined}>
                 <div className="manage-card-head">
@@ -783,9 +786,12 @@ export function OrganizationsManager({
                 </div>
                 <div style={{ margin: '.45rem 0' }}><AddressChip address={org.agent as `0x${string}`} size="sm" /></div>
                 <p className="manage-card-blurb">
-                  You steward it — your key signs for it. <ExplorerLink address={org.agent} label="explorer ↗" />
+                  {steward ? 'You steward this organization. ' : org.relationship === 'member' ? 'You are a member. ' : ''}<ExplorerLink address={org.agent} label="explorer ↗" />
                   {onSelect && <> · <button type="button" onClick={() => onSelect(org.agent)} style={{ background: 'none', border: 'none', color: 'var(--color-amber-700)', cursor: 'pointer', padding: 0, minHeight: 0, fontSize: 'inherit' }}>view data →</button></>}
                 </p>
+                {/* Discussions can work while delivery to the organization's vault is still disabled. */}
+                {steward && status === 'active' &&
+                  <ServicePlanes agent={org.agent} token={token} via={via} subject="organization" />}
                 {(!org.name || org.nameIsLocal) && <NameAgentForm agent={org.agent} kind="org" parent={person} person={person} token={token} via={via} onDone={reload} />}
                 {inactive && <ActivateOrgRow org={org} person={person} token={token} onDone={reload} />}
                 <div style={{ marginTop: '.6rem', paddingTop: '.55rem', borderTop: '1px solid var(--c-g100, #eee)' }}>
@@ -854,29 +860,54 @@ export function OrganizationsManager({
   );
 }
 
-// ── /treasuries — every treasury, personal + org ────────────────────────
-/** The fleet lines for a service you steward, plus "Enable storage" when its planes are not all in force. The
- *  button runs the same ceremony charter runs (`enableAgentPlanes`) and re-reads the lines when it is done. */
-function ServicePlanes({ agent, token, via }: { agent: string; token: string; via: string }) {
-  const [complete, setComplete] = useState<boolean | null>(null);
+/** Offer storage repair to the steward and confirm the result by re-reading the agent's grants. */
+function ServicePlanes({ agent, token, via, subject = 'service' }: {
+  agent: string; token: string; via: string; subject?: 'organization' | 'service';
+}) {
+  const [needed, setNeeded] = useState<'delivery' | 'storage' | 'unconfigured' | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function enable(): Promise<void> {
+    if (!needed || needed === 'unconfigured' || busy) return;
     setBusy(true); setError(null);
     try {
-      const r = await enableAgentPlanes(agent, via, token);
-      if (!r.ok) { setError(r.error); return; }
+      // The full ceremony also starts delivery in the background when it binds the vault.
+      // A current, bound organization missing only delivery should sign just that grant.
+      const r = needed === 'delivery'
+        ? await activateInboxDeliveryIfNeeded(agent as `0x${string}`, via.toLowerCase() as Via, { token })
+        : await enableAgentPlanes(agent, via, token);
+      if (!r.ok) { setError(r.error); setBusy(false); return; }
       setRefresh((n) => n + 1);
-    } finally { setBusy(false); }
+    } catch {
+      setError('Storage could not be enabled. Check your connection and try again.');
+      setBusy(false);
+    }
   }
   return (
     <>
-      <FleetLines agent={agent as `0x${string}`} token={token} stewardship refresh={refresh} onFacts={(f) => setComplete(f.complete)} />
-      {complete === false && (
+      <FleetLines agent={agent as `0x${string}`} token={token} stewardship refresh={refresh}
+        onFacts={(f) => {
+          // Provisioning can skip delivery when the estate hasn't configured it. Only the readback confirms repair.
+          const unconfigured = f.planes.delivery !== true && !DELIVERY_SERVICE_SA;
+          setBusy(false);
+          const deliveryOnly = subject === 'organization' && f.planes.delivery === false && f.vault.bound === true
+            && f.planes.interactions === true && f.planes.current === true && f.planes.missing?.length === 0;
+          setNeeded(f.complete ? null : unconfigured ? 'unconfigured' : deliveryOnly ? 'delivery' : 'storage');
+          if (refresh && !f.complete && !unconfigured) setError('Storage is still incomplete. Check the grants before trying again.');
+        }} />
+      {needed === 'unconfigured' ? (
+        <p role="alert" className="manage-card-blurb">
+          Home’s delivery service is not configured. Ask the estate operator to configure delivery before enabling storage for this {subject}.
+        </p>
+      ) : needed && (
         <div style={{ marginTop: '.45rem', display: 'flex', gap: '.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <BusyButton busy={busy} busyLabel="Signing…" className="btn sm" onClick={() => void enable()}>Enable storage (steward)</BusyButton>
-          <span style={{ fontSize: '.72rem', opacity: 0.8 }}>Its vault key, delivery and interactions grants — signed as the service by you.</span>
+          <span style={{ fontSize: '.72rem', opacity: 0.8 }}>
+            {needed === 'delivery'
+              ? 'This organization cannot store invitations yet. As steward, you authorize its delivery grant.'
+              : <>As steward, you authorize the {subject}’s vault key, delivery and interactions grants.</>}
+          </span>
         </div>
       )}
       {error && <p role="alert" style={{ margin: '.3rem 0 0', fontSize: '.75rem', color: 'var(--color-danger, #b91c1c)' }}>{error}</p>}
@@ -884,6 +915,7 @@ function ServicePlanes({ agent, token, via }: { agent: string; token: string; vi
   );
 }
 
+// ── /treasuries — every treasury, personal + org ────────────────────────
 export function TreasuriesRollup({ token, person, via }: { token: string | null; person: string | null; via: string }) {
   const { agents, loaded, version, reload } = useManagedAgents(token);
   if (!token || !person) return null;
