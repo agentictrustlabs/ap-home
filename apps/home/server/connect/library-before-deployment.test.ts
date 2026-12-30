@@ -23,7 +23,6 @@ function setup(o: { enabled?: boolean } = {}) {
       return Response.json({ ok: false }, { status: 403 });
     if (state.down) return Response.json({ ok: false }, { status: 403 });
     const body = await r.json() as { recordType: string; revision: number; record: unknown };
-    if (op === 'profile.status') return Response.json({ op, enabled: state.enabled, expires: state.enabled ? 2000000000 : null });
     if (!state.enabled) return Response.json({ ok: false }, { status: 403 });
     const row = records.get(body.recordType), live = row && !row.gone;
     if (op === 'record.get') return Response.json(live ? { ok: true, revision: row.rev + 1, record: row.data } : { ok: true, revision: 0, record: null });
@@ -51,9 +50,13 @@ describe('/connect/library before the account is deployed', () => {
   it('saves, lists, opens, edits and removes the person’s own documents in their vault, and keeps no copy here', async () => {
     const f = setup();
     expect(await f.list()).toMatchObject({ status: 200, body: { owner: me, ownerKind: 'person', source: 'vault', artifacts: [] } });
+    expect(f.state.calls).toEqual(['record.get']);
+    f.state.calls.length = 0;
     const saved = await f.post({ action: 'save', artifact: { name: 'Friday.md', folder: 'notes', kind: 'document', source: 'blob', contentType: 'text/markdown', bytesB64: text('Plan the week') } });
     expect(saved).toMatchObject({ status: 200, body: { ok: true, vault: 'landed' } });
     const id = saved.body.artifact.id;
+    // A new document: the index read, the document written, the index written.
+    expect(f.state.calls).toEqual(['record.get', 'record.put', 'record.put']);
     // The form a deployed person's Library and their agent read: an index, and the bytes on the document's own record.
     expect([...f.records.keys()].sort()).toEqual([`content.artifact.${id}`, 'content.catalog']);
     expect(JSON.stringify(f.records.get('content.catalog')!.data)).not.toContain(text('Plan the week'));
@@ -94,7 +97,7 @@ describe('/connect/library before the account is deployed', () => {
     }
     const off = setup({ enabled: false });
     expect((await off.list()).status).toBe(401);
-    expect(off.state.calls).toEqual(['profile.status']);
+    expect(off.state.calls).toEqual(['record.get']);
     expect(f.records.size + off.records.size).toBe(0);
   });
 

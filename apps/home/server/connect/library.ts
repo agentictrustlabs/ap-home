@@ -57,7 +57,7 @@ async function personFrom(request: Request, env: FnContext['env']): Promise<stri
   const auth = request.headers.get('authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   // Ring 0 spec 472 step 2: a session whose account is not deployed, under its own permission (see `scopeFor`).
-  if (!auth) return (await ownRecordsOf(request, env))?.agent ?? null;
+  if (!auth) return (await ownRecordsOf(request, env, 'content.catalog'))?.agent ?? null;
   if (!token) return null;
   const { jwks } = await getServer(env);
   const keys = await importJwks(jwks);
@@ -370,7 +370,7 @@ async function scopeFor(request: Request, env: FnContext['env'], person: string,
     // BEFORE DEPLOYMENT (Ring 0 spec 472 step 2). The same two records a deployed person's Library is made of, in the
     // person's vault, under the session permission the vault checks with each request. No copy is kept at this Home:
     // the catalog is an index and each document's bytes are on its own record, the form the person's agent writes.
-    const own = await ownRecordsOf(request, env);
+    const own = await ownRecordsOf(request, env, 'content.catalog');
     if (!own || own.agent !== person || org) return { ok: false, res: jsonCors({ error: 'This needs a deployed account.', code: 'needs_deployed_account' }, request, 403) };
     let revision = 0;
     const said = <T,>(recordType: string, work: Promise<T>, write = false) => work.catch((e) => {
@@ -387,6 +387,7 @@ async function scopeFor(request: Request, env: FnContext['env'], person: string,
     };
     // Documents are written before the index that names them. If the index then does not move, put each back as it was.
     const undo: Array<() => Promise<unknown>> = [];
+    const known = new Set<string>();
     const abandon = async () => { for (const step of undo.splice(0).reverse()) await step().catch(() => undefined); };
     const moved = (recordType: string) => new LibraryWriteError('This was changed somewhere else. Reload, then try again.', recordType, 409);
     return {
@@ -397,7 +398,9 @@ async function scopeFor(request: Request, env: FnContext['env'], person: string,
         const r = await said('content.catalog', own.get('content.catalog'));
         if (r.record !== null && !Array.isArray(r.record)) throw new LibraryReadError('content.catalog is not a list', 'content.catalog', 502);
         revision = r.revision;
-        return (r.record as LibraryArtifact[] | null) ?? [];
+        const listed = (r.record as LibraryArtifact[] | null) ?? [];
+        for (const e of listed) known.add(`content.artifact.${e.id}`);
+        return listed;
       },
       write: async (list) => {
         try {
@@ -414,9 +417,16 @@ async function scopeFor(request: Request, env: FnContext['env'], person: string,
       abandon,
       putRecord: async (recordType, data) => {
         fits(recordType, data);
-        const at = await said(recordType, own.get(recordType), true);
-        const now = await said(recordType, own.put(recordType, at.revision, data), true);
+        // A document the index does not name is new: written as new, with no read first. If the vault holds
+        // something under that name after all, it says so, and the write is made over what is there.
+        let at: { revision: number; record: unknown } = { revision: 0, record: null };
+        let now = known.has(recordType) ? false as const : await said(recordType, own.put(recordType, 0, data), true);
+        if (now === false) {
+          at = await said(recordType, own.get(recordType), true);
+          now = await said(recordType, own.put(recordType, at.revision, data), true);
+        }
         if (now === false) throw moved(recordType);
+        known.add(recordType);
         // What it was before: absent, or the earlier version.
         undo.push(() => own.put(recordType, now, at.record));
       },
