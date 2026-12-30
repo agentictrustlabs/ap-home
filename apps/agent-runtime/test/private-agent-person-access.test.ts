@@ -96,7 +96,7 @@ it('retains a single approved review under replay, simultaneous confirmations an
   expect(f.profile).toHaveBeenCalledTimes(1);
 });
 
-it('checks expiration, sign-out, deployment and sealed access on each use', async t => {
+it('checks expiration, sign-out and the enabled permission itself, and leaves deployment and the signature to the vault', async t => {
   const f = await station(t);
   const { interact } = f.user;
   let review = await f.review();
@@ -105,9 +105,7 @@ it('checks expiration, sign-out, deployment and sealed access on each use', asyn
   f.state.offset = 0;
   review = await f.review();
   expect(await interact(review.approve)).toMatchObject({ enabled: true });
-  f.state.deployed = true;
-  expect(await interact(get)).toBeNull();
-  f.state.deployed = false;
+  // A sealed permission that is not the one this gate enabled is refused before the vault is asked for a record.
   const [key, saved] = [...f.rows].find(([,row]) => 'wrapper' in row)!;
   const access = personProfileAccess.parse(saved);
   for (const fields of [{ nonce: random() }, { owner: f.owner }, { sessionId: random() }, { resources: ['vault:*'] }, { resources: ['vault:impact-profile'] }]) {
@@ -115,17 +113,27 @@ it('checks expiration, sign-out, deployment and sealed access on each use', asyn
     expect(await interact(get)).toBeNull();
   }
   f.rows.set(key, saved);
-  const original = f.service.verify;
-  f.service.verify = async () => false;
+  expect(f.profile).not.toHaveBeenCalled();
+  // Spec 472, one check: deployment, the signature and the permission's row are the vault's, on every request. The
+  // gate hands it the permission it enabled and repeats nothing; what the vault refuses, the gate refuses.
+  const verify = vi.spyOn(f.service, 'verify');
+  f.state.deployed = true;
+  expect(await interact(get)).toMatchObject({ ok: true });
+  f.state.deployed = false;
+  expect(verify).not.toHaveBeenCalled();
+  expect(f.profile).toHaveBeenCalledTimes(1);
+  expect(f.profile.mock.calls[0]![0]).toMatchObject({ owner: f.actor, enrollment: access.grant.enrollment, authorization: access, command: get });
+  f.profile.mockImplementationOnce(async () => null);
   expect(await interact(get)).toBeNull();
-  f.service.verify = original;
+  expect(f.profile).toHaveBeenCalledTimes(2);
+  // What the gate holds itself is still checked here, first: the session's end and sign-out.
   f.state.offset = 900;
   expect(await interact(get)).toBeNull();
   f.state.offset = 0;
   expect(await f.user.act({ action: 'logout' })).toEqual({ action: 'logout' });
   expect(await interact(get)).toBeNull();
   expect(f.db.prepare('SELECT * FROM private_agent_profiles').all()).toEqual([]);
-  expect(f.profile).not.toHaveBeenCalled();
+  expect(f.profile).toHaveBeenCalledTimes(2);
 });
 
 it('keeps the email signing intent constrained and catches wrong replies and document commands', async t => {
