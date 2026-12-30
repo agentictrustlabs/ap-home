@@ -1,4 +1,4 @@
-// Cloudflare Home for new AP-series estates. Secrets use stdin and stay on the
+// Cloudflare Home for estates whose Home the operator reserved. Secrets use stdin and stay on the
 // single estate Worker across builds. Only public browser settings reach Next.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -95,15 +95,50 @@ export function homeConfig(template:Record<string,unknown>,id:string,town:string
   return {config,host};
 }
 
-/** The live Home's bindings, names and public values (Cloudflare returns no secret value). One GET. */
-export async function liveHomeBindings(id:string):Promise<Binding[]> {
+async function homeSettings(id:string):Promise<Response> {
   const account=process.env.CLOUDFLARE_ACCOUNT_ID;
   const token=process.env.CLOUDFLARE_API_TOKEN;
   if(!account || !token) throw Error('Missing Cloudflare account or token');
   const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
-  const response=await fetch(base+'scripts/'+id+'-home/settings',{headers:{authorization:'Bearer '+token},redirect:'error'});
+  return fetch(base+'scripts/'+id+'-home/settings',{headers:{authorization:'Bearer '+token},redirect:'error'});
+}
+
+/** The live Home's bindings, names and public values (Cloudflare returns no secret value). One GET. */
+export async function liveHomeBindings(id:string):Promise<Binding[]> {
+  const response=await homeSettings(id);
   if(!response.ok) throw Error('Reserve the Home first with ap-studio estate cloudflare ('+response.status+')');
   return ((await response.json()) as {result:{bindings:Binding[]}}).result.bindings;
+}
+
+/** The numbered pilot estates. Cloudflare from their first build, before declarations recorded the provider. */
+export const apSeries=(id:string)=>/^ap[1-9][0-9]*-estate$/.test(id);
+
+/** An express choice of Home provider, from the request or the operator. Anything else stops the build. */
+export function expressHome(...said:unknown[]):'cloudflare'|'vercel'|undefined {
+  const given=said.filter(v=>v!==undefined && v!==null && v!=='');
+  for(const v of given) if(v!=='cloudflare' && v!=='vercel') throw Error('The Home provider is cloudflare or vercel');
+  if(new Set(given).size>1) throw Error('The request and the operator name different Home providers');
+  return given[0] as 'cloudflare'|'vercel'|undefined;
+}
+
+/**
+ * WHICH HOME AN ESTATE GETS. Cloudflare, whatever the estate is called, unless Vercel is expressly chosen. The
+ * Home's host is its passkey domain and cannot change, so there is no fallback: a Cloudflare Home that the
+ * operator has not reserved (`ap-studio estate cloudflare`) stops the build at its address step.
+ *   an owner's own build, or a saved Vercel project   stays as it is
+ *   an estate already declared                       what its declaration says (none recorded: Vercel, but
+ *                                                    Cloudflare for the numbered pilot estates)
+ *   a new estate                                     Vercel only when expressly chosen, otherwise Cloudflare
+ */
+export function cloudHomeChosen(o:{id:string;own:boolean;vercelProjectId?:string;
+    declared?:{homeProvider?:string}|null;express?:'cloudflare'|'vercel'}):boolean {
+  if(o.own || o.vercelProjectId) return false;
+  if(o.declared) {
+    const was=o.declared.homeProvider==='cloudflare' || (!o.declared.homeProvider && apSeries(o.id));
+    if(o.express && (o.express==='cloudflare')!==was) throw Error('Refusing a change of Home provider');
+    return was;
+  }
+  return o.express!=='vercel';
 }
 
 export async function prepareCloudflare(id:string,town:string,expected?:string,services:{binding:string;service:string}[]=[],vars:Settings={}) {

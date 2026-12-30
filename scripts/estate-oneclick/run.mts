@@ -29,7 +29,7 @@
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
-import { prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile, signInBuildInputs } from './cloudflare-home.mts';
+import { cloudHomeChosen, expressHome, prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile, signInBuildInputs } from './cloudflare-home.mts';
 import { declaredReleaseBindings, releaseBindingsMissing, stageReleaseBindings } from './release-bindings.mts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -98,7 +98,7 @@ const AUTH: string | Signer | undefined = BUILD_KEY ? await ecSigner(BUILD_KEY.s
 type Result = { homeOrigin: string; hosts: Record<string, string>; agents: Record<string, string>; namingGate?: string };
 type Request = {
   requestId: string; id: string; name: string; requestedBy: string; ownerKey: JsonWebKey;
-  hosting: Hosting; repo?: string; workersSubdomain?: string; buildKey?: { enc: JsonWebKey; sig: JsonWebKey };
+  hosting: Hosting; /** Vercel only when expressly chosen. */ homeProvider?: 'cloudflare' | 'vercel'; repo?: string; workersSubdomain?: string; buildKey?: { enc: JsonWebKey; sig: JsonWebKey };
   /** Finish only: what the owner's build reported at its handover. */
   result?: Result;
   /** Set once the town has delivered the sealed town package. */
@@ -316,10 +316,12 @@ function deployedDigest(): string {
   return h.digest('hex');
 }
 const names = existing ? existing.names : workerNames(request.id);
-// The operator has reserved the exact hostname and a fresh D1 store for this series.
+// Cloudflare unless Vercel is expressly chosen, by the request or by the operator (ESTATE_HOME_PROVIDER).
 // A saved Vercel project always retains its original origin.
-const cloudHome = !OWN && !state.vercelProjectId && /^ap[1-9][0-9]*-estate$/.test(request.id);
-if (cloudHome && !TOWN.deployment) throw Error('Cloudflare Home requires a descriptor town');
+const cloudHome = cloudHomeChosen({ id: request.id, own: OWN, vercelProjectId: state.vercelProjectId,
+  declared: existsSync(DECL) ? JSON.parse(readFileSync(DECL, 'utf8')) : null,
+  express: expressHome(request.homeProvider, process.env.ESTATE_HOME_PROVIDER) });
+if (cloudHome && !TOWN.deployment) throw Error('A Cloudflare Home needs a town with its own signed record. For a Vercel Home, say so expressly: ESTATE_HOME_PROVIDER=vercel');
 let verifiedGateId: string | undefined; // in memory only. A resumed Home rechecks its own vault.
 let cloudBuild: Record<string,string> | undefined;
 const localVars = (): Record<string, string> => Object.fromEntries(readFileSync(LOCAL, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => { const i = l.indexOf('='); return [l.slice(0, i), l.slice(i + 1).replace(/^'(.*)'$/, '$1')]; }));
