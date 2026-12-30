@@ -39,6 +39,16 @@ test('new estates reject inline evidence credentials and never copy a sibling re
   }
 });
 
+test('a new estate does not inherit the sibling\'s published status binding', () => {
+  // Its issuer starts in bootstrap mode, where the runtime refuses ISSUER_PUBLISHED (conflicting_publication_bindings).
+  const source = toml + '[[env.faithnet.services]]\nbinding = "MCP"\nservice = "demo-mcp-faithnet"\n\n' +
+    '[[env.faithnet.services]]\nbinding = "ISSUER_PUBLISHED"\nservice = "demo-mcp-faithnet"\nentrypoint = "IssuerPublicStatus"\n';
+  const { block, dropped } = stampEnvBlock(source, input);
+  assert.match(block, /binding = "MCP"\nservice = "test-vault"/);
+  assert.doesNotMatch(block, /ISSUER_PUBLISHED|IssuerPublicStatus/);
+  assert.ok(dropped.some((d) => d.startsWith('ISSUER_PUBLISHED')));
+});
+
 test('hosted outbound mail is explicitly configured without inheriting inbound zones', () => {
   const { block } = stampEnvBlock(toml, { ...input, outboundEmail: { from: 'invites@faithnet.ai', name: 'Test Estate' } });
   assert.match(block, /\[\[env.test-estate.send_email\]\]/);

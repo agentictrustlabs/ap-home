@@ -289,6 +289,12 @@ export function stampEnvBlock(toml: string, input: StampInput): StampResult {
         dropped.push(binding + ' — another estate’s private credential service');
         continue;
       }
+      // The sibling's vault publishes its status lists. A new estate's issuer starts in bootstrap mode, where the
+      // runtime refuses this binding (`conflicting_publication_bindings`); its own issuer-host step binds it later.
+      if (binding === 'ISSUER_PUBLISHED') {
+        dropped.push(binding + ' — the sibling\'s published status lists; this estate\'s issuer-host step binds its own');
+        continue;
+      }
       const svc = /service\s*=\s*"([^"]+)"/.exec(lines.join('\n'))?.[1] ?? '';
       if (new RegExp(sib.ownWorkerPattern).test(svc) && !new RegExp(sib.townWorkerPattern).test(svc)) {
         dropped.push(`[${s.name}] binding to ${svc} — ${sib.env}'s own Worker`);
