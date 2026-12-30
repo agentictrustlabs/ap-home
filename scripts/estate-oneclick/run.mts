@@ -29,7 +29,7 @@
 // --dry-run runs every step against a RECORDING shell and HTTP client: files are written exactly as for real, cloud
 // commands are recorded instead of run, and the plan they make is printed. It is how the build is tested.
 
-import { prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile, signInBuildInputs } from './cloudflare-home.mts';
+import { cloudHomeChosen, prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile, signInBuildInputs } from './cloudflare-home.mts';
 import { declaredReleaseBindings, releaseBindingsMissing, stageReleaseBindings } from './release-bindings.mts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -316,9 +316,10 @@ function deployedDigest(): string {
   return h.digest('hex');
 }
 const names = existing ? existing.names : workerNames(request.id);
-// The operator has reserved the exact hostname and a fresh D1 store for this series.
+// The operator's reservation of the exact hostname and a fresh D1 store decides, whatever the estate is called.
 // A saved Vercel project always retains its original origin.
-const cloudHome = !OWN && !state.vercelProjectId && /^ap[1-9][0-9]*-estate$/.test(request.id);
+const cloudHome = await cloudHomeChosen({ id: request.id, town: TOWN.town, own: OWN, vercelProjectId: state.vercelProjectId,
+  declared: existsSync(DECL) ? JSON.parse(readFileSync(DECL, 'utf8')) : null, descriptorTown: !!TOWN.deployment, dry: DRY });
 if (cloudHome && !TOWN.deployment) throw Error('Cloudflare Home requires a descriptor town');
 let verifiedGateId: string | undefined; // in memory only. A resumed Home rechecks its own vault.
 let cloudBuild: Record<string,string> | undefined;

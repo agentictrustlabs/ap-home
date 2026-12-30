@@ -1,4 +1,4 @@
-// Cloudflare Home for new AP-series estates. Secrets use stdin and stay on the
+// Cloudflare Home for estates whose Home the operator reserved. Secrets use stdin and stay on the
 // single estate Worker across builds. Only public browser settings reach Next.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -95,15 +95,53 @@ export function homeConfig(template:Record<string,unknown>,id:string,town:string
   return {config,host};
 }
 
-/** The live Home's bindings, names and public values (Cloudflare returns no secret value). One GET. */
-export async function liveHomeBindings(id:string):Promise<Binding[]> {
+async function homeSettings(id:string):Promise<Response> {
   const account=process.env.CLOUDFLARE_ACCOUNT_ID;
   const token=process.env.CLOUDFLARE_API_TOKEN;
   if(!account || !token) throw Error('Missing Cloudflare account or token');
   const base='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
-  const response=await fetch(base+'scripts/'+id+'-home/settings',{headers:{authorization:'Bearer '+token},redirect:'error'});
+  return fetch(base+'scripts/'+id+'-home/settings',{headers:{authorization:'Bearer '+token},redirect:'error'});
+}
+
+/** The live Home's bindings, names and public values (Cloudflare returns no secret value). One GET. */
+export async function liveHomeBindings(id:string):Promise<Binding[]> {
+  const response=await homeSettings(id);
   if(!response.ok) throw Error('Reserve the Home first with ap-studio estate cloudflare ('+response.status+')');
   return ((await response.json()) as {result:{bindings:Binding[]}}).result.bindings;
+}
+
+/** What the operator reserved for this estate's Home, or null when nothing is reserved. Any other answer stops the build. */
+export async function reservedHomeBindings(id:string):Promise<Binding[]|null> {
+  const response=await homeSettings(id);
+  if(response.status===404) return null;
+  if(!response.ok) throw Error('Could not read the Home reservation ('+response.status+')');
+  return ((await response.json()) as {result:{bindings:Binding[]}}).result.bindings;
+}
+
+/** The numbered pilot estates. They take a Cloudflare Home whatever else is true, as they always have. */
+export const apSeries=(id:string)=>/^ap[1-9][0-9]*-estate$/.test(id);
+
+/**
+ * WHICH HOME AN ESTATE GETS. The operator's reservation decides, not the estate's name: an estate of any short
+ * name whose Home the operator reserved with `ap-studio estate cloudflare` is built on Cloudflare. The Home's
+ * host is its passkey domain and cannot change, so nothing here is guessed:
+ *   an owner's own build, or a saved Vercel project   stays as it is
+ *   a numbered pilot estate                          Cloudflare, reserved or not (the build stops if it is not)
+ *   an estate already declared                       what its declaration says
+ *   a new estate on a town with its own record       Cloudflare if its exact reservation exists, else Vercel
+ * A Worker of the Home's name that is not this estate's reservation in this town stops the build.
+ */
+export async function cloudHomeChosen(o:{id:string;town:string;own:boolean;vercelProjectId?:string;
+    declared?:{homeProvider?:string}|null;descriptorTown:boolean;dry:boolean},
+    read:(id:string)=>Promise<Binding[]|null>=reservedHomeBindings):Promise<boolean> {
+  if(o.own || o.vercelProjectId) return false;
+  if(apSeries(o.id)) return true;
+  if(o.declared) return o.declared.homeProvider==='cloudflare';
+  if(!o.descriptorTown || o.dry) return false;
+  const bindings=await read(o.id);
+  if(!bindings) return false;
+  reservation(o.id,o.town,bindings);
+  return true;
 }
 
 export async function prepareCloudflare(id:string,town:string,expected?:string,services:{binding:string;service:string}[]=[],vars:Settings={}) {
