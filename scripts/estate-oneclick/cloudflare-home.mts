@@ -1,7 +1,10 @@
 // Cloudflare Home for estates whose Home the operator reserved. Secrets use stdin and stay on the
 // single estate Worker across builds. Only public browser settings reach Next.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { getAddress } from 'viem';
+import { WORKSPACES, fillIn, pairs, refusal, rename, roundTrips, standIns, templateExists, templateInputs, templateKey, type EstateFacts } from './home-template.mts';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -241,25 +244,67 @@ export function homeBuildStamp(inputs: Settings, git:(args:string[])=>string = (
   } catch { return null; }
 }
 
+/** Where built templates are kept: outside every checkout, so a fresh one finds them. */
+export const templateHome = () => process.env.AP_HOME_TEMPLATES ?? resolve(homedir(), '.cache', 'ap-home-templates');
+
+/** This estate's Home from the template, in `out`. Null when it is there; otherwise why it is not (the caller builds from source). */
+export function fillFromTemplate(name: string, inputs: Settings, out: string, build: (inputs: Settings) => void): string | null {
+  const id = name.endsWith('-home') ? name.slice(0, -5) : '', chain = Number(inputs.NEXT_PUBLIC_CHAIN_ID);
+  const addresses = ['NEXT_PUBLIC_HOME_MCP_ACT_DELEGATE', 'NEXT_PUBLIC_HOME_MCP_DELEGATE', 'NEXT_PUBLIC_INTERACTIONS_SERVICE_SA'].map((k) => inputs[k]).filter((a): a is string => !!a);
+  if (!id || !Number.isSafeInteger(chain) || !inputs.NEXT_PUBLIC_CONNECT_DOMAIN || !inputs.NEXT_PUBLIC_BRAND_NAME || !inputs.NEXT_PUBLIC_ESTATE_NAME) return 'this estate\'s inputs do not name its id, chain, host and names';
+  if (new Set(addresses.map((a) => a.toLowerCase())).size !== addresses.length) return 'two of its addresses are the same';
+  const facts: EstateFacts = { id, homeHost: inputs.NEXT_PUBLIC_CONNECT_DOMAIN, brand: inputs.NEXT_PUBLIC_BRAND_NAME, estateName: inputs.NEXT_PUBLIC_ESTATE_NAME, addresses,
+    ...(inputs[WORKSPACES] ? { workspaces: inputs[WORKSPACES] } : {}) };
+  const no = refusal(facts);
+  if (no) return 'the template cannot stand in for ' + no;
+  const stand = standIns(getAddress, addresses.length), list = pairs(facts, stand, chain), t = templateInputs(inputs, facts, stand, chain);
+  const off = roundTrips(inputs, t, list, facts, chain);
+  if (off) return 'filling the template in would not give back ' + off;
+  const source = homeBuildStamp({});
+  if (!source) return 'this is not a git checkout, so the source cannot be told apart';
+  const dir = resolve(templateHome(), templateKey(source, t));
+  if (!templateExists(dir)) {
+    console.log('Building the Home template for this source and town (once; estates after this one are filled in from it)');
+    rmSync(out, { recursive: true, force: true });
+    build(t);
+    mkdirSync(templateHome(), { recursive: true });
+    const staging = dir + '.building-' + process.pid;
+    rmSync(staging, { recursive: true, force: true }); cpSync(out, staging, { recursive: true });
+    rmSync(dir, { recursive: true, force: true }); renameSync(staging, dir);
+  } else console.log('The Home template for this source and town is on disk: filling it in');
+  const r = fillIn(dir, out, list, stand);
+  if (r.left.length) { rmSync(out, { recursive: true, force: true }); return 'a stand-in was left in ' + r.left.slice(0, 3).join(', '); }
+  const renamed = rename(dir, out);
+  console.log(`Filled in: ${r.changed} files, ${r.recounted} counted texts, ${Object.keys(renamed).length} files renamed after their content`);
+  return null;
+}
+
 export function deployCloudflare(name: string, params: Settings) {
   // Every public build input comes from `params` and nothing from this process: a DEMO_*_URL exported in the
   // operator's shell would otherwise build another estate's addresses into this Home.
   const allowed = ['PATH','HOME','CI','PNPM_HOME','TMPDIR'];
-  const env = {...Object.fromEntries(Object.entries(process.env).filter(([key])=>allowed.includes(key))), ...homeBuildInputs(params)};
-  // THE BUILD IS REUSED when nothing it reads has changed. A build is a function of the source and of its public
-  // inputs; bindings and the Worker's own settings are in the generated config, which only the deploy reads. So a
-  // step that adds a binding or a setting (the mailbox challenge) deploys the build already on disk: seconds, where
-  // a build is minutes. The stamp is written only after a build succeeds, beside the output it describes.
-  const stamp = resolve(home,'.open-next','.estate-build-stamp'), now = homeBuildStamp(homeBuildInputs(params));
-  if (now && existsSync(stamp) && existsSync(resolve(home,'.open-next','worker.js')) && readFileSync(stamp,'utf8')===now)
-    console.log('The Home build on disk is for this source and these inputs: deploying it without building again');
-  else {
-    rmSync(stamp,{force:true});
-    execFileSync(resolve(home,'node_modules/.bin/opennextjs-cloudflare'), ['build'], {
-      cwd:home,env:{ ...env, NODE_OPTIONS:'--max-old-space-size=5120', NEXT_TELEMETRY_DISABLED:'1', AP_HOME_STORAGE:'d1' },
-      stdio:'inherit',
-    });
-    if (now) writeFileSync(stamp,now);
+  const build = (inputs: Settings) => execFileSync(resolve(home,'node_modules/.bin/opennextjs-cloudflare'), ['build'], {
+    cwd:home,env:{ ...Object.fromEntries(Object.entries(process.env).filter(([key])=>allowed.includes(key))), ...inputs, NODE_OPTIONS:'--max-old-space-size=5120', NEXT_TELEMETRY_DISABLED:'1', AP_HOME_STORAGE:'d1' },
+    stdio:'inherit',
+  });
+  const out = resolve(home,'.open-next');
+  // BUILT ONCE, FILLED IN (home-template.mts). The Home is built with a stand-in for each value that is this
+  // estate's own, kept under the digest of its source and its other inputs, and this estate's Home is that build
+  // with its values filled in: seconds, where a build is minutes. Anything the filling cannot vouch for (a value of
+  // a shape it does not know, a stand-in left over) and the Home is built from source, as before.
+  // ESTATE_HOME_BUILD=source builds from source regardless.
+  const filled = process.env.ESTATE_HOME_BUILD === 'source' ? 'asked for a build from source' : fillFromTemplate(name, homeBuildInputs(params), out, build);
+  if (filled !== null) {
+    console.log('The Home is built from source: ' + filled);
+    // THE BUILD IS REUSED when nothing it reads has changed: a step that adds a binding or a setting deploys it again.
+    const stamp = resolve(out,'.estate-build-stamp'), now = homeBuildStamp(homeBuildInputs(params));
+    if (now && existsSync(stamp) && existsSync(resolve(out,'worker.js')) && readFileSync(stamp,'utf8')===now)
+      console.log('The Home build on disk is for this source and these inputs: deploying it without building again');
+    else {
+      rmSync(stamp,{force:true});
+      build(homeBuildInputs(params));
+      if (now) writeFileSync(stamp,now);
+    }
   }
   checkHomeConfig(JSON.parse(readFileSync(cfg,'utf8')),name);
   run(['deploy','--config',cfg,'--dry-run']);
