@@ -87,7 +87,13 @@ export async function claimCommonsEstateName(o: { label: string; agent: Address;
   log(`committed to ${name}; revealing after the minimum wait`);
   await o.meanwhile?.();
   await new Promise((r) => setTimeout(r, Math.max(0, age - (Date.now() - committed))));
-  await send('register', [o.label, o.agent, secret]);
+  // AP Commons makes a block only when it has a transaction, so "ten seconds of the chain's clock" is not ten seconds
+  // here: on 2026-12-31 a reveal 13 seconds after the commitment was refused. A refused reveal sends nothing (it fails
+  // when its gas is estimated), so it is tried again every two seconds until the chain accepts it.
+  for (let attempt = 0; ; attempt++) {
+    try { await send('register', [o.label, o.agent, secret]); break; }
+    catch (e) { if (attempt >= 12 || !/revert/i.test(String((e as Error).message))) throw e; await new Promise((r) => setTimeout(r, 2_000)); }
+  }
   node = await nodeOf();
   if (/^0x0{64}$/i.test(node)) throw new Error(`${name} was registered but AP Commons does not list it yet; run the build again`);
   return { name, node, claimed: true };
