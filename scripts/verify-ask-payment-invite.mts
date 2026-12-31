@@ -17,6 +17,7 @@ import {
   buildDigestBindingCaveat, capabilityHandler, paymentHandler, hashDelegation, ROOT_AUTHORITY,
   type Caveat, type Delegation, type MandateRequirementV1,
 } from '@agenticprimitives/delegation';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -32,7 +33,7 @@ const PAYEE = '0x8c5cddca27c088a65e58e94403acdc9bc3eb7fe3' as Address;    // bob
 const AMOUNT = 25_000_000n;                                                // 25 USDC
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 400), _status: r.status }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const bal = (a: Address) => pub.readContract({ address: E.usdc, abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'uint256' }] }], functionName: 'balanceOf', args: [a] }) as Promise<bigint>;
 
 const signin = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: 'alice', client_id: 'demo-jp' }) }));

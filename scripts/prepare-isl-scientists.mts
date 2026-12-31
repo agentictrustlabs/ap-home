@@ -7,6 +7,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { getDeployments } from '@ap-home/deployments';
 import { createPublicClient, http, type Hex } from 'viem';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const opt = (key: string) => { const i = process.argv.indexOf(`--${key}`); return i < 0 ? undefined : process.argv[i + 1]; };
 const secretFile = opt('secret-file');
@@ -14,8 +15,8 @@ if (!secretFile?.startsWith('/') || !process.argv.includes('--prepare')) throw n
 if (secretFile.startsWith(process.cwd() + '/')) throw new Error('Custodian keys must live outside the repository');
 const rpc = process.env.RPC_URL ?? 'https://rpc.faithnet.io';
 const dep = getDeployments('faithchain');
-const client = new AgentAccountClient({ rpcUrl: rpc, chainId: 34348, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });
-const publicClient = createPublicClient({ transport: http(rpc) });
+const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: rpc, chainId: 34348, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });
+const publicClient = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpc) });
 if (await publicClient.getChainId() !== 34348) throw new Error('This provisioning batch is only for Faithnet/faithchain 34348');
 const seeds = JSON.parse(readFileSync('demo/isl-scientists.profiles.json', 'utf8'));
 type Person = { name: string; blurb: string; eoaPrivateKey: Hex; sa?: Hex; demoGroup?: string; publicOnlyClients?: string[]; archetypeId?: string };

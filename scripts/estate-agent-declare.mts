@@ -21,6 +21,7 @@ import { buildRegisterProfileCall } from '@agenticprimitives/agent-profile';
 import { createPublicClient, decodeEventLog, encodeFunctionData, http, keccak256, recoverMessageAddress, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDeployments } from '@ap-home/deployments';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation:
 // a generation-1 literal here kept chartering against a factory the estate had left (spec 445 estate reset, 2026-11-11).
 const DEP = getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, `0x${string}`>;
@@ -63,8 +64,8 @@ const ABI = [
   { type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ name: 'a', type: 'address' }], outputs: [{ type: 'bool' }] },
 ] as const;
 const chain = { id: CHAIN_ID, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
-const pc = createPublicClient({ chain, transport: http(RPC) });
-const client = new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(RPC) });
+const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
 
 const isCust = await pc.readContract({ address: agent, abi: ABI, functionName: 'isCustodian', args: [custodianAddress] }).catch(() => null);
 if (isCust !== true) { console.error(`${who} is not a custodian of ${agent} — nothing signed`); process.exit(1); }

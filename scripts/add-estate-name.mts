@@ -25,6 +25,7 @@ import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { getDeployments } from '@ap-home/deployments';
 import { loadTown } from './estate-oneclick/town.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 /** naming.svc may not register here, or the clerk cannot sign for it: nothing was changed and an operator must act. */
 const NOT_DELEGATED = 3;
@@ -46,7 +47,7 @@ const d = (process.env.DEPLOYMENT_FILE ? JSON.parse(readFileSync(process.env.DEP
 if (Number(d.chainId) !== town.chain.id) throw new Error('the pinned deployment is not this town\'s chain');
 const resolver = d.agentNameResolver;
 if (!resolver) throw new Error('the pinned deployment names no agent name resolver');
-const pc = createPublicClient({ transport: http(rpc, { retryCount: 0 }) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpc, { retryCount: 0 }) });
 if (await pc.getChainId() !== town.chain.id) throw new Error('RPC chain does not match the town');
 
 const registry = d.agentNameRegistry as Address;

@@ -12,6 +12,7 @@ import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { getDeployments } from '@ap-home/deployments';
 import { loadTown } from './estate-oneclick/town.mts';
 import { ensureNamingGate } from './estate-oneclick/naming-gate.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (n: string) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
 const estate = arg('--estate');
@@ -31,7 +32,7 @@ const d = (process.env.DEPLOYMENT_FILE ? JSON.parse(readFileSync(process.env.DEP
 };
 const priced = d.pricedSubregistries as Record<string, Address>;
 if (Number(d.chainId) !== town.chain.id || !priced || !Object.keys(priced).length) throw new Error('no matching priced deployment');
-const pc = createPublicClient({ transport: http(rpc, { retryCount: 0 }) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpc, { retryCount: 0 }) });
 if (await pc.getChainId() !== town.chain.id) throw new Error('RPC chain does not match the town');
 const naming = new AgentNamingClient({ rpcUrl: rpc, chainId: town.chain.id, registry: d.agentNameRegistry, universalResolver: d.agentNameUniversalResolver });
 const governor = await naming.resolveName('naming.svc');

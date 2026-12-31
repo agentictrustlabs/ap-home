@@ -13,6 +13,7 @@
 import { receiptDigest, type StepReceipt } from '@agenticprimitives/orchestration';
 import { createPublicClient, http, defineChain, type Hex } from 'viem';
 import { fixture as fx, HOME, A2A } from './fixture.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 
 
@@ -63,7 +64,7 @@ const mandate = (row as { mandate?: string }).mandate;
 if (!RPC) console.log(`  chain: NOT CHECKED — this run holds no chain RPC (set RPC_URL to a node of chain 34348 to confirm the transaction and the mandate's revocation state yourself)${mandate ? `; the row names mandate ${mandate.slice(0, 14)}…` : ''}`);
 else {
 const chain = defineChain({ id: 34348, name: 'faithchain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
-const pub2 = createPublicClient({ chain, transport: http(RPC) });
+const pub2 = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(RPC) });
 const rcpt = await pub2.getTransactionReceipt({ hash: row.anchoredBy as Hex }).catch((e: Error) => { fail(`the anchor ${row.anchoredBy} is not on the chain at ${RPC}: ${e.message.slice(0, 120)}`); });
 console.log(`  chain: tx ${row.anchoredBy.slice(0, 14)}… ${rcpt!.status} in block ${rcpt!.blockNumber}`);
 if (rcpt!.status !== 'success') fail('the anchoring transaction did not succeed');

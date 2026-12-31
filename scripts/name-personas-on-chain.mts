@@ -17,6 +17,7 @@ import { AgentAccountClient, buildExecuteBatchCallData } from '@agenticprimitive
 import { AgentNamingClient, buildDeclareAgentTypeCalls, buildTypedClaimCalls, generateClaimSecret, SUBREGISTRY_MIN_COMMIT_AGE_SECONDS, derivedTypeForTld } from '@agenticprimitives/agent-naming';
 import { createPublicClient, decodeEventLog, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (k: string) => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const roster = arg('roster'), depFile = arg('deployment-file'), rpc = arg('rpc'), relayFile = (arg('relay-key-file') ?? '').replace(/^~/, process.env.HOME ?? '');
@@ -32,8 +33,8 @@ const subregistry = dep.permissionlessSubregistries?.[tld];
 if (!subregistry) { console.error(`the deployment has no permissionless subregistry for ".${tld}"`); process.exit(1); }
 
 const chain = { id: dep.chainId, name: `chain-${dep.chainId}`, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } } } as const;
-const pc = createPublicClient({ chain, transport: http(rpc) });
-const account = new AgentAccountClient({ rpcUrl: rpc, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(rpc) });
+const account = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: rpc, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });
 const naming = new AgentNamingClient({ rpcUrl: rpc, chainId: dep.chainId, registry: dep.agentNameRegistry, universalResolver: dep.agentNameUniversalResolver, subregistries: dep.permissionlessSubregistries, profileResolver: dep.agentProfileResolver });
 const PROFILE_ABI = [{ type: 'function', name: 'isRegistered', stateMutability: 'view', inputs: [{ name: 'agent', type: 'address' }], outputs: [{ type: 'bool' }] }] as const;
 const OP_EVENT = { type: 'event', name: 'UserOperationEvent', inputs: [{ name: 'userOpHash', type: 'bytes32', indexed: true }, { name: 'sender', type: 'address', indexed: true }, { name: 'paymaster', type: 'address', indexed: true }, { name: 'nonce', type: 'uint256' }, { name: 'success', type: 'bool' }, { name: 'actualGasCost', type: 'uint256' }, { name: 'actualGasUsed', type: 'uint256' }] } as const;

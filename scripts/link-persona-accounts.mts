@@ -38,6 +38,7 @@ const RESOLVER_ABI = [
   { type: 'function', name: 'getStringArr', stateMutability: 'view', inputs: [{ name: 'subject', type: 'bytes32' }, { name: 'predicate', type: 'bytes32' }], outputs: [{ type: 'string[]' }] },
 ] as const;
 import { privateKeyToAccount } from 'viem/accounts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const argv = process.argv.slice(2);
 const chainArgs: string[] = []; let relayFile = ''; let only: string[] = []; const dry = argv.includes('--dry-run');
@@ -51,8 +52,8 @@ const chains = chainArgs.map((a) => {
   const [roster, depFile, rpc] = a.split(',') as [string, string, string];
   const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Dep;
   return { rpc, dep, roster: JSON.parse(readFileSync(roster, 'utf8')) as Roster, caip2: `eip155:${dep.chainId}`,
-    pc: createPublicClient({ transport: http(rpc) }),
-    account: new AgentAccountClient({ rpcUrl: rpc, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory }),
+    pc: createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpc) }),
+    account: new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: rpc, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory }),
     naming: new AgentNamingClient({ rpcUrl: rpc, chainId: dep.chainId, registry: dep.agentNameRegistry, universalResolver: dep.agentNameUniversalResolver }) };
 });
 const OP_EVENT = { type: 'event', name: 'UserOperationEvent', inputs: [{ name: 'userOpHash', type: 'bytes32', indexed: true }, { name: 'sender', type: 'address', indexed: true }, { name: 'paymaster', type: 'address', indexed: true }, { name: 'nonce', type: 'uint256' }, { name: 'success', type: 'bool' }, { name: 'actualGasCost', type: 'uint256' }, { name: 'actualGasUsed', type: 'uint256' }] } as const;

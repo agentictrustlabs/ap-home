@@ -8,6 +8,7 @@
 // keys (scripts/lib/vault-accounts.mts), and no raw key is held here.
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { createPublicClient, decodeEventLog, http, type Address, type Hex, type LocalAccount } from 'viem';
+import { CHAIN_POLL_MS } from './chain-poll.mts';
 
 const NONCE_ABI = [{ type: 'function', name: 'getNonce', stateMutability: 'view', inputs: [{ name: 'sender', type: 'address' }, { name: 'key', type: 'uint192' }], outputs: [{ type: 'uint256' }] }] as const;
 const OP_EVENT = { type: 'event', name: 'UserOperationEvent', inputs: [
@@ -32,7 +33,7 @@ export type SendAsAgent = (sender: Address, call: { to: Address; value?: bigint;
 
 export function userOpSender(input: UserOpSenderInput): SendAsAgent {
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
-  const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
+  const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(input.rpcUrl) });
   const { client, custodian, relayer, log } = input;
   const nonceOf = (sender: Address) => pc.readContract({ address: input.entryPoint, abi: NONCE_ABI, functionName: 'getNonce', args: [sender, 0n] });
   return async (sender, call, what, pin) => {

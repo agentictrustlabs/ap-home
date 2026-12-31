@@ -57,6 +57,7 @@ import { gateChain } from './lib/gate-chain.mts';
 import { runtimeOf, vaultOf } from './lib/estate-hosts.mts';
 import type { EstateDeclaration } from './estate-shape.mts';
 import type { GateFixtureV1 } from './fixture.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
@@ -228,7 +229,7 @@ async function bindVaultKey(s: Session, sa: Address, what: string): Promise<void
  *  says WHAT the address is; it names no owner (that is the charteredUnder edge, left off for a nameless agent). */
 const PROFILE_ABI = [{ type: 'function', name: 'isRegistered', stateMutability: 'view', inputs: [{ name: 'agent', type: 'address' }], outputs: [{ type: 'bool' }] }, { type: 'function', name: 'getBytes32Property', stateMutability: 'view', inputs: [{ name: 'agent', type: 'address' }, { name: 'predicate', type: 'bytes32' }], outputs: [{ type: 'bytes32' }] }] as const;
 const EXECUTE_ABI = [{ type: 'function', name: 'execute', stateMutability: 'nonpayable', inputs: [{ name: 'to', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'data', type: 'bytes' }], outputs: [] }] as const;
-const pub = createPublicClient({ transport: http(`${A2A}/rpc`) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(`${A2A}/rpc`) });
 async function declareType(s: Session, agent: Address, type: 'treasury' | 'org', what: string): Promise<void> {
   const resolver = String(GC.record.agentProfileResolver ?? '') as Address;
   if (!/^0x[0-9a-fA-F]{40}$/.test(resolver)) fail(`the town's record names no agentProfileResolver: ${what}'s type cannot be declared`);

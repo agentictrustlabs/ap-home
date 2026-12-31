@@ -20,6 +20,7 @@ import {
   intentDigest, buildDigestBindingCaveat, paymentHandler, registerDefaultSubsetHandlers, hashDelegation, ROOT_AUTHORITY,
   PAYMENT_RAR_TYPE, type Delegation, type MandateRequirementV1,
 } from '@agenticprimitives/delegation';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 registerDefaultSubsetHandlers();
 
@@ -39,7 +40,7 @@ const AMOUNT = 100_000_000n;                                                 // 
 const CEILING = 250_000_000n;
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const bal = async (a: Address) => (await pub.readContract({ address: D.usdc, abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'uint256' }] }], functionName: 'balanceOf', args: [a] })) as bigint;
 
 // ── Alice: a Home session + the persona signer (signs as the SAs her key custodies — Missio Nexus included) ──

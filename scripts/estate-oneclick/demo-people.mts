@@ -22,6 +22,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { deriveHomeEstateVars, deriveHomeVars, demoSettingFindings, type EstateDeclaration } from '../estate-shape.mts';
+import { CHAIN_POLL_MS } from '../lib/chain-poll.mts';
 
 export const DEMO_PEOPLE = [
   { handle: 'maya', name: 'Maya Chen', blurb: 'Demo person' },
@@ -77,7 +78,7 @@ const stewardOnly = process.argv.includes('--steward-only');
 const dep = JSON.parse(readFileSync(process.env.DEPLOYMENT_FILE ?? createRequire(import.meta.url).resolve(`@ap-home/deployments/json/${process.env.DEPLOYMENT ?? declaration.deployment ?? declaration.town ?? 'faithchain'}`), 'utf8')) as {
   chainId: number; entryPoint: Address; agentAccountFactory: Address;
 };
-const client = new AgentAccountClient({ rpcUrl: RPC, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });
+const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: RPC, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });
 /** A fresh key, its Smart Agent deployed (paid by the funder), seen on chain. The key goes only into the Vercel secret. */
 async function makePerson(p: { handle: string; name: string; blurb: string }): Promise<{ sa: string; eoaPrivateKey: Hex; name: string; blurb: string }> {
   const key = generatePrivateKey();

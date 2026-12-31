@@ -9,6 +9,7 @@
 // here; the caller runs the rotations and edits the file. It never prints a key.
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
 import { createPublicClient, http, type Address } from 'viem';
+import { CHAIN_POLL_MS } from './chain-poll.mts';
 
 /** The estate's own agents, by salt over the interactions key (bootstrap-estate 0/1, add-estate-agent 2,
  *  estate-treasury 3, estate-registry-agent 4). */
@@ -35,8 +36,8 @@ export function custodyAction(c: AgentCustody): CustodyAction | null {
 
 /** Where each of the estate's agents stands. `localKey` is the local interactions key's ADDRESS (never the key). */
 export async function readEstateCustody(o: { rpcUrl: string; chainId: number; entryPoint: Address; factory: Address; localKey: Address; vaultKey: Address }): Promise<AgentCustody[]> {
-  const client = new AgentAccountClient({ rpcUrl: o.rpcUrl, chainId: o.chainId, entryPoint: o.entryPoint, factory: o.factory });
-  const pc = createPublicClient({ transport: http(o.rpcUrl) });
+  const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: o.rpcUrl, chainId: o.chainId, entryPoint: o.entryPoint, factory: o.factory });
+  const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(o.rpcUrl) });
   return Promise.all(ESTATE_AGENT_SALTS.map(async ({ salt, role }) => {
     const agent = ((await client.getAddressForAgentAccount({ custodians: [o.localKey], salt })) as Address).toLowerCase() as Address;
     const deployed = await client.isDeployed(agent).catch(() => false);

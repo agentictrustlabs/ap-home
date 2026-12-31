@@ -16,6 +16,7 @@ import { AgentAccountClient, buildExecuteBatchCallData, type ContractCall } from
 import { createPublicClient, decodeEventLog, encodeFunctionData, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { paymasterServiceOf, withPaymasterService } from '../apps/shared/src/paymaster-service.ts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const all = (k: string): string[] => process.argv.flatMap((v, i) => (v === `--${k}` && process.argv[i + 1] ? [process.argv[i + 1]] : []));
@@ -70,7 +71,7 @@ const ACC = [
   { type: 'function', name: 'isModuleInstalled', stateMutability: 'view', inputs: [{ name: 'moduleTypeId', type: 'uint256' }, { name: 'module', type: 'address' }, { name: 'additionalContext', type: 'bytes' }], outputs: [{ type: 'bool' }] },
 ] as const;
 const chain = { id: CHAIN_ID, name: 'c', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
-const pc = createPublicClient({ chain, transport: http(RPC) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(RPC) });
 const read = <T,>(fn: string, args: readonly unknown[] = []) => pc.readContract({ address: agent, abi: ACC, functionName: fn as 'custodianCount', args: args as [] }) as Promise<T>;
 const [count, epoch, hasAdd, hasRemove] = await Promise.all([
   read<bigint>('custodianCount'),
@@ -103,7 +104,7 @@ else if (addr(remove) && epoch !== null) console.log('    no --re-approve digest
 else if (addr(remove)) console.log('    no epoch on this implementation, so no standing wire is keyed to one and there is nothing to carry across');
 if (dry) { console.log('  would send the ceremony userOp'); process.exit(0); }
 // PAYMASTER_SERVICE=chain-gateway (the build sets it from the town's record): the town's gateway signs the op's paymaster data.
-const client = withPaymasterService(new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: paymasterServiceOf(process.env), rpcUrl: RPC });
+const client = withPaymasterService(new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: paymasterServiceOf(process.env), rpcUrl: RPC });
 const OP_EVENT = { type: 'event', name: 'UserOperationEvent', inputs: [{ name: 'userOpHash', type: 'bytes32', indexed: true }, { name: 'sender', type: 'address', indexed: true }, { name: 'paymaster', type: 'address', indexed: true }, { name: 'nonce', type: 'uint256' }, { name: 'success', type: 'bool' }, { name: 'actualGasCost', type: 'uint256' }, { name: 'actualGasUsed', type: 'uint256' }] } as const;
 const built = await client.buildCallUserOp({ sender: agent, callData: buildExecuteBatchCallData(calls), paymaster: PAYMASTER });
 built.userOp.signature = await sign(built.userOpHash);

@@ -12,6 +12,7 @@ import { AgentAccountClient, buildExecuteBatchCallData } from '@agenticprimitive
 import { AgentNamingClient, buildRecordCalls, namehash, type AgentNameRecords } from '@agenticprimitives/agent-naming';
 import { createPublicClient, decodeEventLog, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const argv = process.argv.slice(2);
 const chainArgs: string[] = []; let homeArg = ''; let relayFile = ''; let only: string[] = []; const dry = argv.includes('--dry-run');
@@ -19,7 +20,7 @@ for (let i = 0; i < argv.length; i++) { if (argv[i] === '--chain') chainArgs.pus
 if (!homeArg || !relayFile) { console.error('usage: --home <roster>,<deployments>,<rpc> [--chain <roster>,<deployments>,<rpc> …] --relay-key-file <file> [--only a,b] [--dry-run]'); process.exit(1); }
 type Dep = { chainId: number; entryPoint: Address; agentAccountFactory: Address; agentNameRegistry: Address; agentNameResolver: Address; agentNameUniversalResolver: Address; smartAgentPaymaster: Address };
 type Roster = Record<string, { sa: string; eoaPrivateKey: Hex }>;
-const load = (a: string) => { const [roster, depFile, rpc] = a.split(',') as [string, string, string]; const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Dep; return { rpc, dep, roster: JSON.parse(readFileSync(roster, 'utf8')) as Roster, caip2: `eip155:${dep.chainId}`, pc: createPublicClient({ transport: http(rpc) }), account: new AgentAccountClient({ rpcUrl: rpc, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory }), naming: new AgentNamingClient({ rpcUrl: rpc, chainId: dep.chainId, registry: dep.agentNameRegistry, universalResolver: dep.agentNameUniversalResolver }) }; };
+const load = (a: string) => { const [roster, depFile, rpc] = a.split(',') as [string, string, string]; const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Dep; return { rpc, dep, roster: JSON.parse(readFileSync(roster, 'utf8')) as Roster, caip2: `eip155:${dep.chainId}`, pc: createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpc) }), account: new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: rpc, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory }), naming: new AgentNamingClient({ rpcUrl: rpc, chainId: dep.chainId, registry: dep.agentNameRegistry, universalResolver: dep.agentNameUniversalResolver }) }; };
 const home = load(homeArg); const chains = [home, ...chainArgs.map(load)];
 const relay = privateKeyToAccount(readFileSync(relayFile, 'utf8').trim() as Hex);
 const OP_EVENT = { type: 'event', name: 'UserOperationEvent', inputs: [{ name: 'userOpHash', type: 'bytes32', indexed: true }, { name: 'sender', type: 'address', indexed: true }, { name: 'paymaster', type: 'address', indexed: true }, { name: 'nonce', type: 'uint256' }, { name: 'success', type: 'bool' }, { name: 'actualGasCost', type: 'uint256' }, { name: 'actualGasUsed', type: 'uint256' }] } as const;

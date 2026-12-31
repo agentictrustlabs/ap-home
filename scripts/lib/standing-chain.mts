@@ -9,6 +9,7 @@
 import { AgentAccountClient, approvedHashKey, approvedHashRegistryAbi, readCustodyEpoch } from '@agenticprimitives/agent-account';
 import { createPublicClient, http, type Address, type Hex, type LocalAccount } from 'viem';
 import { userOpSender } from './agent-userop.mts';
+import { CHAIN_POLL_MS } from './chain-poll.mts';
 
 export interface StandingChainInput {
   rpcUrl: string;
@@ -39,7 +40,7 @@ export async function standingOnChain(input: StandingChainInput): Promise<{ appr
   const agent = input.agent.toLowerCase() as Address;
   if (input.approve.to.toLowerCase() !== agent || input.approve.value !== 0n) throw new Error('the approval is a zero-value call from the issuer agent to itself');
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
-  const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
+  const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(input.rpcUrl) });
   const read = async () => {
     const epoch = await readCustodyEpoch(pc as never, agent);
     const approved = await pc.readContract({ address: input.registry, abi: approvedHashRegistryAbi, functionName: 'isApproved', args: [agent, approvedHashKey(input.standingHash, epoch)] }) === true;
@@ -51,7 +52,7 @@ export async function standingOnChain(input: StandingChainInput): Promise<{ appr
   if (!input.custodian || !input.relayer) throw new Error('standingOnChain: a run needs the vault custodian and the vault relayer');
   const DEP = input.deployment;
   const send = userOpSender({
-    client: new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: addr(DEP.entryPoint, 'entryPoint'), factory: addr(DEP.agentAccountFactory, 'agentAccountFactory') }),
+    client: new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: addr(DEP.entryPoint, 'entryPoint'), factory: addr(DEP.agentAccountFactory, 'agentAccountFactory') }),
     rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: addr(DEP.entryPoint, 'entryPoint'), paymaster: addr(DEP.smartAgentPaymaster, 'smartAgentPaymaster'),
     custodian: input.custodian, relayer: input.relayer, log,
   });

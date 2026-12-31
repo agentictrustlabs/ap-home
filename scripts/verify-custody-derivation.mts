@@ -27,6 +27,7 @@
  */
 import { createPublicClient, http, type Address } from 'viem';
 import { deriveSubjectSigner } from '@agenticprimitives/key-custody';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const RPC = process.env.RPC_URL ?? 'https://rpc.faithnet.io/';
 const FACTORY = (process.env.AGENT_ACCOUNT_FACTORY ?? '0x464eEe7518c3c97DA570592481329E0627E9a3B8') as Address;
@@ -59,7 +60,7 @@ const FACTORY_ABI = [{
   outputs: [{ type: 'address' }],
 }] as const;
 
-const client = createPublicClient({ transport: http(RPC) });
+const client = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 async function saFor(custodian: Address): Promise<Address | string> {
   try {
     return (await client.readContract({

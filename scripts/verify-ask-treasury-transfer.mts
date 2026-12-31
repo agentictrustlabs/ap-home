@@ -11,6 +11,7 @@
 import { toHex, keccak256, toBytes, createPublicClient, http, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, paymentHandler, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -26,7 +27,7 @@ const TO = '0x5ef5360A41F31e55541117a854455C0dA0Fb67B3' as Address;   // alice2.
 const AMOUNT = 5_000_000n;
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const bal = (a: Address) => pub.readContract({ address: E.usdc, abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'uint256' }] }], functionName: 'balanceOf', args: [a] }) as Promise<bigint>;
 
 const signin = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: 'nathan', client_id: 'demo-jp' }) }));

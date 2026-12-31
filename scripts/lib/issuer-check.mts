@@ -12,6 +12,7 @@ import { createPublicClient, http } from 'viem';
 import { classifiedSignatureVerifier } from '../../apps/shared/src/classified-signature.ts';
 import { STATUS_PURPOSES, facetLiveness, issuerDidChainView, issuerDidHost, statusListUrl, type EstateIssuerV1 } from '../../apps/shared/src/estate-issuer.ts';
 import type { IssuerCheck } from '../estate-oneclick/issuer.mts';
+import { CHAIN_POLL_MS } from './chain-poll.mts';
 
 export type FetchText = (url: string) => Promise<{ status: number; text: string; mediaType: string }>;
 
@@ -84,7 +85,7 @@ export async function checkIssuerPublication(input: {
     throw Error('Issuer publication requires the approved HTTPS Home origin');
   const did = issuerDidWeb(issuerDidHost(homeOrigin), issuer.agent);
   const chain = { id: issuer.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
-  const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
+  const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(input.rpcUrl) });
   const live = await facetLiveness(issuer, { client: pc as never, signatures: classifiedSignatureVerifier(pc as never, { usv: input.usv }), nowMs: now });
 
   let document: IssuerCheck['document'];

@@ -32,7 +32,7 @@
 import { cloudHomeChosen, expressHome, prepareCloudflare, deployCloudflare, checkHomeDeployment, installSettings, waitForHome, checkHomeBuildInputs, homeBuildFile, signInBuildInputs } from './cloudflare-home.mts';
 import { declaredReleaseBindings, releaseBindingsMissing, stageReleaseBindings } from './release-bindings.mts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { buildDeclaration, workerNames, type Hosts } from './declaration.mts';
@@ -69,6 +69,7 @@ import { issuerHostConfigured, routeIssuerPublication } from './estate-membershi
 import { routeAuthorityConfig } from './estate-issuance-steps.mts';
 import { rulesFileOf, splitRules } from '../lib/estate-rules.mts';
 import { mintToken } from './kms.mts';
+import { CHAIN_POLL_MS } from '../lib/chain-poll.mts';
 
 /** Chain reads a second an estate may make at its town's gateway (burst: twice that). One budget serves its Home, its
  *  runtime, its vault and everyone in it. It was 20, which one person opening one page used up: the vault then refused
@@ -329,6 +330,34 @@ let cloudBuild: Record<string,string> | undefined;
 const localVars = (): Record<string, string> => Object.fromEntries(readFileSync(LOCAL, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l)).map((l) => { const i = l.indexOf('='); return [l.slice(0, i), l.slice(i + 1).replace(/^'(.*)'$/, '$1')]; }));
 const ctx = makeCtx();
 const wrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh('npx', ['--no', 'wrangler', ...args], o);
+/**
+ * COMMANDS THAT DO NOT WAIT FOR EACH OTHER. A build ran some forty Cloudflare commands one after another, each a second
+ * or two of start-up and one request. `shAsync` is `ctx.sh` without blocking; `together` runs several sequences at once.
+ * A dry run runs them one after another, in the order given, so what it records reads as it always did.
+ * The FIRST sequence is run alone before the rest: a command that finds the Cloudflare sign-in expired renews it, and
+ * commands started together would each try to, with the same single-use renewal token.
+ */
+const shAsync = (cmd: string, args: string[], o: Parameters<Ctx['sh']>[2] = {}): Promise<string> => DRY
+  ? Promise.resolve().then(() => ctx.sh(cmd, args, o))
+  : new Promise<string>((res, rej) => {
+    const child = execFile(cmd, args, { cwd: o.cwd, env: { ...process.env, ...(o.env ?? {}) }, encoding: 'utf8', maxBuffer: 1 << 26 }, (e, out, err) => {
+      if (!e) { if (!o.secret && err.trim()) process.stderr.write(err); return res(out); }
+      if (!o.secret) process.stderr.write(`--- ${cmd} ${args.slice(0, 4).join(' ')} failed ---\n${(out + '\n' + err).trim().split('\n').slice(-80).join('\n')}\n---\n`);
+      rej(new Error(o.secret ? `${cmd} ${args[2] ?? ''} failed` : `${cmd} ${args.slice(0, 5).join(' ')} failed: ${(err + '\n' + out).trim().split('\n').slice(-12).join('\n')}`));
+    });
+    child.stdin?.end(o.input ?? '');
+  });
+const wranglerAsync = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => shAsync('npx', ['--no', 'wrangler', ...args], o);
+async function together(tasks: Array<() => Promise<unknown>>): Promise<void> {
+  if (!tasks.length) return;
+  if (DRY) { for (const t of tasks) await t(); return; }
+  await tasks[0]!();
+  const rest = await Promise.allSettled(tasks.slice(1).map((t) => t()));
+  const failed = rest.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+/** Several secrets of one Worker in one command (values on stdin, never in the arguments). */
+const putSecrets = (app: App, values: Record<string, string>) => wranglerAsync(['secret', 'bulk', '--env', request.id, '-c', TOML_PATHS[app]], { input: JSON.stringify(values), secret: true });
 // ap-town pins wrangler 3, whose `kv key` has no --remote: the town KV calls use THIS repo's pinned wrangler binary by path. `npx --no` never fetches an unpinned copy (audit P7-3).
 const townWrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh(resolve(process.cwd(), 'node_modules/.bin/wrangler'), args, o);
 const putSecret = (app: App, name: string, value: string) => wrangler(['secret', 'put', name, '--env', request.id, '-c', TOML_PATHS[app]], { input: value, secret: true });
@@ -345,7 +374,7 @@ async function fundNewRelay(funderKey: string, rpcUrl: string, file: string): Pr
   writeFileSync(file, relay, { mode: 0o600 });
   const relayAddr = privateKeyToAccount(relay).address;
   const funder = privateKeyToAccount(funderKey as `0x${string}`);
-  const pc = createPublicClient({ transport: http(rpcUrl) });
+  const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpcUrl) });
   const fees = await pc.estimateFeesPerGas().catch(async () => ({ maxFeePerGas: await pc.getGasPrice() }));
   const perGas = (fees as { maxFeePerGas?: bigint; gasPrice?: bigint }).maxFeePerGas ?? (fees as { gasPrice?: bigint }).gasPrice ?? 0n;
   // The relay also pays for the custody hand-over, the estate agent and — on a town that joined the federation coin —
@@ -377,7 +406,7 @@ async function fundRuntimeRelay(): Promise<void> {
   const { privateKeyToAccount } = await import('viem/accounts');
   const rpcUrl = localVars().RPC_URL;
   if (!rpcUrl) throw new Error('the custody file has no RPC_URL — re-run from chain-access');
-  const pc = createPublicClient({ transport: http(rpcUrl) });
+  const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpcUrl) });
   const want = parseEther('0.01');
   const have = await pc.getBalance({ address: relay as `0x${string}` });
   if (have * 2n >= want) return;
@@ -410,7 +439,7 @@ const deployWorker = (app: App) => {
   }
   // An existing estate's container images stay as they are: a credential step changes settings and bindings, not them.
   const containers = existing && readFileSync(TOML_PATHS[app], 'utf8').includes(`[[env.${request.id}.containers]]`) ? ['--containers-rollout', 'none'] : [];
-  return wrangler(['deploy', '--env', request.id, '-c', 'wrangler.toml', ...containers], { cwd: dirname(TOML_PATHS[app]) });
+  return wranglerAsync(['deploy', '--env', request.id, '-c', 'wrangler.toml', ...containers], { cwd: dirname(TOML_PATHS[app]) });
 };
 /** One script on the town's key-custody CVM. */
 const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
@@ -516,25 +545,19 @@ function retownVars() {
 }
 
 /** A resumed build finds what an earlier attempt created instead of failing on "already exists". */
-function existingD1(name: string): string | null {
-  if (DRY) return null;
-  try {
-    const list = JSON.parse(wrangler(['d1', 'list', '--json'])) as Array<{ name: string; uuid: string }>;
-    const hit = list.find((d) => d.name === name);
-    return hit ? hit.uuid : null;
-  } catch { return null; }
+/** The account's D1 databases by name. Empty on a dry run, and when the listing cannot be read (each is then made, and an existing one says so). */
+function listD1(): Map<string, string> {
+  if (DRY) return new Map();
+  try { return new Map((JSON.parse(wrangler(['d1', 'list', '--json'])) as Array<{ name: string; uuid: string }>).map((d) => [d.name, d.uuid])); } catch { return new Map(); }
 }
 /** A KV namespace's title: `<worker>-<binding, kebab-case>` (`grace-chapel-runtime-bridge-nonces`) — the Worker is in it,
  *  so two Workers with the same binding name never share a namespace. Created WITHOUT --env, because wrangler 4 titles
  *  an env namespace `<env>-<BINDING>`, which has no Worker in it. */
 const kvTitle = (app: App, binding: string) => `${names[app]}-${binding.toLowerCase().replace(/_/g, '-')}`;
-function existingKv(app: App, binding: string): string | null {
-  if (DRY) return null;
-  try {
-    const list = JSON.parse(wrangler(['kv', 'namespace', 'list'])) as Array<{ id: string; title: string }>;
-    const hit = list.find((k) => k.title === kvTitle(app, binding));
-    return hit ? `id = "${hit.id}"` : null;
-  } catch { return null; }
+/** The account's KV namespaces: title to id. */
+function listKv(): Map<string, string> {
+  if (DRY) return new Map();
+  try { return new Map((JSON.parse(wrangler(['kv', 'namespace', 'list'])) as Array<{ id: string; title: string }>).map((k) => [k.title, k.id])); } catch { return new Map(); }
 }
 
 /** Vercel's API, on the town's team (hosted) or on the owner's own account — a team only if they name one. */
@@ -968,33 +991,40 @@ const steps: Record<string, Step> = {
   'cloud-resources': {
     title: 'Create its databases and storage',
     run: async () => {
+      // What exists is listed once (each listing was asked again for every database and namespace), and what is missing
+      // is made at once. The listings come first and alone: see `together`.
+      const d1s = listD1(), kvs = listKv();
+      const tasks: Array<() => Promise<unknown>> = [], fills: Array<[string, Record<string, string>]> = [];
       for (const app of Object.keys(TOML_PATHS) as App[]) {
         const path = TOML_PATHS[app];
-        let toml = readFileSync(path, 'utf8');
+        const toml = readFileSync(path, 'utf8');
         const ids: Record<string, string> = {};
-        for (const m of toml.matchAll(/database_name\s*=\s*"([^"]+)"\s*\n\s*database_id\s*=\s*"(__D1_[A-Z_0-9]+__)"/g)) {
-          const out = existingD1(m[1]) ?? wrangler(['d1', 'create', m[1]]);
+        fills.push([path, ids]);
+        for (const m of toml.matchAll(/database_name\s*=\s*"([^"]+)"\s*\n\s*database_id\s*=\s*"(__D1_[A-Z_0-9]+__)"/g)) tasks.push(async () => {
+          const out = d1s.get(m[1]!) ?? await wranglerAsync(['d1', 'create', m[1]!]);
           const uuid = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/.exec(out)?.[1];
           if (!uuid) throw new Error(`could not read the id of D1 ${m[1]}`);
-          ids[m[2]] = uuid;
-        }
-        for (const m of toml.matchAll(/binding\s*=\s*"([^"]+)"\s*\n\s*id\s*=\s*"(__KV_[A-Z_0-9]+__)"/g)) {
-          const out = existingKv(app, m[1]) ?? wrangler(['kv', 'namespace', 'create', kvTitle(app, m[1]), '-c', path]);
+          ids[m[2]!] = uuid;
+        });
+        for (const m of toml.matchAll(/binding\s*=\s*"([^"]+)"\s*\n\s*id\s*=\s*"(__KV_[A-Z_0-9]+__)"/g)) tasks.push(async () => {
+          const had = kvs.get(kvTitle(app, m[1]!));
+          const out = had ? `id = "${had}"` : await wranglerAsync(['kv', 'namespace', 'create', kvTitle(app, m[1]!), '-c', path]);
           const id = /id\s*=\s*"?([0-9a-f]{32})"?/.exec(out)?.[1];
           if (!id) throw new Error(`could not read the id of KV ${m[1]}`);
-          ids[m[2]] = id;
-        }
-        if (Object.keys(ids).length) { toml = fillPlaceholders(toml, ids); writeFileSync(path, toml); }
+          ids[m[2]!] = id;
+        });
         // The vault's and the runtime's audit archives (2026-12-03; aims-w2 H10): each bucket, then the lock rule that makes an archived object permanent.
         // `bucket create` of an existing bucket and `lock add` of an existing rule are not errors; anything else is.
-        for (const m of toml.matchAll(new RegExp(`bucket_name\\s*=\\s*"(${request.id}-(?:vault|runtime)-audit-archive)"`, 'g'))) {
-          try { wrangler(['r2', 'bucket', 'create', m[1]]); } catch (e) { if (!/already exists/i.test(String(e))) throw e; }
-          try { wrangler(['r2', 'bucket', 'lock', 'add', m[1], 'audit-archive-immutable', 'audit_events/', '--retention-indefinite', '-y']); } catch (e) { if (!/already exists|same name/i.test(String(e))) throw e; }
-        }
-        for (const q of new Set([...toml.matchAll(/queue\s*=\s*"([^"]*)"/g)].map((m) => m[1]).filter((q) => q.endsWith(`-${request.id}`)))) {
-          try { wrangler(['queues', 'create', q]); } catch (e) { if (!/already exists/i.test(String(e))) throw e; }
-        }
+        for (const m of toml.matchAll(new RegExp(`bucket_name\\s*=\\s*"(${request.id}-(?:vault|runtime)-audit-archive)"`, 'g'))) tasks.push(async () => {
+          try { await wranglerAsync(['r2', 'bucket', 'create', m[1]!]); } catch (e) { if (!/already exists/i.test(String(e))) throw e; }
+          try { await wranglerAsync(['r2', 'bucket', 'lock', 'add', m[1]!, 'audit-archive-immutable', 'audit_events/', '--retention-indefinite', '-y']); } catch (e) { if (!/already exists|same name/i.test(String(e))) throw e; }
+        });
+        for (const q of new Set([...toml.matchAll(/queue\s*=\s*"([^"]*)"/g)].map((m) => m[1]!).filter((q) => q.endsWith(`-${request.id}`)))) tasks.push(async () => {
+          try { await wranglerAsync(['queues', 'create', q]); } catch (e) { if (!/already exists/i.test(String(e))) throw e; }
+        });
       }
+      await together(tasks);
+      for (const [path, ids] of fills) if (Object.keys(ids).length) writeFileSync(path, fillPlaceholders(readFileSync(path, 'utf8'), ids));
     },
   },
   'key-vault': {
@@ -1024,8 +1054,7 @@ const steps: Record<string, Step> = {
       setVar('runtime', 'AKCS_INTERACTIONS_KEY_ID', ids.interactions);
       const rv = wranglerVars(TOML_PATHS.runtime, request.id);
       if (rv.AKCS_RELAY_KEY_ID !== ids.relay || rv.AKCS_INTERACTIONS_KEY_ID !== ids.interactions) throw new Error('the key ids did not land in the runtime\'s settings');
-      putSecret('vault', 'AKCS_TOKEN', tokens.vault);
-      putSecret('runtime', 'AKCS_TOKEN', tokens.runtime);
+      await together([() => putSecrets('vault', { AKCS_TOKEN: tokens.vault }), () => putSecrets('runtime', { AKCS_TOKEN: tokens.runtime })]);
     },
   },
   'chain-access': {
@@ -1113,22 +1142,23 @@ const steps: Record<string, Step> = {
       }
       // The model keys. HOSTED: the town's. OWN: the owner's own model key; the town's model gateway is optional
       // (the runtime uses it only when ORCHESTRATION_GATEWAY is on AND it has an app key).
+      const more: Record<'runtime' | 'vault', Record<string, string>> = { runtime: {}, vault: {} };
       const gemini = env('GEMINI_API_KEY', !DRY && !OWN);
-      if (gemini) putSecret('runtime', 'GEMINI_API_KEY', gemini);
+      if (gemini) more.runtime.GEMINI_API_KEY = gemini;
       else if (OWN) state.notes.push('No model key: add an ESTATE_GEMINI_API_KEY secret to your GitHub and re-run, or set it on the runtime yourself — until then its agents cannot answer in words.');
       // Optional for every estate: without it the runtime talks to Gemini directly (its declared ORCHESTRATION_LLM).
       // Each estate should get its OWN app key from the gateway, never a copy of another estate's.
       const inference = env('INFERENCE_APP_KEY', false);
-      if (inference) putSecret('runtime', 'INFERENCE_APP_KEY', inference);
+      if (inference) more.runtime.INFERENCE_APP_KEY = inference;
       else if (!DRY) state.operatorNotes.push(`No model-gateway key: ${request.id}'s agents use Gemini directly. To route them through the town's gateway, issue it an app key and set INFERENCE_APP_KEY on ${names.runtime}.`);
-      putSecret('runtime', 'A2A_INTERNAL_MARKER', randomBytes(24).toString('base64url'));
+      more.runtime.A2A_INTERNAL_MARKER = randomBytes(24).toString('base64url');
       // Kept with the estate's other secrets (so a resumed build installs the SAME one, and the owner has it).
       let heartbeat = localVars().TOWN_HEARTBEAT_TOKEN;
       if (!heartbeat) {
         heartbeat = randomBytes(24).toString('base64url');
         writeFileSync(LOCAL, `${readFileSync(LOCAL, 'utf8').replace(/\n?$/, '\n')}# the town's Pulse reads this estate's heartbeat with it\nTOWN_HEARTBEAT_TOKEN=${heartbeat}\n`, { mode: 0o600 });
       }
-      putSecret('runtime', 'TOWN_HEARTBEAT_TOKEN', heartbeat);
+      more.runtime.TOWN_HEARTBEAT_TOKEN = heartbeat;
       // Spec 445 — three secrets the generation-4 code reads: the runtime's wake secret (shared with its container) and
       // export digest salt, and the vault's Stage-2 rate-limit secret. Kept in the estate's local file like the heartbeat,
       // so a resumed build installs the SAME values. (The first three test estates were built without them.)
@@ -1138,15 +1168,17 @@ const steps: Record<string, Step> = {
           value = randomBytes(32).toString('hex');
           writeFileSync(LOCAL, `${readFileSync(LOCAL, 'utf8').replace(/\n?$/, '\n')}${key}=${value}\n`, { mode: 0o600 });
         }
-        putSecret(app, key, value);
+        more[app][key] = value;
       }
+      // One command for each Worker, both at once (they were seven, one after another).
+      await together([() => putSecrets('runtime', more.runtime), () => putSecrets('vault', more.vault)]);
     },
   },
   deploy: {
     title: 'Deploy its services',
     run: async () => {
       // Dependencies were installed by the workflow BEFORE any secret was in the environment, never here.
-      deployWorker('vault');
+      await deployWorker('vault');
       // This estate's sections run from its `[env.<id>]` header to the next estate's (split() would stop at the first
       // `[env.<id>.vars]`, before the database, and the migrations were silently skipped — seen on test-one..three).
       const vaultToml = readFileSync(TOML_PATHS.vault, 'utf8');
@@ -1157,10 +1189,18 @@ const steps: Record<string, Step> = {
       const own = from < 0 ? '' : lines.slice(from, to < 0 ? undefined : to).join('\n');
       const vaultDb = /database_name\s*=\s*"([^"]+)"/.exec(own)?.[1];
       if (!vaultDb) throw new Error(`no D1 database_name in [env.${request.id}] of ${TOML_PATHS.vault} — the vault's migrations cannot be applied`);
-      wrangler(['d1', 'migrations', 'apply', vaultDb, '--remote', '--env', request.id, '-c', TOML_PATHS.vault]);
-      // The runtime's preflight asks the vault's /health — on a first deploy, before its address answers, it would refuse.
-      await waitForHealth(`${decl().hosts.vault}/health`);
-      for (const app of ['runtime', 'edge', 'homeMcp'] as App[]) deployWorker(app);
+      // The runtime binds the vault and the edge binds both, so those three go in that order; the Home MCP binds none
+      // of them and is deployed beside them.
+      await together([
+        async () => {
+          await wranglerAsync(['d1', 'migrations', 'apply', vaultDb, '--remote', '--env', request.id, '-c', TOML_PATHS.vault]);
+          // The runtime's preflight asks the vault's /health — on a first deploy, before its address answers, it would refuse.
+          await waitForHealth(`${decl().hosts.vault}/health`);
+          await deployWorker('runtime');
+          await deployWorker('edge');
+        },
+        () => deployWorker('homeMcp'),
+      ]);
       state.deployedDigest = deployedDigest();
       await fundRuntimeRelay();
     },
@@ -1287,7 +1327,7 @@ const steps: Record<string, Step> = {
         writeDecl(d);
       }
       // The estate's REGISTRY agent (its AIMS statement's subject and signer — scripts/lib/estate-registry-agent.mts).
-      if (!d.agents.registry && !OWN) {
+      const registryAgent = async () => { if (!d.agents.registry && !OWN) {
         if (DRY) { ctx.recorded.push(`ensureRegistryAgent --estate ${request.id}   (in process)`); }
         else {
           const v = localVars();
@@ -1298,13 +1338,15 @@ const steps: Record<string, Step> = {
           d.agents.registry = r.registry;
           writeDecl(d);
         }
-      }
+      } };
+      // Where the name is claimed on AP Commons, the registry agent is made inside the claim's minimum wait.
+      if (DRY || !namesAtCommons()) await registryAgent();
       // A town rooted at AP Commons (its federation block names Commons as another chain): `.estate` lives there, open
       // to anyone, so the build claims it for the estate agent itself (spec 459 I1) — no root owner, no waiting.
       if (namesAtCommons()) {
         if (DRY) { ctx.recorded.push(`claim ${request.id}.estate on AP Commons for ${d.agents.estate}`); return 'done'; }
         const { claimCommonsEstateName } = await import('./commons-name.mts');
-        const r = await claimCommonsEstateName({ label: request.id, agent: d.agents.estate as `0x${string}`, log: (l) => console.log(`  ${l}`) });
+        const r = await claimCommonsEstateName({ label: request.id, agent: d.agents.estate as `0x${string}`, log: (l) => console.log(`  ${l}`), meanwhile: registryAgent });
         d.estateNameRegistered = true;
         writeDecl(d);
         return { state: 'done', detail: `${r.name} on AP Commons${r.claimed ? '' : ' (already the estate agent\'s)'}` };
@@ -1458,7 +1500,7 @@ const steps: Record<string, Step> = {
       if (v.A2A_MASTER_PRIVATE_KEY && funderKey) {
         const { createPublicClient, createWalletClient, http, defineChain } = await import('viem');
         const chain = defineChain({ id: TOWN.chain.id, name: TOWN.chain.name, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [v.RPC_URL] } } });
-        const pc = createPublicClient({ chain, transport: http(v.RPC_URL) });
+        const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(v.RPC_URL) });
         const relay = privateKeyToAccount(v.A2A_MASTER_PRIVATE_KEY as `0x${string}`);
         const to = privateKeyToAccount(funderKey as `0x${string}`).address;
         const [bal, gasPrice] = await Promise.all([pc.getBalance({ address: relay.address }), pc.getGasPrice()]);
@@ -1646,7 +1688,7 @@ const steps: Record<string, Step> = {
         save();
       }
       if (work.includes('deploy-runtime')) {
-        deployWorker('runtime');
+        await deployWorker('runtime');
         state.issuerDeployed = createHash('sha256').update(issuerJson).digest('hex');
         if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
         save();
@@ -1794,9 +1836,9 @@ const steps: Record<string, Step> = {
       writeOrShow(trustFile, trustConfig);
       // 4. The Workers. The vault first: the runtime's new bindings name its entrypoints. The trust reader before the
       //    runtime: Cloudflare refuses an upload that binds a Worker that does not exist.
-      deployWorker('vault');
+      await deployWorker('vault');
       deployPrivateWorker(trustFile, {});
-      deployWorker('runtime');
+      await deployWorker('runtime');
       if (DRY) return { state: 'done', detail: 'dry run: nothing was written, set or deployed; `issuer-pins` prints the operator host\'s entries' };
       if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       state.issuerDeployed = createHash('sha256').update(recordJson).digest('hex');
@@ -2013,7 +2055,7 @@ const steps: Record<string, Step> = {
         else for (const [k, v] of change) setVar(app, k, v);
         // The runtime's are declared extras: check:estate-shape holds the deployed values to the declaration.
         if (app === 'runtime') { if (DRY) would(`declare the four pins as extras in ${DECL}`); else { const now = decl(); writeDecl({ ...now, extras: { ...(now.extras ?? {}), ...pins } }); } }
-        deployWorker(app);
+        await deployWorker(app);
       }
       if (!DRY && state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       // 3. The Home: the binding in its generated config, the four pins among its settings, and a build. The `home`
@@ -2105,7 +2147,7 @@ const steps: Record<string, Step> = {
         const { ESTATE_AUTHORITY_ORIGIN } = await import('../../apps/agent-runtime/src/evidence/client.ts');
         putSecret('runtime', 'CREDENTIAL_EVIDENCE', JSON.stringify({ url: ESTATE_AUTHORITY_ORIGIN, issuer: tokens[ISSUANCE_CUSTODY.evidenceIssuer] }));
       }
-      deployWorker('runtime');
+      await deployWorker('runtime');
       if (!DRY && state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       if (!DRY) state.operatorNotes = [...state.operatorNotes.filter((n) => !n.startsWith('Estate issuance:')), 'Estate issuance: the approver and authority Workers are installed. Run `--only issuer-pins` and install what it prints on the operator\'s host (authority.json, callers.json), then `--check` and restart the estate station\'s authority.'];
       return { state: 'done', detail: `${configs.names.approver} and ${configs.names.authority} are ${DRY ? 'planned' : 'deployed'}; ${names.runtime} asks ${configs.names.authority} for every estate credential` };
@@ -2378,7 +2420,7 @@ const steps: Record<string, Step> = {
       // Two deploys. Each Worker is on one arrangement at every moment; between the two, issuing and publishing are
       // on different ones, and both are installed.
       wrangler(['deploy', '-c', basename(files.authority)], { cwd: dirname(files.authority) });
-      deployWorker('vault');
+      await deployWorker('vault');
       if (!DRY) state.operatorNotes = [...state.operatorNotes.filter((x) => !x.startsWith('Estate signing:')), `Estate signing: ${request.id} is on ${to === 'direct' ? `its signer Worker ${n.worker}` : 'the estate station on the operator\'s host'}.`];
       return { state: 'done', detail: `${names.vault} and ${issuanceWorkerNames(request.id).authority} now ask ${to === 'direct' ? n.worker : 'the estate station on the operator\'s host'}${DRY ? ' (planned)' : ''}` };
     },

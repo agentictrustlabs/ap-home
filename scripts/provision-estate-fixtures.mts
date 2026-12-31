@@ -46,6 +46,7 @@ import { createPublicClient, erc20Abi, formatUnits, http, keccak256, toBytes, ty
 import { buildCaveat, buildDigestBindingCaveat, capabilityHandler, encodeAllowedTargetsTerms, encodeTimestampTerms, encodeValueTerms, hashDelegation, ROOT_AUTHORITY, type Caveat, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
 import { fixture as fx, HOME, A2A } from './fixture.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const DRY = process.argv.includes('--dry-run');
 // The chain's contracts, from the published package (`CHAIN_NAME` picks the deployment; faithchain is both estates').
@@ -211,7 +212,7 @@ const payeeOwner = await signIn(fx.people.payeeOwner);
 
 // 2d. the steward's treasuries hold demo USDC — a payment gate's payer must be able to pay
 const FUND_USDC = process.env.FUND_USDC ?? '100';
-const chain = createPublicClient({ transport: http(`${A2A}/rpc`) });
+const chain = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(`${A2A}/rpc`) });
 for (const t of [fx.treasuries.own, fx.treasuries.ownOther]) {
   const sa = await nameInfo(t);
   if (!sa) continue;

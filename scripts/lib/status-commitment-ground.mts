@@ -8,6 +8,7 @@
 // operation cannot be built, the sender answers `issuer_sender_unavailable`, and enrolment stays `pending` for ever
 // with nothing to say why. The `issuer-enrol` step reads both first and says which is missing. `readContract` only.
 import { createPublicClient, http, parseAbi, type Address, type Hex } from 'viem';
+import { CHAIN_POLL_MS } from './chain-poll.mts';
 
 const RESOLVER = parseAbi(['function isRegistered(address agent) view returns (bool)', 'function ONTOLOGY() view returns (address)']);
 const ONTOLOGY = parseAbi(['function isActive(bytes32 id) view returns (bool)', 'function governor() view returns (address)']);
@@ -35,6 +36,6 @@ export function commitmentGroundMissing(g: CommitmentGround, pins: { issuer: str
 }
 
 export const chainGroundReader = (rpcUrl: string): GroundReader => {
-  const client = createPublicClient({ transport: http(rpcUrl) });
+  const client = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpcUrl) });
   return (input) => client.readContract(input as never);
 };

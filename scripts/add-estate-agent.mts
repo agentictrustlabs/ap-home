@@ -29,6 +29,7 @@ import { createPublicClient, decodeEventLog, encodeFunctionData, http, keccak256
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDeployments } from '@ap-home/deployments';
 import { paymasterServiceOf, withPaymasterService } from '../apps/shared/src/paymaster-service.ts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation:
 // a generation-1 literal here kept chartering against a factory the estate had left (spec 445 estate reset, 2026-11-11).
 // A town not in the published package (one that publishes a descriptor) hands its record over as DEPLOYMENT_FILE.
@@ -76,10 +77,10 @@ const RESOLVER_ABI = [
 ] as const;
 
 const chain = { id: CHAIN_ID, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
-const pc = createPublicClient({ chain, transport: http(RPC) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(RPC) });
 // PAYMASTER_SERVICE=chain-gateway (the build sets it from the town's record): the town's gateway signs each op's
 // paymaster data (ERC-7677), asked with this estate's own RPC token. Unset: as before.
-const client = withPaymasterService(new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: paymasterServiceOf(process.env), rpcUrl: RPC });
+const client = withPaymasterService(new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: paymasterServiceOf(process.env), rpcUrl: RPC });
 
 const custodian = privateKeyToAccount(interactions).address;
 const spec = { custodians: [custodian] as readonly Address[], salt: 2n };

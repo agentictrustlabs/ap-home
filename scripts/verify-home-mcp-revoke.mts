@@ -12,6 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createPublicClient, http, encodeFunctionData, type Address, type Hex } from 'viem';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import { fixture as fx, HOME, A2A, HOME_MCP } from './fixture.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 const MCP = HOME_MCP;
 const RPC = process.env.RPC_URL ?? `${A2A}/rpc`;
 const CHAIN = 34348;
@@ -61,7 +62,7 @@ for (let attempt = 0; attempt < 3 && !txHash; attempt++) {
 }
 if (!txHash) fail('the revocation could not be submitted from her account');
 console.log(`revoked on chain · tx ${txHash.slice(0, 14)}…`);
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 let revoked = false;
 for (let i = 0; i < 10 && !revoked; i++) { await new Promise((r) => setTimeout(r, 1500)); revoked = (await pub.readContract({ address: DM, abi: [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }], functionName: 'isRevoked', args: [digest] })) as boolean; }
 console.log(`  isRevoked(${digest.slice(0, 12)}…) = ${revoked}`);

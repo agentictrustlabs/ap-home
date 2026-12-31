@@ -14,6 +14,7 @@
 import { createPublicClient, http, defineChain, keccak256, toBytes, type Hex } from 'viem';
 import { personaCustodian } from '@agenticprimitives/runtime-member';
 import { fixture as fx, HOME } from './fixture.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };
 const fail = (m: string): never => { console.error(`\n✗ ${m}`); process.exit(1); };
@@ -50,7 +51,7 @@ console.log(`  recomputed: the bundle's stable-JSON keccak equals the anchored d
 const RPC = process.env.RPC_URL;
 if (RPC) {
   const chain = defineChain({ id: 34348, name: 'faithchain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
-  const client = createPublicClient({ chain, transport: http(RPC) });
+  const client = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(RPC) });
   const readAnchor = (digest: Hex) => client.readContract({ address: pub.anchor.registry as Hex, abi: ANCHOR_ABI as never, functionName: 'anchorOf', args: (GEN === 2 ? [pub.anchor.anchoredBy as Hex, digest] : [digest]) as never } as never) as Promise<{ anchoredBy: Hex; at: bigint; intentDigest: Hex }>;
   const a = await readAnchor(recomputed);
   if (a.anchoredBy.toLowerCase() !== pub.anchor.anchoredBy.toLowerCase() || !a.at) fail(`the chain does not hold the anchor as projected: ${JSON.stringify(a)}`);

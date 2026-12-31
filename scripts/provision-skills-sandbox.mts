@@ -13,6 +13,7 @@ import { keySession } from './lib/home-session.mts';
 import { baseSepolia } from 'viem/chains';
 import { buildApproveHashCall, readApprovalScheme, contractsGenerationOf } from '@agenticprimitives/agent-account';
 import { buildApprovedSiteDelegation, buildApprovedInteractionsDelegation, buildApprovedSessionDelegation, buildVaultKeyAuthorization, APPROVED_HASH_SENTINEL, toWire } from '../apps/home/src/lib/delegation';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const DEMO_MCP_URL = process.env.DEMO_MCP_URL ?? 'https://demo-mcp-production.richardpedersen3.workers.dev';
 
@@ -31,7 +32,7 @@ const ZERO32 = ('0x' + '00'.repeat(32)) as Hex;
 const svc = JSON.parse(readFileSync(process.env.SVC_KEY_FILE!, 'utf8'));
 const account = privateKeyToAccount(svc.privateKey);
 const serviceSA = (process.env.SERVICE_SA ?? '') as Address;
-const pub = createPublicClient({ chain: baseSepolia, transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain: baseSepolia, transport: http(RPC) });
 
 const EXECUTE_BATCH_ABI = [{ type: 'function', name: 'executeBatch', stateMutability: 'nonpayable', inputs: [{ name: 'calls', type: 'tuple[]', components: [{ name: 'target', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'data', type: 'bytes' }] }], outputs: [] }] as const;
 

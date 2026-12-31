@@ -17,6 +17,7 @@ import { classifiedSignatureVerifier } from '../../apps/shared/src/classified-si
 import { ATTESTATION_ASSERT_ABI, facetAnchor, facetDigestOf, facetLiveness, type EstateIssuerFacetEntry, type EstateIssuerSuite, type EstateIssuerV1 } from '../../apps/shared/src/estate-issuer.ts';
 import { userOpSender } from './agent-userop.mts';
 import type { FacetState } from '../estate-oneclick/issuer.mts';
+import { CHAIN_POLL_MS } from './chain-poll.mts';
 
 export interface IssuerChainInput {
   estate: string;
@@ -62,7 +63,7 @@ export async function issuerOnChain(input: IssuerChainInput): Promise<IssuerChai
   const PROFILE_RESOLVER = addr(DEP.agentProfileResolver, 'agentProfileResolver');
   const agent = input.agent.toLowerCase() as Address;
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
-  const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
+  const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(input.rpcUrl) });
   const usv = typeof DEP.universalSignatureValidator === 'string' ? DEP.universalSignatureValidator : undefined;
   const signatures = classifiedSignatureVerifier(pc as never, { usv });
 
@@ -102,7 +103,7 @@ export async function issuerOnChain(input: IssuerChainInput): Promise<IssuerChai
   if (!input.run) return st;
   if (!input.custodian || !input.relayer) throw new Error('issuerOnChain: a run needs the vault custodian and the vault relayer');
   const send = userOpSender({
-    client: new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: addr(DEP.entryPoint, 'entryPoint'), factory: addr(DEP.agentAccountFactory, 'agentAccountFactory') }),
+    client: new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: addr(DEP.entryPoint, 'entryPoint'), factory: addr(DEP.agentAccountFactory, 'agentAccountFactory') }),
     rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: addr(DEP.entryPoint, 'entryPoint'), paymaster: addr(DEP.smartAgentPaymaster, 'smartAgentPaymaster'),
     custodian: input.custodian, relayer: input.relayer, log,
   });

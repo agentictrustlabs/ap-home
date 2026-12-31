@@ -10,6 +10,7 @@
 import { randomBytes } from 'node:crypto';
 import { createPublicClient, createWalletClient, defineChain, http, keccak256, parseAbi, toBytes, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { CHAIN_POLL_MS } from '../lib/chain-poll.mts';
 
 /** The `exact` DNS rule, as the Home's naming ticket applies it (apps/home/server/connect/naming-ticket.ts): is `name`
  *  a registered internet domain (A, AAAA, MX or NS), and if so does `_ens.<name>` TXT carry `a=<owner>`? */
@@ -53,17 +54,17 @@ export function namesRootVars(r: CommonsRoot, prefix = ''): Record<string, strin
 }
 
 /** Claim `<label>.estate` on AP Commons for `agent`. Idempotent: already the agent's is done; anyone else's stops. */
-export async function claimCommonsEstateName(o: { label: string; agent: Address; fetchFn?: typeof fetch; log?: (l: string) => void; waitMs?: number }): Promise<{ name: string; node: Hex; claimed: boolean }> {
+export async function claimCommonsEstateName(o: { label: string; agent: Address; fetchFn?: typeof fetch; log?: (l: string) => void; waitMs?: number; meanwhile?: () => Promise<void> }): Promise<{ name: string; node: Hex; claimed: boolean }> {
   const log = o.log ?? (() => {});
   const name = `${o.label}.estate`;
   const root = await commonsRoot(o.fetchFn);
   const chain = defineChain({ id: root.chainId, name: 'AP Commons', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [root.gateway] } } });
-  const pub = createPublicClient({ chain, transport: http(root.gateway, { retryCount: 1 }) });
+  const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(root.gateway, { retryCount: 1 }) });
   const nodeOf = () => pub.readContract({ address: root.registry, abi: registryAbi, functionName: 'childNode', args: [root.estate.node, keccak256(toBytes(o.label))] });
   let node = await nodeOf();
   const owner = /^0x0{64}$/i.test(node) ? null : await pub.readContract({ address: root.registry, abi: registryAbi, functionName: 'owner', args: [node] });
   if (owner && !ZERO.test(owner)) {
-    if (owner.toLowerCase() === o.agent.toLowerCase()) return { name, node, claimed: false };
+    if (owner.toLowerCase() === o.agent.toLowerCase()) { await o.meanwhile?.(); return { name, node, claimed: false }; }
     throw new Error(`${name} on AP Commons is owned by ${owner}, not this estate's agent ${o.agent}`);
   }
   const dns = await exactDomainCheck(name, o.agent, o.fetchFn ?? fetch);
@@ -79,8 +80,13 @@ export async function claimCommonsEstateName(o: { label: string; agent: Address;
   };
   const commitment = await pub.readContract({ address: root.estate.subregistry, abi: openAbi, functionName: 'makeCommitment', args: [o.label, o.agent, secret] });
   await send('commit', [commitment]);
+  // MIN_COMMIT_AGE is 10 seconds of the chain's clock, counted from the commitment's block. That block was made before
+  // its receipt was read here, so 11 seconds on this machine's clock from now is always enough. The wait is not spent
+  // idle: whatever else the build has to do (`meanwhile`) is done inside it.
+  const committed = Date.now(), age = o.waitMs ?? 11_000;
   log(`committed to ${name}; revealing after the minimum wait`);
-  await new Promise((r) => setTimeout(r, o.waitMs ?? 15_000)); // MIN_COMMIT_AGE is 10 seconds
+  await o.meanwhile?.();
+  await new Promise((r) => setTimeout(r, Math.max(0, age - (Date.now() - committed))));
   await send('register', [o.label, o.agent, secret]);
   node = await nodeOf();
   if (/^0x0{64}$/i.test(node)) throw new Error(`${name} was registered but AP Commons does not list it yet; run the build again`);

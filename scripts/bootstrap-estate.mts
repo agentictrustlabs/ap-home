@@ -29,6 +29,7 @@ import { randomBytes } from 'node:crypto';
 import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (n: string): string | undefined => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
 const estate = arg('--estate') ?? 'impact-agent';
@@ -86,7 +87,7 @@ const homeMcpAct = generatePrivateKey();
 const interactionsAddr = reuseInteractions ?? privateKeyToAccount(interactions).address;
 
 console.log(`chain ${CHAIN_ID} from ${deploymentPath}\n  entryPoint ${ENTRY_POINT}\n  factory    ${FACTORY}${reuseInteractions ? `\n  interactions key REUSED: ${reuseInteractions} (chain-agnostic — no custody rotation to do)` : ''}`);
-const client = new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
+const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
 
 const specs = [
   { name: 'INTERACTIONS_SERVICE_SA', salt: 0n, why: 'what existing grants name' },

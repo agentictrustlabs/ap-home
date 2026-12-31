@@ -28,6 +28,7 @@ import {
   STANDARD_SURFACE_SKILL, callerAssertionDigest, requestBodyHash, sessionAuthorizationHeader,
   type CallerAssertionV1,
 } from '@agenticprimitives/a2a/standard';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = 'https://www.faithnet.me';
 registerDefaultSubsetHandlers();
@@ -50,7 +51,7 @@ const ENDPOINT = process.env.A2A_ENDPOINT ?? `https://edge.faithnet.io/api/a2a/$
 const AUDIENCE = process.env.A2A_AUDIENCE ?? new URL(ENDPOINT).origin;
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const nowSec = () => Math.floor(Date.now() / 1000);
 
 // ── Alice custodies the service agent; her key signs its wire (the SA's ERC-1271 accepts its custodian) ──

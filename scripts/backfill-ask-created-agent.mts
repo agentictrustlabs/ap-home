@@ -13,6 +13,7 @@
  */
 import { createPublicClient, http, type Address } from 'viem';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -23,7 +24,7 @@ const [handle, name, parentArg] = process.argv.slice(2);
 if (!handle || !name) throw new Error('usage: backfill-ask-created-agent.mts <handle> <name> [parent]');
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const naming = new AgentNamingClient({ rpcUrl: RPC, chainId: CHAIN, ...NAMING });
 
 const signin = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle, client_id: 'demo-jp' }) }));

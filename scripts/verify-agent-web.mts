@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { Resolver } from 'did-resolver';
 import { getResolver } from 'web-did-resolver';
 import { createPublicClient, hashTypedData, http, namehash, parseAbi, type Address, type Hex } from 'viem';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const ACCOUNT = parseAbi(['function isValidSignature(bytes32,bytes) view returns (bytes4)', 'function custodyEpoch() view returns (uint64)']);
 const REGISTRY = parseAbi(['function owner(bytes32) view returns (address)', 'function recordState(bytes32) view returns (bool, uint64)']);
@@ -31,7 +32,7 @@ export async function checkAgentWeb(host: string, t: Trusted, now = Math.floor(D
   hold(Number(b.notBefore) <= now && now <= Number(b.notAfter), 'the statement is not in force');
   // A key would have to be named by the signed statement; this estate's statements name none.
   hold(b.keyRole === 'none' && b.keyThumbprint === null && !doc.verificationMethod && !doc.authentication, 'the document claims a key the account did not name');
-  const chain = createPublicClient({ transport: http(t.rpc) }), names = createPublicClient({ transport: http(t.names.rpc) });
+  const chain = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(t.rpc) }), names = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(t.names.rpc) });
   const digest = hashTypedData({ domain: { name: 'AgenticPrimitivesAgentWebDid', version: '1', chainId: t.chainId, verifyingContract: account }, types: TYPES, primaryType: 'AgentWebBinding',
     message: { ...b, keyThumbprint: `0x${'0'.repeat(64)}` } as never });
   const [ids, answer, epoch, holder, [live, nameEpoch]] = await Promise.all([Promise.all([chain.getChainId(), names.getChainId()]),

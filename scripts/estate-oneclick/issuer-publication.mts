@@ -12,6 +12,7 @@ import { publicationPlan,checkCommitment,checkPublication,type InstallationPlan,
 import { checkIssuerPublication,readIssuerResource } from '../lib/issuer-check.mts';
 import { setWranglerVar,wranglerVars } from '../estate-shape.mts';
 import type { ProfileReader } from '../../apps/vault/src/issuer-publication-journal.ts';
+import { CHAIN_POLL_MS } from '../lib/chain-poll.mts';
 
 const read=(path:string)=>JSON.parse(readFileSync(path,'utf8'));
 function requireThat(ok:unknown,why:string):asserts ok { if (!ok) throw Error(why); }
@@ -190,7 +191,7 @@ async function main() {
     'approval_or_release_missing');
   const rpcUrl=process.env.ESTATE_PUBLICATION_RPC_URL;
   requireThat(rpcUrl && new URL(rpcUrl).protocol==='https:','approved_rpc_required');
-  const client=createPublicClient({transport:http(rpcUrl,{fetchOptions:{redirect:'manual'}})});
+  const client=createPublicClient({ pollingInterval: CHAIN_POLL_MS,transport:http(rpcUrl,{fetchOptions:{redirect:'manual'}})});
   const commit=()=>checkCommitment(plan,client as unknown as ProfileReader);
   await commit();
   const {moduleHash}=await installPublisher(plan);
