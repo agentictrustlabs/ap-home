@@ -153,6 +153,16 @@ const nextConfig = {
         has: [{ type: 'query', key: 'signer', value: 'remote' }],
         headers: [{ key: 'Cross-Origin-Opener-Policy', value: 'unsafe-none' }],
       },
+      // A Studio workspace's endpoint authorization (delegation_template=service-agent-wire, in a window its page
+      // opens): the owner's proof is handed over by the page that opened the window, over postMessage, and never
+      // put in a URL (components/onboarding/workspace-owner.ts, which accepts it from the registered redirect's
+      // origin and matching state only). Without its opener the window can only say "Open endpoint authorization
+      // from the registered workspace page" (found live on courage-classic, 2026-12-31).
+      {
+        source: '/',
+        has: [{ type: 'query', key: 'delegation_template', value: 'service-agent-wire' }, { type: 'query', key: 'mode', value: 'popup' }],
+        headers: [{ key: 'Cross-Origin-Opener-Policy', value: 'unsafe-none' }],
+      },
       // The approval windows an app opens keep their opener, so they can close themselves (src/lib/approval-window-headers.mjs).
       ...approvalWindowHeaders,
     ];

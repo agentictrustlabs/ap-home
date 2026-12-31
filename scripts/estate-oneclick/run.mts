@@ -1238,7 +1238,7 @@ const steps: Record<string, Step> = {
         BROKER_KID: v.BROKER_KID,
         // apps/home/server/_lib/origin.ts: unset means impact-agent.me only, and sign-in on this Home fails.
         ALLOWED_ISSUER_HOSTS: `${d.homeHost},*.${d.homeHost}`,
-        NEXT_PUBLIC_HOME_ORIGIN: home, NEXT_PUBLIC_CONNECT_DOMAIN: d.homeHost, NEXT_PUBLIC_BRAND_NAME: d.name, NEXT_PUBLIC_ESTATE_NAME: d.name,
+        NEXT_PUBLIC_HOME_ORIGIN: home, NEXT_PUBLIC_CONNECT_DOMAIN: d.homeHost, NEXT_PUBLIC_BRAND_NAME: d.brandName ?? d.name, NEXT_PUBLIC_ESTATE_NAME: d.name,
         NEXT_PUBLIC_CHAIN_ID: String(TOWN.chain.id), NEXT_PUBLIC_CHAIN_NAME: TOWN.chain.name, NEXT_PUBLIC_RPC_URL: `${d.hosts.runtime}/rpc`,
         // A town whose addresses are not built into the Home hands it the whole record (apps/home/src/lib/chain.ts).
         ...(TOWN.deployment ? { NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(TOWN.deployment) } : {}),
@@ -1996,7 +1996,7 @@ const steps: Record<string, Step> = {
         secrets = { MAILBOX_COMMITMENT_KEY: randomBytes(32).toString('base64url'), MAILBOX_RECEIPT_PRIVATE_JWK: JSON.stringify(pair.privateKey.export({ format: 'jwk' })) };
         if (DRY) console.log('  STAND-IN: the receipt key below was made for this dry run and discarded; a real run makes the one that is kept');
       }
-      writeOrShow(file, mailboxWorkerConfig({ estate: request.id, homeOrigin, emailFrom, brand: operator?.mailbox?.brand ?? d.name ?? request.id, audience, publicKeyJwk }));
+      writeOrShow(file, mailboxWorkerConfig({ estate: request.id, homeOrigin, emailFrom, brand: operator?.mailbox?.brand ?? d.brandName ?? d.name ?? request.id, audience, publicKeyJwk }));
       deployPrivateWorker(file, secrets);
       if (!record.mailbox) { record = { ...record, mailbox: { publicKeyJwk, audience, signer: 'worker-key' } }; writeIssuanceRecord(record); }
       // 2. The receipt key's four pins on this estate's vault and runtime, and one deploy of each. The approver and
