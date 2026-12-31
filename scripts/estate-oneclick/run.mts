@@ -437,14 +437,14 @@ const releaseBindings = () => declaredReleaseBindings(decl());
  * `wrangler deploy` puts the estate's block live as it stands, and removes every binding the block lacks. So the
  * runtime is never deployed from a block that lacks a declared release binding: the credential path would go with it.
  */
-const deployWorker = (app: App) => {
+const deployWorker = (app: App, o: { quiet?: boolean } = {}) => {
   if (app === 'runtime' && existsSync(DECL)) {
     const lacking = releaseBindingsMissing(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, releaseBindings());
     if (lacking.length) throw new Error(`${TOML_PATHS.runtime} [env.${request.id}] lacks the declared release bindings ${lacking.join(', ')}: a deploy would remove them from ${names.runtime}. Run --only release-bindings first`);
   }
   // An existing estate's container images stay as they are: a credential step changes settings and bindings, not them.
   const containers = existing && readFileSync(TOML_PATHS[app], 'utf8').includes(`[[env.${request.id}.containers]]`) ? ['--containers-rollout', 'none'] : [];
-  return wranglerAsync(['deploy', '--env', request.id, '-c', 'wrangler.toml', ...containers], { cwd: dirname(TOML_PATHS[app]) });
+  return wranglerAsync(['deploy', '--env', request.id, '-c', 'wrangler.toml', ...containers], { cwd: dirname(TOML_PATHS[app]), ...o });
 };
 /** One script on the town's key-custody CVM. */
 const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
@@ -1200,18 +1200,20 @@ const steps: Record<string, Step> = {
       const own = from < 0 ? '' : lines.slice(from, to < 0 ? undefined : to).join('\n');
       const vaultDb = /database_name\s*=\s*"([^"]+)"/.exec(own)?.[1];
       if (!vaultDb) throw new Error(`no D1 database_name in [env.${request.id}] of ${TOML_PATHS.vault} — the vault's migrations cannot be applied`);
-      // The runtime binds the vault and the edge binds both, so those three go in that order; the Home MCP binds none
-      // of them and is deployed beside them.
+      // The runtime binds the vault and needs it answering; the edge binds both; the Home MCP binds neither. The three
+      // are deployed beside each other. The edge can go up before the runtime only where the runtime's Worker exists
+      // already (installing its secrets made it): where Cloudflare refuses, it is deployed again after the runtime.
+      let runtime: Promise<unknown> = Promise.resolve();
       await together([
-        async () => {
+        () => runtime = (async () => {
           await wranglerAsync(['d1', 'migrations', 'apply', vaultDb, '--remote', '--env', request.id, '-c', TOML_PATHS.vault]);
           // The runtime's preflight asks the vault's /health — on a first deploy, before its address answers, it would refuse.
           await waitForHealth(`${decl().hosts.vault}/health`);
           await deployWorker('runtime');
-          await deployWorker('edge');
-        },
+        })(),
+        async () => { try { await deployWorker('edge', { quiet: true }); } catch { await runtime; await deployWorker('edge'); } },
         () => deployWorker('homeMcp'),
-      ]);
+      ], { led: !DRY });
       state.deployedDigest = deployedDigest();
       await fundRuntimeRelay();
     },
