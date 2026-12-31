@@ -22,6 +22,10 @@ export const faithnet = {
     '0x4f445ca987e514f67411f7bceda9ed78e8e5f3c37ec2e10ee7150076316a1475'),
   implementation: direct('0xcedf5b358d5c73c34ee41a56203ff9ff78339eb1',
     '0x9259da989ceec79a5610ebe06625a11b0e7e474df55c3fe8e29dcc1ba0cd37d4'),
+  // Generation 4's account code (previousGeneration.agentAccountImplementation in the same record). An account made
+  // before 2026-12-28 runs it until its owner's next signature moves the account (spec 447).
+  previousImplementation: direct('0x9773d1703125956c49bf125633017bd5b4178bae',
+    '0x1989b70306648564eff2e600a0a2b2d66b760ec61d5e17ec008491030c7dd9e2'),
   manager: proxy('0xce989bac7a99f33d4101768f2b09aea2a1358345', '0x26301bf2c11ae883e7a2601269ac564e546a84ae',
     '0x9f799693527e53b261321156df319bd51d65a888616c5aad9d141af635047073'),
   timestamp: proxy('0x76df0b72503277a1e3569d99dd0087dca54729bd', '0x23d2e0f70861417163f723c4f5e14a2de9f42886',

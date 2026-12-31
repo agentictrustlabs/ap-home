@@ -15,7 +15,7 @@ import { ap1, type CodePin } from './private-agent-reader-ap1.js';
 import { probe } from './private-agent-reader-probe.js';
 
 type Settings = Pick<PrivateAgentPorts, 'chainId' | 'factory' | 'agreementDigest' | 'manager' | 'enforcers'>;
-type Profile = typeof ap1 | typeof ap3 | typeof faithnet;
+type Profile = (typeof ap1 | typeof ap3 | typeof faithnet) & { previousImplementation?: CodePin };
 const profiles: readonly Profile[] = [ap1, ap3, faithnet];
 /** The deployment epoch this program pins for a chain; undefined for a chain it does not know. */
 export const pinnedEpoch = (chainId: number): string | undefined => profiles.find(p => p.chainId === chainId)?.epoch;
@@ -194,6 +194,11 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
       const at = { blockHash: point.hash, requireCanonical: true } as const;
       const block = (tag: string): Question => ({ method: 'eth_getBlockByNumber', params: [tag, false] });
       const roots: CodePin[] = [factory, bootstrap, custody, target];
+      // An estate whose contracts were replaced in place still has deployed accounts on the earlier account code. They
+      // move at their owner's next signature, which comes after sign-in, so a plain state read must know them. A proof
+      // or an enrollment (init) never accepts one.
+      const earlier = init ? undefined : profile.previousImplementation;
+      if (earlier) roots.push(earlier);
       if (grants.length) roots.push(manager, profile.timestamp, profile.allowedTargets, profile.allowedMethods);
       const pins: CodePin[] = roots.flatMap(pin => pin.implementation ? [pin, pin.implementation] : [pin]);
       // Only fixed release targets receive these unsigned reads. Pin every
@@ -215,7 +220,8 @@ export function createPrivateAgentReader(env: Env, config: Settings): PrivateAge
       if (retry && ahead(latest)) return catchUp();
       atHead(latest, point);
       const deployed = runtime !== '0x';
-      if (deployed) requireValid(!init && codeHash(runtime) === profile.proxyCodeHash && word === expected(target.address));
+      if (deployed) requireValid(!init && codeHash(runtime) === profile.proxyCodeHash &&
+        (word === expected(target.address) || !!earlier && word === expected(earlier.address)));
       else requireValid(word === zeroHash);
       checkPins(pins, answers);
       const [boot, policy, account, binding, ...revoked] = answers.slice(2 * pins.length);
