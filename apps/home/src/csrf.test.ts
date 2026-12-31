@@ -28,7 +28,9 @@ describe('csrfHeaders picks the token for THIS origin', () => {
 
   it('finds the right token even when a wrong-origin cookie is listed FIRST', async () => {
     const mine = tokenFor(ORIGIN);
-    const { csrfHeaders } = await loadCsrf(`agentic-csrf=${tokenFor(APEX)}; agentic-csrf=${mine}`);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ token: mine }) })));
+    const { ensureCsrfToken, csrfHeaders } = await loadCsrf(`agentic-csrf=${tokenFor(APEX)}; agentic-csrf=${mine}`);
+    await ensureCsrfToken();
     expect(csrfHeaders()['X-CSRF-Token']).toBe(mine);
   });
 
@@ -40,9 +42,13 @@ describe('csrfHeaders picks the token for THIS origin', () => {
   });
 
   it('reads a URL-encoded cookie value', async () => {
-    const mine = tokenFor(ORIGIN);
-    const { csrfHeaders } = await loadCsrf(`agentic-csrf=${encodeURIComponent(mine)}`);
-    expect(csrfHeaders()['X-CSRF-Token']).toBe(mine);
+    const first = tokenFor(ORIGIN, Math.floor(Date.now() / 1000) - 5), later = tokenFor(ORIGIN);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ token: first }) })));
+    const { ensureCsrfToken, csrfHeaders } = await loadCsrf('');
+    await ensureCsrfToken();
+    // Another tab asked after this page did: its token is in the cookie now, and it is the one to send.
+    (document as { cookie: string }).cookie = `agentic-csrf=${encodeURIComponent(later)}`;
+    expect(csrfHeaders()['X-CSRF-Token']).toBe(later);
   });
 
   it('ensureCsrfToken mints when no cookie is for this origin, and uses it', async () => {
@@ -73,6 +79,7 @@ it('renews before signing when the cached cookie has expired', async () => {
   const csrf = await loadCsrf(`agentic-csrf=${old}`);
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
   try {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ token: old })));
     expect(await csrf.ensureCsrfToken()).toBe(old);
     clock.mockReturnValue(now + 3601_000);
     document.cookie = '';
@@ -87,6 +94,25 @@ it('renews before signing when the cached cookie has expired', async () => {
 
 it('skips a stale same-origin cookie ahead of a fresh one', async () => {
   const fresh = tokenFor(ORIGIN);
-  const { csrfHeaders } = await loadCsrf(`agentic-csrf=${tokenFor(ORIGIN, 1)}; agentic-csrf=${fresh}`);
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ token: fresh }) })));
+  const { ensureCsrfToken, csrfHeaders } = await loadCsrf(`agentic-csrf=${tokenFor(ORIGIN, 1)}; agentic-csrf=${fresh}`);
+  await ensureCsrfToken();
   expect(csrfHeaders()['X-CSRF-Token']).toBe(fresh);
+});
+
+// A HOME BUILT AGAIN AT THE SAME ADDRESS. An estate torn down and rebuilt signs its tokens with another key. The
+// browser still holds the old Home's cookie for up to an hour: it is for this origin and recent, so it looks right,
+// and every request sent with it was refused as `csrf invalid` (the first sign-in on the new Home failed).
+it('never sends a cookie this page has not had from the runtime: an earlier deployment may have left it', async () => {
+  const left = tokenFor(ORIGIN), minted = tokenFor(ORIGIN) + '-new';
+  const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ token: minted }) }));
+  vi.stubGlobal('fetch', fetcher);
+  const { ensureCsrfToken, csrfHeaders } = await loadCsrf(`agentic-csrf=${left}`);
+  expect(() => csrfHeaders()).toThrow(/this origin/);
+  expect(await ensureCsrfToken()).toBe(minted);
+  expect(fetcher).toHaveBeenCalledOnce();
+  // The old cookie is still listed (a domain cookie can survive): the minted token is used, and it is not asked for twice.
+  expect(csrfHeaders()['X-CSRF-Token']).toBe(minted);
+  expect(await ensureCsrfToken()).toBe(minted);
+  expect(fetcher).toHaveBeenCalledOnce();
 });
