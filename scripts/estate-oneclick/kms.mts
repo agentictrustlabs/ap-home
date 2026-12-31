@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto';
 import type { TownProfile } from './town.mts';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyId, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
+import { controlMint, controlOf, controlStatus } from './kms-control-sync.mts';
 
 export type Kms = TownProfile['kms'];
 /** Runs one shell script on the CVM and returns its output (az vm run-command … --query value[0].message -o tsv). */
@@ -185,6 +186,9 @@ export function ensureRuntimeGrant(run: CvmRun, k: Kms, id: string): 'unbound' |
 }
 
 export function readStatus(run: CvmRun, k: Kms, id: string): KmsState {
+  // The control plane (faithkms ADR-0015), where the operator has one: the same facts in under a second.
+  const control = controlOf();
+  if (control) return controlStatus(control, id, statusKeyNames(id));
   const out = run(commands(k, id).status);
   const line = /^KMS (\{.*\})\s*$/m.exec(out)?.[1];
   if (!line) throw new Error(`the key custody did not report its status:\n${out.trim().slice(-300)}`);
@@ -384,6 +388,8 @@ AP_PROVISION`, { secret: true });
 
 /** A caller token for one Worker: minted on the CVM, returned to the caller, never printed. */
 export function mintToken(run: CvmRun, k: Kms, id: string, subject: string): string {
+  const control = controlOf();
+  if (control) return controlMint(control, id, subject, k.tokenTtlSecs);
   const out = run(commands(k, id).mint(subject), { secret: true });
   const token = /([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/.exec(out)?.[1];
   if (!token) throw new Error(`the key custody did not return a token for ${subject}`);
