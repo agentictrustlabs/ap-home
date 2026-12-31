@@ -65,6 +65,9 @@ export type EstateDeclaration = {
    *  declaration declare an absence and NEVER a clearing value — an absence holds its condition's blocker). */
   aims?: { absent?: Partial<Record<AimsAbsentInput, string>> };
   extras?: Record<string, string>;
+  /** Studio workspaces registered as clients of this estate's Home: each one's name and its public delegate address.
+   *  The Home's build is handed them as NEXT_PUBLIC_AP_WORKSPACES (apps/home/src/whitelabel/studio-workspaces.ts). */
+  workspaces?: { name: string; delegate: string }[];
   /** Where each Worker answers when the estate has NO zone of its own (the one-click estate, on workers.dev hosts):
    *  there is no `mcp.<zone>` or `edge.<zone>` to derive, so the builder records the four hosts it deployed to. */
   hosts?: { runtime: string; vault: string; edge: string; homeMcp: string };
