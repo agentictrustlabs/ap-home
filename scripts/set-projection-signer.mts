@@ -14,6 +14,7 @@ import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/age
 import { createPublicClient, decodeEventLog, encodeFunctionData, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDeployments } from '@ap-home/deployments';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation:
 // a generation-1 literal here kept chartering against a factory the estate had left (spec 445 estate reset, 2026-11-11).
 const DEP = getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, `0x${string}`>;
@@ -43,8 +44,8 @@ const RESOLVER_ABI = [
 ] as const;
 
 const chain = { id: CHAIN_ID, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
-const pc = createPublicClient({ chain, transport: http(RPC) });
-const client = new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(RPC) });
+const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
 const custodian = privateKeyToAccount(interactions).address;
 const agent = await client.getAddressForAgentAccount({ custodians: [custodian] as readonly Address[], salt: 2n });
 console.log(`estate: ${estate}\nestate agent: ${agent} (salt 2 over the estate's interactions key)\nsigner to declare: ${signer}`);

@@ -23,6 +23,7 @@ import {
   buildDigestBindingCaveat, capabilityHandler, hashDelegation, ROOT_AUTHORITY,
   type Caveat, type Delegation, type MandateRequirementV1,
 } from '@agenticprimitives/delegation';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -36,7 +37,7 @@ const WORKSPACE = '0xee11DFB02e4a02630bE512886305DF5C68Fd682c'.toLowerCase() as 
 const SUFFIX = Date.now().toString(36).slice(-4);
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 400), _status: r.status }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 
 // ── the session + the connected credential (what the surface knows about itself) ──
 const signin = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: 'alice', client_id: 'demo-jp' }) }));

@@ -14,6 +14,7 @@
  * tidying, it is losing it, since an unnamed agent has no name to find it by again.
  */
 import { createPublicClient, http, type Address } from 'viem';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = process.env.HOME_BASE ?? 'https://www.faithnet.me';
 const RPC = process.env.RPC_URL ?? 'https://a2a.faithnet.io/rpc';
@@ -28,7 +29,7 @@ const KEEP = Number(arg('--keep', '1'));
 const DRY = process.argv.includes('--dry');
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200), _status: r.status }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const balanceOf = async (a: string): Promise<bigint> => pub.readContract({
   address: USDC, abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'uint256' }] }],
   functionName: 'balanceOf', args: [a as Address],

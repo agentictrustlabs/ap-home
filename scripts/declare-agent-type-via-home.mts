@@ -12,6 +12,7 @@ import { buildDeclareAgentTypeCalls } from '@agenticprimitives/agent-naming';
 import { createPublicClient, decodeEventLog, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { getDeployments } from '@ap-home/deployments';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 // Addresses default from the pinned deployment record (DEPLOYMENT, default faithchain), never a hard-coded generation (spec 445).
 const DEP = getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, `0x${string}`>;
 
@@ -31,8 +32,8 @@ const signin = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POS
 const token: string = signin.homeSession; if (!token) { console.error(`no session for ${by} at ${HOME}`); process.exit(1); }
 const sign = async (digest: Hex): Promise<Hex> => { const b = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ digest }) })); if (!b.signature) throw new Error(b.error ?? 'persona-sign refused'); return b.signature as Hex; };
 const chain = { id: CHAIN_ID, name: 'c', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
-const pc = createPublicClient({ chain, transport: http(RPC) });
-const client = new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(RPC) });
+const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
 const ABI = [{ type: 'function', name: 'isRegistered', stateMutability: 'view', inputs: [{ name: 'agent', type: 'address' }], outputs: [{ type: 'bool' }] }, { type: 'function', name: 'getBytes32Property', stateMutability: 'view', inputs: [{ name: 'agent', type: 'address' }, { name: 'predicate', type: 'bytes32' }], outputs: [{ type: 'bytes32' }] }] as const;
 const registered = await pc.readContract({ address: PROFILE_RESOLVER, abi: ABI, functionName: 'isRegistered', args: [agent] }).catch(() => false);
 const typeNow = registered ? String(await pc.readContract({ address: PROFILE_RESOLVER, abi: ABI, functionName: 'getBytes32Property', args: [agent, keccak256(toBytes('atl:agentType'))] }).catch(() => '0x')) : '0x';

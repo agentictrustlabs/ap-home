@@ -37,6 +37,7 @@ import { MCP_SERVER_ID } from '../apps/home/src/lib/inbox-delivery';
 import { generateA2ACardSigningKey, signA2ACard, signedCardContentDigest, smartAgentCardBindingDigest } from '@agenticprimitives/agent-profile/a2a';
 import { writeFileSync } from 'node:fs';
 import { createPublicClient, http, namehash, type Address, type Hex } from 'viem';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 /** The LIVE-TRUTH card to release, when the service builds its own (spec 433 shape B). Without it the Studio
@@ -68,7 +69,7 @@ const j = async (r: Response) => { const t = await r.text(); try { return JSON.p
 const mutation = (extra: Record<string, unknown> = {}) => ({ idempotencyKey: crypto.randomUUID(), correlationId: crypto.randomUUID(), ...extra });
 
 // ── the agent, by name, from the chain ────────────────────────────────────────────────────────────────
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const UR = (process.env.UNIVERSAL_RESOLVER ?? (getDeployments((process.env.DEPLOYMENT ?? 'faithchain') as never) as unknown as Record<string, string>).agentNameUniversalResolver) as Address;
 const ACC = [
   { type: 'function', name: 'isCustodian', stateMutability: 'view', inputs: [{ name: 'a', type: 'address' }], outputs: [{ type: 'bool' }] },

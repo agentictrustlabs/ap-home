@@ -10,6 +10,7 @@ import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
 import { RELATIONSHIP_TYPE, ROLE } from '@agenticprimitives/agent-relationships';
 import { buildDigestBindingCaveat, capabilityHandler, registerDefaultSubsetHandlers, hashDelegation, ROOT_AUTHORITY, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 registerDefaultSubsetHandlers();
 
 const HOME = 'https://www.faithnet.me';
@@ -29,7 +30,7 @@ const treasuryName = process.argv[3] ?? 'alice3.treasury';
 const roleWord = (process.argv[4] ?? 'payee').toLowerCase();
 const ROLE_KEY = roleWord === 'payer' ? 'PRIMARY_PAYER' : 'PRIMARY_PAYEE';
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300) }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 
 const REL_ABI = [
   { type: 'function', name: 'getEdgeByTriple', stateMutability: 'view', inputs: [{ type: 'address' }, { type: 'address' }, { type: 'bytes32' }], outputs: [{ type: 'bytes32' }] },

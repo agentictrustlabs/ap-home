@@ -35,6 +35,7 @@ import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { agentProfileResolverAbi } from '@agenticprimitives/agent-profile';
 import { CONTRACTS } from '@ap-home/deployments/faithchain';
 import { createPublicClient, encodeFunctionData, http, keccak256, toBytes, type Address, type Hex } from 'viem';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -70,7 +71,7 @@ const SKILLS = game === 'fieldops' ? (directs ? [F_ACT, F_CONSULT, F_DIRECT] : [
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };
 const pred = (name: string): Hex => keccak256(toBytes(name));
-const pc = createPublicClient({ transport: http(RPC) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const profile = CONTRACTS.agentProfileResolver as Address;
 
 // ── the person ──

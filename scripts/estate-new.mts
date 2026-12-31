@@ -28,6 +28,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { DEVELOPMENT_HOME_SETTINGS, SESSION_DEPLOY_DAILY_CAP_DEFAULT, deriveVars, POSTURE, readDeclarations, wranglerVars, type EstateDeclaration } from './estate-shape.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const argv = process.argv.slice(2);
 const arg = (k: string): string | undefined => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
@@ -298,7 +299,7 @@ const steps: Step[] = [
         const { createPublicClient, http, parseAbi } = await import('viem');
         const rpc = process.env.RPC_URL ?? process.env.FEDERATION_RPC_URL;
         if (!rpc) { info('set RPC_URL to let this step verify itself on chain'); return false; }
-        const pc = createPublicClient({ transport: http(rpc) });
+        const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpc) });
         return (await pc.readContract({ address: sa as `0x${string}`, abi: parseAbi(['function isCustodian(address) view returns (bool)']), functionName: 'isCustodian', args: [key as `0x${string}`] })) as boolean;
       } catch { return false; }
     },

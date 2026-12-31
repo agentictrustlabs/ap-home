@@ -11,6 +11,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { withPaymasterService, type PaymasterServiceSetting } from '../../apps/shared/src/paymaster-service.ts';
 import { APRIM_SYMBOL, aprim, buildAllowanceCall, buildConfigureCall, erc20Abi, estateCreditsAbi, type EstateServicesConfig } from '../../apps/home/src/lib/estate-services';
 import { EDGE_STATUS, ESTATE_AGENT_SALT, EXIT, TREASURY_SALT, configFindings, estateIdFor, plan, type State, type Step, type Wanted } from './estate-treasury.mts';
+import { CHAIN_POLL_MS } from './chain-poll.mts';
 
 export interface TreasuryInput extends Wanted {
   estate: string;
@@ -70,8 +71,8 @@ export async function estateTreasury(input: TreasuryInput): Promise<TreasuryOutc
   const CHARTERED_UNDER = RELATIONSHIP_TYPE.CHARTERED_UNDER as RelationshipType;
 
   const chain = { id: input.chainId, name: 'estate-chain', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [input.rpcUrl] } } } as const;
-  const pc = createPublicClient({ chain, transport: http(input.rpcUrl) });
-  const client = withPaymasterService(new AgentAccountClient({ rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: input.paymasterService, rpcUrl: input.rpcUrl });
+  const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(input.rpcUrl) });
+  const client = withPaymasterService(new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: input.rpcUrl, chainId: input.chainId, entryPoint: ENTRY_POINT, factory: FACTORY }), { setting: input.paymasterService, rpcUrl: input.rpcUrl });
 
   if (!input.custodian === !input.interactionsKey) throw new Error('estateTreasury: give the interactions key OR the vault custodian, exactly one');
   if (input.custodian && !input.addresses) throw new Error('estateTreasury: a vault custodian needs the estate\'s agent and treasury addresses');

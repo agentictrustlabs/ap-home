@@ -19,6 +19,7 @@
  */
 import { createPublicClient, encodeFunctionData, http, type Address, type Hex } from 'viem';
 import { RELATIONSHIP_TYPE } from '@agenticprimitives/agent-relationships';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = process.env.HOME_BASE ?? 'https://www.faithnet.me';
 const RPC = process.env.RPC_URL ?? 'https://a2a.faithnet.io/rpc';
@@ -56,7 +57,7 @@ const REL_ABI = [
 const EXECUTE_ABI = [{ type: 'function', name: 'execute', stateMutability: 'nonpayable', inputs: [
   { name: 'to', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'data', type: 'bytes' }] , outputs: [] }] as const;
 
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200), _status: r.status }; } };
 
 const csrfRes = await fetch(`${HOME}/a2a/auth/csrf`, { headers: { origin: HOME } });

@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hex } from 'viem';
 import { AgentAccountClient } from '@agenticprimitives/agent-account';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (k: string) => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const roster = arg('roster')!, depFile = arg('deployment-file')!, rpc = arg('rpc')!, out = arg('out');
@@ -14,7 +15,7 @@ const dep = JSON.parse(readFileSync(depFile, 'utf8')) as { chainId: number; entr
 const people = JSON.parse(readFileSync(roster, 'utf8')) as Record<string, { sa: string; eoaPrivateKey: Hex; name?: string; blurb?: string }>;
 const payer = readFileSync((arg('deploy-key-file') ?? '').replace(/^~/, process.env.HOME ?? ''), 'utf8').trim() as Hex;
 
-const client = new AgentAccountClient({ rpcUrl: rpc, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });
+const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: rpc, chainId: dep.chainId, entryPoint: dep.entryPoint, factory: dep.agentAccountFactory });
 console.log(`chain ${dep.chainId} · factory ${dep.agentAccountFactory}`);
 const next: typeof people = {};
 for (const [handle, p] of Object.entries(people)) {

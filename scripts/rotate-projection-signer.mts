@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { AgentAccountClient, buildExecuteCallData } from '@agenticprimitives/agent-account';
 import { createPublicClient, decodeEventLog, encodeFunctionData, http, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const from = (arg('from') ?? '').toLowerCase() as Address; const to = (arg('to') ?? '').toLowerCase() as Address;
@@ -47,12 +48,12 @@ const REG = [
   { type: 'function', name: 'declaredSignerOf', stateMutability: 'view', inputs: [{ name: 'estateId', type: 'bytes32' }], outputs: [{ type: 'address' }] },
 ] as const;
 const chain = { id: CHAIN_ID, name: 'c', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
-const pc = createPublicClient({ chain, transport: http(RPC) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain, transport: http(RPC) });
 const cur = String(await pc.readContract({ address: registry, abi: REG, functionName: 'declaredSignerOf', args: [estateId] })).toLowerCase();
 console.log(`estate ${estateId.slice(0, 12)}… · declaredSignerOf is ${cur}\n  rotating ${from} → ${to}, signed by ${who}`);
 if (cur !== from) { console.error(`  ${from} is not the current signer — only the current signer may rotate (nothing sent)`); process.exit(1); }
 if (dry) { console.log('  would send the rotation userOp'); process.exit(0); }
-const client = new AgentAccountClient({ rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
+const client = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: RPC, chainId: CHAIN_ID, entryPoint: ENTRY_POINT, factory: FACTORY });
 const OP_EVENT = { type: 'event', name: 'UserOperationEvent', inputs: [{ name: 'userOpHash', type: 'bytes32', indexed: true }, { name: 'sender', type: 'address', indexed: true }, { name: 'paymaster', type: 'address', indexed: true }, { name: 'nonce', type: 'uint256' }, { name: 'success', type: 'bool' }, { name: 'actualGasCost', type: 'uint256' }, { name: 'actualGasUsed', type: 'uint256' }] } as const;
 const built = await client.buildCallUserOp({ sender: from, callData: buildExecuteCallData({ to: registry, value: 0n, data: encodeFunctionData({ abi: REG, functionName: 'rotateSigner', args: [estateId, to] }) }), paymaster: PAYMASTER });
 built.userOp.signature = await sign(built.userOpHash);

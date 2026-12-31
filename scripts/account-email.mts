@@ -23,6 +23,7 @@ import { parseIssuanceRecord } from './estate-oneclick/estate-issuance-steps.mts
 import { readWorkerSettings } from './lib/estate-rules.mts';
 import { wranglerVars } from './estate-shape.mts';
 import { planOf, readGround, settingsText, type AccountEmailFacts, type AccountEmailPlan } from './lib/account-email-plan.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const [command, ...rest] = process.argv.slice(2);
 const flag = (name: string): string | undefined => { const i = rest.indexOf('--' + name); return i < 0 ? undefined : rest[i + 1]; };
@@ -57,7 +58,7 @@ async function main() {
 
   const custodian = address(want('custodian'), '--custodian'), registry = address(want('registry'), '--registry');
   const town = want('town'), rpc = want('rpc'), token = readFileSync(join(town, 'rpc-token'), 'utf8').trim(), sHash = record.standing!.standingHash as Hex;
-  const client = createPublicClient({ cacheTime: 0, transport: http(rpc, { retryCount: 0, fetchOptions: { redirect: 'error', headers: { authorization: 'Bearer ' + token } } }) });
+  const client = createPublicClient({ pollingInterval: CHAIN_POLL_MS, cacheTime: 0, transport: http(rpc, { retryCount: 0, fetchOptions: { redirect: 'error', headers: { authorization: 'Bearer ' + token } } }) });
   const readNow = () => readGround(client as never, { issuer: plan.issuer, custodian, registry, approvedHashRegistry: facts.approvedHashRegistry, delegationManager: wire.delegationManager as Address, hashes: [sHash, plan.standingHash] });
   const ground = await readNow(), [s, two] = ground.standing as [typeof ground.standing[0], typeof ground.standing[0]];
 
@@ -109,7 +110,7 @@ async function main() {
   const accounts = await estateVaultAccounts(rv, akcs), d = JSON.parse(readFileSync(join(town, 'deployments.json'), 'utf8')) as Record<string, Address>, rpcUrl = want('send-rpc');
   if (accounts.custodian.address.toLowerCase() !== custodian) throw new Error('the key service answers for another custodian');
   const common = { rpcUrl, chainId: facts.chainId, entryPoint: d.entryPoint! };
-  const send = userOpSender({ client: new AgentAccountClient({ ...common, factory: d.agentAccountFactory! }), ...common, paymaster: d.smartAgentPaymaster!, ...accounts, log: say });
+  const send = userOpSender({ client: new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, ...common, factory: d.agentAccountFactory! }), ...common, paymaster: d.smartAgentPaymaster!, ...accounts, log: say });
   await send(plan.issuer, { to: call.to, value: 0n, data: call.data }, `${command} S2`);
   const after = (await readNow()).standing;
   if (after[1]!.approved !== (command === 'approve')) throw new Error('it was sent, and the chain does not show it');

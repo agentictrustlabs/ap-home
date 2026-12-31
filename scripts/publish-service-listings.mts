@@ -10,6 +10,7 @@ import { CONTRACTS } from '@ap-home/deployments/faithchain';
 import { buildExecuteBatchCallData } from '@agenticprimitives/agent-account';
 import { issueVaultRecordScopeDelegation, toWire } from '../apps/home/src/lib/delegation';
 import { MCP_SERVER_ID } from '../apps/home/src/lib/inbox-delivery';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 const arg = (key: string) => { const i = process.argv.indexOf(`--${key}`); return i < 0 ? undefined : process.argv[i + 1]; };
 if (process.env.NEXT_PUBLIC_CHAIN_ID !== '34348') throw Error('This ceremony requires explicit faithchain 34348.');
 const path = arg('release'), by = arg('by'), out = arg('out');
@@ -31,7 +32,7 @@ const csrf = await j(csrfRes);
 const H = { 'content-type': 'application/json', origin: HOME, cookie: (csrfRes.headers.get('set-cookie') ?? '').split(';')[0]!, 'x-csrf-token': csrf.token ?? '' };
 const mutation = () => ({ idempotencyKey: crypto.randomUUID(), correlationId: crypto.randomUUID() });
 const studio = async (op: string, args: Record<string, unknown>) => { const r = await j(await fetch(`${HOME}/a2a/agent-cards/${op}`, { method: 'POST', headers: H, body: JSON.stringify({ delegation: grant, requester: si.agent, args }) })); if (r.ok !== true) throw Error(`${op}: ${r.error ?? ''} ${r.detail ?? ''}`); return r; };
-const pc = createPublicClient({ transport: http('https://a2a.faithnet.io/rpc') });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http('https://a2a.faithnet.io/rpc') });
 const execute = async (calls: Array<{chainId: number; to: Address; value: string; data: Hex}>) => {
  if (calls.some(x => x.chainId !== 34348)) throw Error('Unexpected publication chain');
  const callData = buildExecuteBatchCallData(calls.map(x => ({ to: x.to, value: BigInt(x.value), data: x.data })));

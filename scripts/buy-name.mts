@@ -27,6 +27,7 @@ import { CONTRACTS } from '@ap-home/deployments/faithchain';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -64,7 +65,7 @@ const payerOf = async (): Promise<Address> => {
 };
 const PAYER = await payerOf();
 
-const pc = createPublicClient({ transport: http(RPC) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const balance = (await pc.readContract({ address: COIN.address, abi: [{ type: 'function', name: 'balanceOf', stateMutability: 'view', inputs: [{ name: 'a', type: 'address' }], outputs: [{ type: 'uint256' }] }], functionName: 'balanceOf', args: [PAYER] })) as bigint;
 const price = priceOf(LABEL, TLD);
 console.log(`── ${LABEL}.${TLD} ──`);

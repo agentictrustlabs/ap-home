@@ -12,6 +12,7 @@
 import { createPublicClient, http, toHex, type Address, type Hex } from 'viem';
 import { buildDigestBindingCaveat, capabilityHandler, registerDefaultSubsetHandlers, hashDelegation, ROOT_AUTHORITY, type Delegation, type MandateRequirementV1 } from '@agenticprimitives/delegation';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 registerDefaultSubsetHandlers();
 
 const HOME = 'https://www.faithnet.me';
@@ -30,7 +31,7 @@ const IS_REVOKED_ABI = [{ type: 'function', name: 'isRevoked', stateMutability: 
 const handle = process.argv[2] ?? 'alice';
 const app = process.argv[3] ?? 'field-app';
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300) }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 
 const si = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle, client_id: 'demo-jp' }) }));
 const sign = async (d: Hex): Promise<Hex> => {

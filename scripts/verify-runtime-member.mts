@@ -26,6 +26,7 @@ import {
 } from '@agenticprimitives/delegation';
 import { AgentNamingClient } from '@agenticprimitives/agent-naming';
 import { gateMandateCaveats } from './lib/mandate-caveats.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 registerDefaultSubsetHandlers();
 
@@ -41,7 +42,7 @@ const HARNESS_SA = '0xD34c3Fbc89706dd57d426546DCEBD3bA926eDE35' as Address;
 const LABEL = process.argv[2] ?? `runtime-${Date.now().toString(36).slice(-4)}`;
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 300), _status: r.status }; } };
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 
 // ── Alice: a Home session, her connected credential, the persona signer ──
 const signin = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ handle: 'alice', client_id: 'demo-jp' }) }));

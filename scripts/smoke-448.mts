@@ -16,6 +16,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const arg = (k: string): string | undefined => { const i = process.argv.indexOf(`--${k}`); return i >= 0 ? process.argv[i + 1] : undefined; };
 const flag = (k: string) => process.argv.includes(`--${k}`);
@@ -44,7 +45,7 @@ const ADDR = /^0x[0-9a-fA-F]{40}$/;
 async function erc1271(account: string, digest: string, signature: string): Promise<boolean | null> {
   if (!RPC) return null;
   const { createPublicClient, http } = await import('viem');
-  return verifySignatureClassified(createPublicClient({ transport: http(RPC) }), { signer: account, digest, signature });
+  return verifySignatureClassified(createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) }), { signer: account, digest, signature });
 }
 /** Sign `digest` through the Home's persona-sign under `session`; then ask `account` on chain whether it is its signature. */
 async function mandateAs(step: string, session: string, account: string) {

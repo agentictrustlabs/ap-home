@@ -12,6 +12,7 @@
  */
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { RELATIONSHIP_TYPE } from '@agenticprimitives/agent-relationships';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -19,7 +20,7 @@ const REL = '0x5015bD7d422e003511246f848cDd798cb00BB968' as Address;
 const ALICE = '0xb0d11ce19b756a682e78b4904cd8d832303b3d11' as Address;
 const ALICE2 = '0x5ef5360a41f31e55541117a854455c0da0fb67b3';
 
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 200) }; } };
 let bad = 0;
 const check = (label: string, ok: boolean, detail: string) => { console.log(`  ${ok ? '✓' : '✗'} ${label} — ${detail}`); if (!ok) bad++; };

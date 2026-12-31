@@ -22,14 +22,15 @@ mode="${2:-}"
 keys=()
 flush() {
   if [ "${#keys[@]}" -eq 0 ]; then return 0; fi
-  node -e 'const data = Object.fromEntries(process.argv.slice(1).map(k=>[k,process.env[k]])); process.stdout.write(JSON.stringify(data))' "${keys[@]}" |
-    pnpm exec wrangler secret bulk --env "$EST" -c "$1" >/dev/null 2>&1 || {
-      echo "Could not install secrets for $1" >&2
-      return 1
-    }
-  echo "  installed ${#keys[@]} settings for $1"
+  # The first Worker's command runs alone (it renews an expired Cloudflare sign-in; commands started together would each
+  # try to); the others run beside each other and are waited for at the end.
+  local cfg="$1" n="${#keys[@]}" data
+  data="$(node -e 'const data = Object.fromEntries(process.argv.slice(1).map(k=>[k,process.env[k]])); process.stdout.write(JSON.stringify(data))' "${keys[@]}")"
   keys=()
+  one() { printf '%s' "$data" | pnpm exec wrangler secret bulk --env "$EST" -c "$cfg" >/dev/null 2>&1 && echo "  installed $n settings for $cfg" || { echo "Could not install secrets for $cfg" >&2; return 1; }; }
+  if [ -z "${first_done:-}" ]; then first_done=1; one; else one & pids+=("$!"); fi
 }
+pids=()
 put() { local cfg="$1" name="$2" why="$3"; local val="${!name:-}"
   if [ -z "$val" ]; then echo "  skip  $name — $why"; return; fi
   if [ "$mode" = '--bulk' ]; then
@@ -58,5 +59,6 @@ flush apps/edge/wrangler.toml
 echo "imb-home-mcp (apps/home-mcp) — Claude's entrance:"
 for n in HOME_MCP_PRIVATE_KEY HOME_MCP_ACT_KEY TOKEN_SECRET; do put apps/home-mcp/wrangler.toml "$n" "no client can connect"; done
 flush apps/home-mcp/wrangler.toml
+failed=0; for p in "${pids[@]}"; do wait "$p" || failed=1; done; [ "$failed" = 0 ] || exit 1
 
 echo "done — the Home's half (A2A_CUSTODY_BRIDGE_SECRET, DEMO_SIGNER_SECRET, the broker JWK) is installed separately on the Home."

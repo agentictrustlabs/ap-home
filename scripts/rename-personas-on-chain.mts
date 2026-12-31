@@ -18,6 +18,7 @@ import { AgentAccountClient, buildExecuteBatchCallData } from '@agenticprimitive
 import { AgentNamingClient, buildRecordCalls, buildSetPrimaryNameCall, namehash, parseAgentName } from '@agenticprimitives/agent-naming';
 import { createPublicClient, createWalletClient, decodeEventLog, encodeFunctionData, http, keccak256, toBytes, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const argv = process.argv.slice(2);
 const pick = (k: string) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
@@ -27,12 +28,12 @@ if (!chainArg || !mirrorArg || !rootKeyFile) { console.error('usage: --chain <ro
 
 type Dep = { chainId: number; entryPoint: Address; agentAccountFactory: Address; agentNameRegistry: Address; agentNameResolver: Address; agentNameUniversalResolver: Address; smartAgentPaymaster: Address; permissionlessSubregistries: Record<string, Address> };
 type Roster = Record<string, { sa: string; eoaPrivateKey: Hex; name?: string }>;
-const load = (a: string) => { const [roster, depFile, rpc] = a.split(',') as [string, string, string]; const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Dep; return { rpc, dep, roster: JSON.parse(readFileSync(roster, 'utf8')) as Roster, naming: new AgentNamingClient({ rpcUrl: rpc, chainId: dep.chainId, registry: dep.agentNameRegistry, universalResolver: dep.agentNameUniversalResolver }), pc: createPublicClient({ transport: http(rpc) }) }; };
+const load = (a: string) => { const [roster, depFile, rpc] = a.split(',') as [string, string, string]; const dep = JSON.parse(readFileSync(depFile, 'utf8')) as Dep; return { rpc, dep, roster: JSON.parse(readFileSync(roster, 'utf8')) as Roster, naming: new AgentNamingClient({ rpcUrl: rpc, chainId: dep.chainId, registry: dep.agentNameRegistry, universalResolver: dep.agentNameUniversalResolver }), pc: createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(rpc) }) }; };
 const T = load(chainArg), M = load(mirrorArg);
 const root = privateKeyToAccount(readFileSync(rootKeyFile, 'utf8').trim() as Hex);
 const chain = { id: T.dep.chainId, name: `chain-${T.dep.chainId}`, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [T.rpc] } } } as const;
 const rootWallet = createWalletClient({ account: root, chain, transport: http(T.rpc) });
-const account = new AgentAccountClient({ rpcUrl: T.rpc, chainId: T.dep.chainId, entryPoint: T.dep.entryPoint, factory: T.dep.agentAccountFactory });
+const account = new AgentAccountClient({ pollingIntervalMs: CHAIN_POLL_MS, rpcUrl: T.rpc, chainId: T.dep.chainId, entryPoint: T.dep.entryPoint, factory: T.dep.agentAccountFactory });
 
 const P = { addr: keccak256(toBytes('atl:addr')), agentKind: keccak256(toBytes('atl:agentKind')), displayName: keccak256(toBytes('atl:displayName')), accounts: keccak256(toBytes('atl:accounts')) };
 const REGISTRY_ABI = [

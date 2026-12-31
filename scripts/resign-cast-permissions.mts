@@ -11,6 +11,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createPublicClient, http, type Address, type Hex } from 'viem';
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import { enableMessaging, recordStandingGrant, standingEnforcers } from '@agenticprimitives/runtime-member/equip';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = process.env.HOME_URL ?? 'https://www.faithnet.me', A2A = process.env.A2A_URL ?? 'https://a2a.faithnet.io';
 const arg = (n: string) => { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : undefined; };
@@ -42,7 +43,7 @@ const again = async (wire: any, was: Record<string, string>, sign: (d: Hex) => P
   const hash = hashDelegation(d, contracts.chainId, contracts.delegationManager);
   return { hash, wire: { ...wire, caveats, signature: await sign(hash) } };
 };
-const chain = createPublicClient({ transport: http(process.env.RPC_URL ?? `${A2A}/rpc`) });
+const chain = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(process.env.RPC_URL ?? `${A2A}/rpc`) });
 const accepted = async (wire: any, hash: Hex) => (await chain.readContract({ address: wire.delegator, abi: [{ type: 'function', name: 'isValidSignature', stateMutability: 'view', inputs: [{ type: 'bytes32' }, { type: 'bytes' }], outputs: [{ type: 'bytes4' }] }], functionName: 'isValidSignature', args: [hash, wire.signature] })) === '0x1626ba7e';
 
 const input = JSON.parse(readFileSync(arg('in')!, 'utf8')), out = arg('out')!, only = arg('only');

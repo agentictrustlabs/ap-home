@@ -20,6 +20,7 @@ import { createPublicClient, encodeFunctionData, http, type Address, type Hex } 
 import { hashDelegation, type Delegation } from '@agenticprimitives/delegation';
 import { fixture as fx, HOME, A2A, HOME_MCP, skipUnless } from './fixture.mts';
 import { gateChain } from './lib/gate-chain.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 const MCP = HOME_MCP;
 const RPC = process.env.RPC_URL ?? `${A2A}/rpc`;
 // The chain and its contracts are the estate's own (scripts/lib/gate-chain.mts), never Faithnet's built in.
@@ -166,7 +167,7 @@ for (let attempt = 0; attempt < 3 && !txHash; attempt++) {
 }
 if (!txHash) fail('the revocation could not be submitted from her treasury');
 console.log(`3 · revoked on chain · tx ${txHash.slice(0, 14)}…`);
-const pub = createPublicClient({ transport: http(RPC) });
+const pub = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 let revoked = false;
 for (let i = 0; i < 10 && !revoked; i++) { await sleep(1500); revoked = (await pub.readContract({ address: DM, abi: [{ type: 'function', name: 'isRevoked', stateMutability: 'view', inputs: [{ type: 'bytes32' }], outputs: [{ type: 'bool' }] }], functionName: 'isRevoked', args: [digest] })) as boolean; }
 if (!revoked) fail('the chain still honours the payment wire');

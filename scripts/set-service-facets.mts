@@ -18,6 +18,7 @@ import { urnToBytes32 } from '@agenticprimitives/registry-kit';
 import { CONTRACTS } from '@ap-home/deployments/faithchain';
 import { createPublicClient, http, keccak256, toBytes, parseAbi, type Address, type Hex } from 'viem';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 
 const HOME = 'https://www.faithnet.me';
 const RPC = 'https://a2a.faithnet.io/rpc';
@@ -57,7 +58,7 @@ const FACETS = (note.service.facets as Record<string, string> | undefined) ?? {
 
 const j = async (r: Response) => { const t = await r.text(); try { return JSON.parse(t); } catch { return { _raw: t.slice(0, 250), _status: r.status }; } };
 const pred = (name: string): Hex => keccak256(toBytes(name));
-const pc = createPublicClient({ transport: http(RPC) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, transport: http(RPC) });
 const profile = CONTRACTS.agentProfileResolver as Address;
 // A predicate the estate's ontology registry has not activated reverts the whole batch (PredicateNotActive);
 // on faithnet atl:focusAreas / atl:languages / atl:regions / atl:siteUrl wait on the governor

@@ -14,6 +14,7 @@ import { createPublicClient, http, parseUnits, type Address, type Hex } from 'vi
 import { buildStandingWire, signedStandingWire } from '@agenticprimitives/delegation';
 import { verifySignatureClassified } from '../apps/shared/src/classified-signature.js';
 import { standingWireAsset } from './lib/standing-wire-asset.mts';
+import { CHAIN_POLL_MS } from './lib/chain-poll.mts';
 // The Home's chain.ts resolves enforcers from the app's config, which is empty under a script; these are faithchain's
 // (Ring 0 deployments-faithchain.json), the same addresses the Home's act-as-me consent uses when it runs in the app.
 const CHAIN_ID = Number(process.env.CHAIN_ID ?? 34348);
@@ -60,7 +61,7 @@ const signin = await j(await fetch(`${HOME}/connect/demo-signin`, { method: 'POS
 const token: string = signin.homeSession; const person = String(signin.agent ?? signin.smartAgent ?? '').toLowerCase() as Address;
 if (!token || !/^0x[0-9a-f]{40}$/.test(person)) { console.error(`no session for ${by} at ${HOME}`); process.exit(1); }
 const RPC = process.env.RPC_URL ?? process.env.FEDERATION_RPC_URL ?? 'https://rpc.faithnet.io';
-const pc = createPublicClient({ chain: { id: EFFECTIVE_CHAIN_ID, name: 'c', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } }, transport: http(RPC) });
+const pc = createPublicClient({ pollingInterval: CHAIN_POLL_MS, chain: { id: EFFECTIVE_CHAIN_ID, name: 'c', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } }, transport: http(RPC) });
 const sign = async (_delegator: Address, digest: Hex): Promise<Hex> => {
   const b = await j(await fetch(`${HOME}/connect/persona-sign`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ digest }) }));
   if (!b.signature) throw new Error(b.error ?? 'persona-sign refused');
