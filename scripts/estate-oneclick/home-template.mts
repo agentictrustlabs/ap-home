@@ -92,7 +92,6 @@ export function roundTrips(inputs: Settings, t: Settings, list: [string, string]
   return Object.keys(inputs).find((k) => !(k in t)) ?? null;
 }
 
-const TEXT = /\.(js|mjs|cjs|json|html|rsc|txt|xml|css|map|body|meta|webmanifest|toml|svg|ts)$/i;
 function* files(dir: string): Generator<string> {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
@@ -147,8 +146,7 @@ export function fillIn(template: string, into: string, list: [string, string][],
   const fill = (t: string) => { for (const [a, b] of list) t = t.split(a).join(b); return t; };
   let recounted = 0;
   for (const p of files(into)) {
-    const text = TEXT.test(p) || statSync(p).size < 4_000_000 && !/\.(png|jpe?g|gif|ico|woff2?|ttf|wasm|webp|avif|br|gz)$/i.test(p);
-    if (!text) continue;
+    if (/\.(png|jpe?g|gif|ico|woff2?|ttf|wasm|webp|avif|br|gz)$/i.test(p)) continue;
     const buf = readFileSync(p);
     let s = buf.toString('utf8');
     const lower = s.toLowerCase();
@@ -195,10 +193,15 @@ export function rename(template: string, into: string) {
       if (existsSync(original) && readFileSync(original).equals(body)) continue;
       todo.push([p, m[1]!, createHash('sha256').update(body).digest('hex').slice(0, 16)]);
     }
-    if (!todo.length) return renamed;
+    if (!todo.length) {
+      // No old name may be mentioned anywhere: a page that asks for one gets nothing.
+      for (const p of files(into)) { const buf = readFileSync(p); const was = Object.keys(renamed).find((w) => buf.includes(w)); if (was) throw new Error('an old file name is still mentioned in ' + p); }
+      return renamed;
+    }
     for (const [p, was, now] of todo) { renameSync(p, p.replace(was, now)); renamed[was] = now; }
     for (const p of files(into)) {
-      if (statSync(p).size > 8_000_000 || /\.(png|jpe?g|gif|ico|woff2?|ttf|wasm|webp|avif|br|gz)$/i.test(p)) continue;
+      // Every file, whatever its size: the server's own bundle is the largest and names these files too.
+      if (/\.(png|jpe?g|gif|ico|woff2?|ttf|wasm|webp|avif|br|gz)$/i.test(p)) continue;
       const buf = readFileSync(p);
       if (!todo.some(([, was]) => buf.includes(was))) continue;
       let s = buf.toString('utf8');
