@@ -235,14 +235,14 @@ export function checkHomeDeployment(name:string, output:string|null, inspect:(ar
  */
 export function homeBuildStamp(inputs: Settings, git:(args:string[])=>string = (args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:1<<28})): string|null {
   try {
-    const untracked = git(['ls-files','--others','--exclude-standard','--','apps','packages']).split('\n').filter(Boolean)
+    const untracked = git(['ls-files','--others','--exclude-standard','--','apps','deployments']).split('\n').filter(Boolean)
       .filter(p=>!/(^|\/)wrangler[^/]*\.(toml|json|jsonc)$/.test(p) && !p.includes('/estate-rules/'))
       .map(p=>{ try { const st=statSync(p); return p+':'+st.size+':'+st.mtimeMs; } catch { return p; } });
     // Each Worker's wrangler file carries the estates' sections, which the commissioning steps edit: no Home build reads them.
     // The folders a Home build reads, as git names their content: a commit that changes only scripts or documents
     // leaves a built Home (and the template) good.
-    const source = git(['rev-parse','HEAD:apps','HEAD:pnpm-lock.yaml','HEAD:package.json']).trim();
-    const diff = git(['diff','HEAD','--','apps','packages','pnpm-lock.yaml',':(exclude,glob)**/wrangler*.toml',':(exclude,glob)**/wrangler*.json*']);
+    const source = git(['rev-parse','HEAD:apps','HEAD:deployments','HEAD:pnpm-lock.yaml','HEAD:package.json']).trim();
+    const diff = git(['diff','HEAD','--','apps','deployments','pnpm-lock.yaml','package.json',':(exclude,glob)**/wrangler*.toml',':(exclude,glob)**/wrangler*.json*']);
     return createHash('sha256').update(JSON.stringify([source,diff,untracked,inputs])).digest('hex');
   } catch { return null; }
 }
