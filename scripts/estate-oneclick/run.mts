@@ -35,6 +35,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync }
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes, createHash, generateKeyPairSync } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { buildDeclaration, workerNames, type Hosts } from './declaration.mts';
 import { stampEnvBlock, appendBlock, fillPlaceholders, TOML_PATHS, commonRuntimeKeys, type App } from './env-blocks.mts';
 import { townRow, townRowObject, addEstateRow } from './town-row.mts';
@@ -290,7 +291,7 @@ function makeCtx(): Ctx {
 }
 
 // ── state ───────────────────────────────────────────────────────────────────────────────────────────────────
-type State = { done: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; issuerDeployed?: string; issuerTokenInstalled?: boolean; notes: string[]; operatorNotes: string[] };
+type State = { done: string[]; owedDeploys?: string[]; deployedDigest?: string; homeHost?: string; vercelProjectId?: string; kvStoreId?: string; kvConnected?: boolean; gatewayTokenHash?: string; nameRegistered?: boolean; federationHome?: string; issuerDeployed?: string; issuerTokenInstalled?: boolean; notes: string[]; operatorNotes: string[] };
 const state: State = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : { done: [], notes: [], operatorNotes: [] };
 const save = () => {
   // A preview of a single step can be run in a live checkout. Keep the real build checkpoint intact.
@@ -352,12 +353,22 @@ const wranglerAsync = (args: string[], o: Parameters<Ctx['sh']>[2] & { quiet?: b
 const wranglerUnless = async (args: string[], already: RegExp): Promise<boolean> => {
   try { await wranglerAsync(args, { quiet: true }); return true; } catch (e) { if (already.test(String(e))) return false; process.stderr.write(String(e) + '\n'); throw e; }
 };
+/** True when no command will renew the Cloudflare sign-in in the next few minutes: an API token, or a sign-in with time left. */
+function signInHolds(): boolean {
+  if (process.env.CLOUDFLARE_API_TOKEN) return true;
+  try {
+    const at = /expiration_time\s*=\s*"([^"]+)"/.exec(readFileSync(join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), '.wrangler', 'config', 'default.toml'), 'utf8'))?.[1];
+    return !!at && Date.parse(at) - Date.now() > 5 * 60_000;
+  } catch { return false; }
+}
 async function together(tasks: Array<() => Promise<unknown>>, o: { led?: boolean } = {}): Promise<void> {
   if (!tasks.length) return;
   if (DRY) { for (const t of tasks) await t(); return; }
-  // `led`: a Cloudflare command has already run alone in this step.
-  if (!o.led) await tasks[0]!();
-  const rest = await Promise.allSettled(tasks.slice(o.led ? 0 : 1).map((t) => t()));
+  // `led`: a Cloudflare command has already run alone in this step. No leader is needed either while the sign-in has
+  // minutes left, or where a token is used that is never renewed.
+  const led = o.led || signInHolds();
+  if (!led) await tasks[0]!();
+  const rest = await Promise.allSettled(tasks.slice(led ? 0 : 1).map((t) => t()));
   const failed = rest.find((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (failed) throw failed.reason;
 }
@@ -437,14 +448,39 @@ const releaseBindings = () => declaredReleaseBindings(decl());
  * `wrangler deploy` puts the estate's block live as it stands, and removes every binding the block lacks. So the
  * runtime is never deployed from a block that lacks a declared release binding: the credential path would go with it.
  */
-const deployWorker = (app: App, o: { quiet?: boolean } = {}) => {
+/**
+ * A DEPLOY LEFT FOR LATER. Three commissioning steps in a row each changed the vault's and the runtime's settings and
+ * deployed both: five deploys where two carry all of it. A step run with ESTATE_DEFER_DEPLOYS=vault,runtime writes
+ * its settings and records the deploy as owed; the next step that is not told to defer deploys what is owed, the
+ * vault before it starts (other Workers bind its entrypoints) and the rest before its own deploy or when it ends.
+ * What is owed is in the build's state file, so a build that stops in between still deploys it.
+ */
+const DEFER = (process.env.ESTATE_DEFER_DEPLOYS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+const DEPLOY_ORDER: App[] = ['vault', 'runtime', 'edge', 'homeMcp'];
+async function deployOwed(before?: App): Promise<void> {
+  if (DRY) return;
+  for (const app of DEPLOY_ORDER) {
+    if (app === before) return;
+    if (state.owedDeploys?.includes(app) && !DEFER.includes(app)) { console.log(`  ${names[app]}: deploying what earlier steps left for it`); await deployWorker(app); }
+  }
+}
+const deployWorker = async (app: App, o: { quiet?: boolean } = {}): Promise<string> => {
   if (app === 'runtime' && existsSync(DECL)) {
     const lacking = releaseBindingsMissing(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, releaseBindings());
     if (lacking.length) throw new Error(`${TOML_PATHS.runtime} [env.${request.id}] lacks the declared release bindings ${lacking.join(', ')}: a deploy would remove them from ${names.runtime}. Run --only release-bindings first`);
   }
   // An existing estate's container images stay as they are: a credential step changes settings and bindings, not them.
   const containers = existing && readFileSync(TOML_PATHS[app], 'utf8').includes(`[[env.${request.id}.containers]]`) ? ['--containers-rollout', 'none'] : [];
-  return wranglerAsync(['deploy', '--env', request.id, '-c', 'wrangler.toml', ...containers], { cwd: dirname(TOML_PATHS[app]), ...o });
+  if (!DRY && DEFER.includes(app)) {
+    state.owedDeploys = [...new Set([...(state.owedDeploys ?? []), app])];
+    save();
+    console.log(`  ${names[app]}: its settings are written; its deploy is left for the next step that deploys`);
+    return '';
+  }
+  await deployOwed(app);
+  const out = await wranglerAsync(['deploy', '--env', request.id, '-c', 'wrangler.toml', ...containers], { cwd: dirname(TOML_PATHS[app]), ...o });
+  if (!DRY && state.owedDeploys?.includes(app)) { state.owedDeploys = state.owedDeploys.filter((x) => x !== app); save(); }
+  return out;
 };
 /** One script on the town's key-custody CVM. */
 const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
@@ -870,10 +906,11 @@ function readerAddress(app: string, custodyName: string): string {
   return url;
 }
 /** One private Worker from its own settings file: deployed first (a new Worker has to exist), then its secrets. */
-function deployPrivateWorker(file: string, secrets: Record<string, string>) {
+async function deployPrivateWorker(file: string, secrets: Record<string, string>) {
   const cwd = dirname(file), config = basename(file);
-  wrangler(['deploy', '-c', config], { cwd });
-  for (const [name, value] of Object.entries(secrets)) wrangler(['secret', 'put', name, '-c', config], { cwd, input: value, secret: true });
+  await wranglerAsync(['deploy', '-c', config], { cwd });
+  // Its secrets in one command: each `secret put` was a command and a new version of the Worker.
+  if (Object.keys(secrets).length) await wranglerAsync(['secret', 'bulk', '-c', config], { cwd, input: JSON.stringify(secrets), secret: true });
 }
 /** One operator call to the issuer host, through the estate runtime's relay (`POST /ops/estate-issuer/<act>`). The
  *  operator token is read from the estate's custody file; it is never printed and never an argument. */
@@ -1833,9 +1870,10 @@ const steps: Record<string, Step> = {
       // 2. Secrets: tokens minted here and nothing from a key service. The status signatures are made on the
       //    operator's host, so the vault gets one caller token for the estate station's publication process. A
       //    runtime that serves the vault's lists holds no status caller, so a bootstrap one is removed.
-      putSecret('vault', 'ISSUER_SENDER_TOKEN', local[TOKENS.sender]!);
-      putSecret('vault', 'ESTATE_PUBLICATION_TOKEN', local[TOKENS.publication]!);
-      putSecret('runtime', 'ESTATE_MEMBERSHIP_ISSUER_TOKEN', local[TOKENS.caller]!);
+      await together([
+        () => putSecrets('vault', { ISSUER_SENDER_TOKEN: local[TOKENS.sender]!, ESTATE_PUBLICATION_TOKEN: local[TOKENS.publication]! }),
+        () => putSecrets('runtime', { ESTATE_MEMBERSHIP_ISSUER_TOKEN: local[TOKENS.caller]! }),
+      ]);
       if (state.issuerTokenInstalled) {
         wrangler(['secret', 'delete', 'AKCS_ISSUER_TOKEN', '--env', request.id, '-c', TOML_PATHS.runtime], { input: 'y\n' });
         if (!DRY) { state.issuerTokenInstalled = false; save(); }
@@ -1849,8 +1887,7 @@ const steps: Record<string, Step> = {
       writeOrShow(trustFile, trustConfig);
       // 4. The Workers. The vault first: the runtime's new bindings name its entrypoints. The trust reader before the
       //    runtime: Cloudflare refuses an upload that binds a Worker that does not exist.
-      await deployWorker('vault');
-      deployPrivateWorker(trustFile, {});
+      await together([() => deployWorker('vault'), () => deployPrivateWorker(trustFile, {})]);
       await deployWorker('runtime');
       if (DRY) return { state: 'done', detail: 'dry run: nothing was written, set or deployed; `issuer-pins` prints the operator host\'s entries' };
       if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
@@ -2055,11 +2092,12 @@ const steps: Record<string, Step> = {
         if (DRY) console.log('  STAND-IN: the receipt key below was made for this dry run and discarded; a real run makes the one that is kept');
       }
       writeOrShow(file, mailboxWorkerConfig({ estate: request.id, homeOrigin, emailFrom, brand: operator?.mailbox?.brand ?? d.brandName ?? d.name ?? request.id, audience, publicKeyJwk }));
-      deployPrivateWorker(file, secrets);
+      await deployPrivateWorker(file, secrets);
       if (!record.mailbox) { record = { ...record, mailbox: { publicKeyJwk, audience, signer: 'worker-key' } }; writeIssuanceRecord(record); }
       // 2. The receipt key's four pins on this estate's vault and runtime, and one deploy of each. The approver and
       //    the authority Workers take theirs from the record when issuance-workers writes their settings.
       const pins = mailboxReceiptVars(request.id, homeOrigin, record);
+      const pinning: Array<() => Promise<unknown>> = [];
       for (const app of ['vault', 'runtime'] as const) {
         const have = wranglerVars(TOML_PATHS[app], request.id);
         const change = Object.entries(pins).filter(([k, v]) => have[k] !== v);
@@ -2068,8 +2106,13 @@ const steps: Record<string, Step> = {
         else for (const [k, v] of change) setVar(app, k, v);
         // The runtime's are declared extras: check:estate-shape holds the deployed values to the declaration.
         if (app === 'runtime') { if (DRY) would(`declare the four pins as extras in ${DECL}`); else { const now = decl(); writeDecl({ ...now, extras: { ...(now.extras ?? {}), ...pins } }); } }
-        await deployWorker(app);
+        pinning.push(() => deployWorker(app));
       }
+      // Both at once, and beside the Home's own deploy below (a dry run: here, in order). The mailbox Worker's deploy has run alone already.
+      const pinned = together(pinning, { led: !DRY });
+      pinned.catch(() => { /* reported where it is awaited */ });
+      if (DRY) await pinned;
+      try {
       if (!DRY && state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       // 3. The Home: the binding in its generated config, the four pins among its settings, and a build. The `home`
       //    step does all three from the record.
@@ -2085,7 +2128,7 @@ const steps: Record<string, Step> = {
         let token = DRY ? 'x'.repeat(43) : custody()[ISSUANCE_CUSTODY.mailboxGateway];
         if (!token) { token = randomBytes(32).toString('base64url'); keepInCustody(ISSUANCE_CUSTODY.mailboxGateway, token, 'the Home\'s token at its mailbox gateway'); }
         writeOrShow(gatewayFile, mailboxGatewayConfig(request.id, sha256Hex(token)));
-        deployPrivateWorker(gatewayFile, {});
+        await deployPrivateWorker(gatewayFile, {});
         const { addVars } = mailboxHomeDelta(request.id, homeOrigin, record, emailSwitch.vars);
         console.log(`\n--- the Home's settings, for the operator to set where ${names.home} is hosted, then deploy it ---\n${JSON.stringify({ ...addVars, MAILBOX_CHALLENGE_URL: `https://${gateway}.${WORKERS_SUBDOMAIN}.workers.dev` }, null, 2)}\nand the secret MAILBOX_CHALLENGE_TOKEN from the custody file\n---`);
         return { state: 'done', detail: DRY ? 'dry run: nothing was written, made or deployed; the Home is the operator\'s to change' : `${name} and its gateway ${gateway} are deployed; the vault and the runtime pin its receipt key for audience ${audience}. The Home was NOT changed` };
@@ -2098,6 +2141,7 @@ const steps: Record<string, Step> = {
       if (DRY) { would(`rebuild and deploy the Home ${names.home} with the service binding MAILBOX_CHALLENGE -> ${name} and ${Object.keys(pins).join(', ')}`); return { state: 'done', detail: 'dry run: nothing was written, made or deployed' }; }
       await steps.home!.run();
       return { state: 'done', detail: `${name} is deployed; the vault, the runtime and the Home pin its receipt key for audience ${audience}` };
+      } finally { await pinned; }
     },
   },
   'issuance-workers': {
@@ -2151,7 +2195,7 @@ const steps: Record<string, Step> = {
         const values = secretsOf(list);
         const absent = Object.entries(values).filter(([, v]) => !v).map(([k]) => k);
         if (absent.length) throw new Error(`${configs.names[worker]}: the custody file has no value for ${absent.join(', ')}`);
-        deployPrivateWorker(files[worker], values);
+        await deployPrivateWorker(files[worker], values);
       }
       // 4. The runtime: its binding to the authority, its caller entry for it, one deploy.
       const staged = stageServiceBinding(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, configs.runtimeBinding.binding, configs.runtimeBinding.service);
@@ -2387,7 +2431,7 @@ const steps: Record<string, Step> = {
       const values = Object.fromEntries(list.map(([secret, keptName]) => [secret, all[keptName] ?? (DRY ? 'dry' : '')]));
       const absent = Object.entries(values).filter(([, v]) => !v).map(([name]) => name);
       if (absent.length) throw new Error(`${n.worker}: the custody file has no value for ${absent.join(', ')}`);
-      deployPrivateWorker(n.file, values);
+      await deployPrivateWorker(n.file, values);
       const signer = { worker: n.worker, tenantId: operator.direct.tenantId, callers: Object.fromEntries(callerPlan.map((c) => [c.role, c.subject])), release: nextRelease.vpcServiceId };
       if (JSON.stringify(record.signer) !== JSON.stringify(signer)) writeIssuanceRecord({ ...record, signer });
       return { state: 'done', detail: `${n.worker} is ${DRY ? 'planned' : 'deployed'}; nothing asks it yet. The release signer answers it once the operator has installed the row (and, for a tenant new to the release keys, the key service's tenant list). Then move the estate with --only signing-route --to direct` };
@@ -2432,8 +2476,7 @@ const steps: Record<string, Step> = {
       if (movedAuthority !== authorityToml) { if (DRY) would(`replace the issuing-signature binding and BROKER_STATION in ${files.authority}`); else writeFileSync(files.authority, movedAuthority); }
       // Two deploys. Each Worker is on one arrangement at every moment; between the two, issuing and publishing are
       // on different ones, and both are installed.
-      wrangler(['deploy', '-c', basename(files.authority)], { cwd: dirname(files.authority) });
-      await deployWorker('vault');
+      await together([() => wranglerAsync(['deploy', '-c', basename(files.authority)], { cwd: dirname(files.authority) }), () => deployWorker('vault')]);
       if (!DRY) state.operatorNotes = [...state.operatorNotes.filter((x) => !x.startsWith('Estate signing:')), `Estate signing: ${request.id} is on ${to === 'direct' ? `its signer Worker ${n.worker}` : 'the estate station on the operator\'s host'}.`];
       return { state: 'done', detail: `${names.vault} and ${issuanceWorkerNames(request.id).authority} now ask ${to === 'direct' ? n.worker : 'the estate station on the operator\'s host'}${DRY ? ' (planned)' : ''}` };
     },
@@ -2675,7 +2718,9 @@ async function main() {
     if (done) { await report({ step: id, state: 'done', detail: 'already done' }); continue; }
     await report({ step: id, state: 'running' });
     try {
+      if (state.owedDeploys?.includes('vault') && !DEFER.includes('vault')) await deployWorker('vault');
       const ret = (await st.run()) ?? 'done';
+      await deployOwed();
       const outcome = typeof ret === 'string' ? ret : ret.state;
       const detail = typeof ret === 'string' ? undefined : ret.detail;
       // The checkpoint goes out — and is CONFIRMED — before git is told the step is done. Otherwise a lost report plus
