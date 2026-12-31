@@ -2570,7 +2570,8 @@ async function main() {
     // setting, say), the run deploys again rather than leave the live estate on the old ones.
     // Accreditation can be withdrawn even when a previous build finished.
     // The issuer's steps read the live state every time: none is ever skipped as "already done".
-    const done = id !== 'accredit' && !named && state.done.includes(id) && (id !== 'chain-access' || existsSync(LOCAL))
+    // `--only issuer --direct` moves a built estate's issuer to vault mode: it reads the live state and must run.
+    const done = id !== 'accredit' && !named && !(id === 'issuer' && argv.includes('--direct')) && state.done.includes(id) && (id !== 'chain-access' || existsSync(LOCAL))
       && (id !== 'deploy' || state.deployedDigest === deployedDigest());
     if (id === 'deploy' && state.done.includes(id) && !done) console.log('its Worker settings changed since they were deployed — deploying again');
     if (done) { await report({ step: id, state: 'done', detail: 'already done' }); continue; }
