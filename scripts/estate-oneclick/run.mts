@@ -47,6 +47,8 @@ import { acceptExistingTenantLabel } from './kms.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { accreditation } from './accredit.mts';
 import { loadTown, resolveTown } from './town.mts';
+import { controlOf } from './kms-control-sync.mts';
+import { estateProvisionRequest, provisionEstateSync } from './kms-control.mts';
 import { azArgs, readStatus, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyName, type EstateIssuerSuite } from '../../apps/shared/src/estate-issuer-names.ts';
@@ -412,6 +414,15 @@ const deployWorker = (app: App) => {
 };
 /** One script on the town's key-custody CVM. */
 const cvm: CvmRun = retryWhileBusy((script: string, o?: { secret?: boolean }) => ctx.sh('az', azArgs(TOWN.kms, script), { secret: o?.secret }), { log: (l) => console.log(l) });
+/** Everything this estate needs of the key custody — tenant, callers, signing keys — in one request, where the
+ *  operator has the key service's control plane (kms-control-sync.mts). The steps below then find it all there, so
+ *  none of them opens the unseal path or waits on the node. Without the control plane this does nothing. */
+const provisionCustody = (label: string) => {
+  const control = controlOf();
+  if (!control || DRY || !/^estate-[a-f0-9]{32}$/.test(label)) return;
+  const made = provisionEstateSync(control, estateProvisionRequest(TOWN.kms, request.id, label, { approver: true })).made;
+  console.log(`key custody: one request to the control plane (${made.tenant ? 'tenant made' : 'tenant was there'}; ${made.callers.length} callers and ${made.keys.length} keys made)`);
+};
 const az: AzRun = (args) => ctx.sh('az', args);
 
 /** Set (or replace) one var in this estate's [env.<id>.vars] of a wrangler.toml. */
@@ -870,6 +881,7 @@ const steps: Record<string, Step> = {
     title: 'Open its key vault and its chain access (the town)',
     run: async () => {
       if (request.townPackage) return 'done'; // delivered already; the owner's build has it
+      provisionCustody(tenantLabel);
       const ids = withEgress(az, cvm, TOWN.kms, request.id, () => ensureKeyVault(cvm, TOWN.kms, request.id, tenantLabel));
       const vaultToken = mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-vault`);
       const runtimeToken = mintEstateToken(cvm, TOWN.kms, request.id, tenantLabel, `${request.id}-runtime`);
@@ -998,6 +1010,7 @@ const steps: Record<string, Step> = {
         ids = { relay: p.relayKeyId, interactions: p.interactionsKeyId };
         tokens = { vault: p.vaultToken, runtime: p.runtimeToken };
       } else {
+        provisionCustody(tenantLabel);
         if (cloudHome && useVaultGate()) {
           const verified = hostedVault(az, cvm, TOWN.kms, request.id, tenantLabel);
           ids = verified;

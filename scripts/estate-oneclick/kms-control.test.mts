@@ -56,3 +56,26 @@ test('the answer is checked against the request', async () => {
   await assert.rejects(provisionEstate(api(refused), req), (e: Error) => /HTTP 409 IDEMPOTENCY_CONFLICT/.test(e.message) && !/SECRET/.test(e.message));
   await assert.rejects(provisionEstate({ ...api(answerFor(req)), url: 'http://control.example' }, req), /https origin/);
 });
+
+test('with a control plane, status and tokens come from it in the shape kms.mts reads', async () => {
+  const { controlStatus, controlMint, controlOf } = await import('./kms-control-sync.mts');
+  const { provisionEstateSync } = await import('./kms-control.mts');
+  assert.equal(controlOf({}), null, 'no control plane unless the operator names one');
+  assert.throws(() => controlOf({ AKCS_CONTROL_URL: 'http://x', AKCS_CONTROL_DIR: '/nowhere' }), /https origin/);
+  const c = { url: 'https://control.example', dir: '/nowhere' };
+  const tenant = { tenantId: 'e1', exists: true, name: LABEL,
+    callers: [{ callerId: uuid(90), subject: 'e1-runtime', status: 'ACTIVE', signingPurposes: ['EIP712'] }, { callerId: uuid(91), subject: 'e1-issuer', status: 'ACTIVE', signingPurposes: ['ES256_STATUS_SHA256'] }, { callerId: uuid(92), subject: 'e1-old', status: 'DISABLED', signingPurposes: [] }],
+    keys: [{ keyId: uuid(1), name: 'e1-relay' }, { keyId: uuid(2), name: 'vault-kek-0xabc' }] };
+  const sent: string[] = [];
+  const send = ((_c: unknown, method: string, path: string, body?: any) => { sent.push(`${method} ${path}`);
+    return method === 'GET' ? { status: 200, json: tenant } : { status: 200, json: { ...tenant, tokens: (body.tokens ?? []).map((t: any) => ({ subject: t.subject, token: 'aaa.bbb.ccc' })) } }; }) as any;
+  const st = controlStatus(c, 'e1', ['e1-relay', 'e1-home-gate'], send);
+  assert.deepEqual(st, { tenant: true, label: LABEL, callers: ['e1-runtime', 'e1-issuer'], keys: { 'e1-relay': uuid(1) }, issuerPurposes: ['ES256_STATUS_SHA256'], approverPurposes: null, runtime: { callerId: uuid(90), signingPurposes: ['EIP712'] } });
+  assert.equal(controlStatus(c, 'e1', [], (() => ({ status: 200, json: { tenantId: 'e1', exists: false, callers: [], keys: [] } })) as any).tenant, false);
+  assert.throws(() => controlStatus(c, 'e1', [], (() => ({ status: 403, json: {} })) as any), /did not report e1: HTTP 403/);
+  assert.equal(controlMint(c, 'e1', 'e1-runtime', 600, send), 'aaa.bbb.ccc');
+  assert.deepEqual(sent.slice(-2), ['GET /control/v1/tenants/e1', 'POST /control/v1/provision']);
+  assert.throws(() => controlMint(c, 'e1', 'e1-runtime', 600, (() => ({ status: 200, json: { exists: true, name: LABEL, tokens: [] } })) as any), /no token for e1-runtime/);
+  const req = estateProvisionRequest(kms, 'e1', LABEL);
+  assert.throws(() => provisionEstateSync(c, req, (() => ({ status: 409, json: { error: { code: 'IDEMPOTENCY_CONFLICT' } } })) as any), /HTTP 409 IDEMPOTENCY_CONFLICT/);
+});

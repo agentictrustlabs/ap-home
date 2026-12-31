@@ -6,10 +6,11 @@
 // exactly those kms.mts binds, so an estate made either way reads the same afterwards — and the control plane refuses
 // (409) anything that exists with different rights, a different purpose or under another request's label.
 //
-// Not wired into the build yet: it needs a town whose key service has the control plane deployed, and that town's
-// profile to say where it is. Until then the build uses kms.mts as before.
+// In use when the operator's machine names the control plane (AKCS_CONTROL_URL, AKCS_CONTROL_DIR; see
+// kms-control-sync.mts). Without those the build uses kms.mts's operator path as before.
 import { createHash, randomUUID } from 'node:crypto';
 import { ESTATE_ISSUER_SUITES, estateIssuerKeyId, estateIssuerKeyName } from '../../apps/shared/src/estate-issuer-names.ts';
+import { controlSend, type Control, type ControlSend } from './kms-control-sync.mts';
 import { APPROVER_SIGNING_PURPOSES, ISSUER_SIGNING_PURPOSES, issuanceApproverNames, type Kms } from './kms.mts';
 
 const ID = /^[a-z][a-z0-9-]{1,30}$/;
@@ -79,6 +80,11 @@ export async function provisionEstate(api: { url: string; operatorToken: string;
   } finally { clearTimeout(timer); }
   const json = await res.json().catch(() => ({})) as Record<string, any>;
   if (res.status !== 200) throw new Error(`the key service refused the provisioning: HTTP ${res.status} ${String(json?.error?.code ?? '').replace(/[^A-Z_]/g, '').slice(0, 40)} (request ${requestId})`);
+  return readProvisioned(json, req);
+}
+
+/** The answer checked against the request. Pure. */
+export function readProvisioned(json: Record<string, any>, req: ProvisionRequest): Provisioned {
   if (json.tenantId !== req.tenantId || json.name !== req.name || json.exists !== true) throw new Error('the key service answered for a different tenant');
   const keys: Record<string, string> = {};
   for (const want of req.keys) {
@@ -96,4 +102,14 @@ export async function provisionEstate(api: { url: string; operatorToken: string;
   }
   const made = json.made ?? {};
   return { keys, tokens, made: { tenant: made.tenant === true, callers: Array.isArray(made.callers) ? made.callers.map(String) : [], keys: Array.isArray(made.keys) ? made.keys.map(String) : [] } };
+}
+
+/**
+ * The same request, sent synchronously over the operator's connection (kms-control-sync.mts): for the build's steps,
+ * which are synchronous around the key custody. Makes whatever is missing; what exists with other rights is a refusal.
+ */
+export function provisionEstateSync(c: Control, req: ProvisionRequest, send: ControlSend = controlSend): Provisioned {
+  const a = send(c, 'POST', '/control/v1/provision', req);
+  if (a.status !== 200) throw new Error(`the key service refused the provisioning: HTTP ${a.status} ${String(a.json?.error?.code ?? '').replace(/[^A-Z_]/g, '').slice(0, 40)}`);
+  return readProvisioned(a.json, req);
 }
