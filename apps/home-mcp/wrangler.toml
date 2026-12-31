@@ -286,3 +286,49 @@ CLIENT_ID = "home-mcp"
 CLIENT_ID_ACT = "home-mcp-act"
 ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
 DEMO_CONNECT_ENABLED = "true"
+
+# ── cc-keytest (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.cc-keytest]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "cc-keytest-home-mcp"
+workers_dev = true
+account_id = "5da2feaa56593839672948e16c6e809d"
+
+[[env.cc-keytest.durable_objects.bindings]]
+name = "STORE"
+class_name = "HomeMcpStoreDO"
+
+[env.cc-keytest.vars]
+HOME_ORIGIN = "https://cc-keytest.courage-classic.team"
+BROKER_JWKS_URL = "https://cc-keytest.courage-classic.team/jwks"
+A2A_ORIGIN = "https://cc-keytest-runtime.richardpedersen3.workers.dev"
+CHAIN_ID = "3436996"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+CLIENT_ID = "home-mcp"
+CLIENT_ID_ACT = "home-mcp-act"
+ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+DEMO_CONNECT_ENABLED = "true"
+
+# ── cc-trial2 (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.cc-trial2]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "cc-trial2-home-mcp"
+workers_dev = true
+account_id = "5da2feaa56593839672948e16c6e809d"
+
+[[env.cc-trial2.durable_objects.bindings]]
+name = "STORE"
+class_name = "HomeMcpStoreDO"
+
+[env.cc-trial2.vars]
+HOME_ORIGIN = "https://cc-trial2.courage-classic.team"
+BROKER_JWKS_URL = "https://cc-trial2.courage-classic.team/jwks"
+A2A_ORIGIN = "https://cc-trial2-runtime.richardpedersen3.workers.dev"
+CHAIN_ID = "3436996"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+CLIENT_ID = "home-mcp"
+CLIENT_ID_ACT = "home-mcp-act"
+ACT_REDIRECT_URIS = "https://agent.meta.ai/api/hatch/oauth/callback"
+DEMO_CONNECT_ENABLED = "true"

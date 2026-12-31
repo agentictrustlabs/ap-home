@@ -2449,3 +2449,319 @@ service = "ap3-federation-names-issuer"
 [[env.ap3-estate.services]]
 binding = "FEDERATED_TRUST"
 service = "ap3-estate-name-trust"
+
+# ── cc-keytest (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.cc-keytest]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "cc-keytest-runtime"
+workers_dev = true
+
+[env.cc-keytest.triggers]
+crons = ["17 * * * *"]
+[env.cc-keytest.ai]
+binding = "AI"
+
+[env.cc-keytest.vars]
+ISSUER = '{"type":"ap.estate-issuer.v1","statusMode":"bootstrap","agent":"0xb206bf8f22223871280e046ad49622d707949a76","chainId":3436996,"attestationRegistry":"0xf5bc85e162d0cab9da10312284ea5585c9b7db68","facets":[{"suite":"es256-vc-jose","akcsKeyId":"01a2c9bd-33e9-79e3-bbc6-170eab3f382c","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0xb206bf8f22223871280e046ad49622d707949a76","keyId":"issuer-key:vc-jose:cc-keytest-connect-1","suite":"es256-vc-jose","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"TyVUObqaOTwRuzeHNKNtXYRJhvpFMqqejINwBro1JSs","y":"gTnrjbXn_nKXbeIYGVaxfe0q03Fo_N9cKqTdrDaj7g4"},"credentialTypes":["OpenBadgeCredential","urn:ap:EstateMembership","urn:ap:EstateEmailVerified"],"validFrom":"2026-12-31T01:42:06.757Z"},"facetHash":"sha256:413e348bb610c3129797f2a59619fbba37e2627132fe572d35c279fad72f7f3a","signature":"0x9d98a1a2ff7604bcb8f3266b84b216c83c92d4da45d06c50cc2c8f441dcdcb182d0ad2168de532efabd41d575e44bd5190334e9a72b09e8a7453eef3ec70e8851b"},"attestation":"0x6485c4575bb42b4a4bbed0beae2455320627e2b83f12dda19f9fdea369cb26e1"},{"suite":"es256-sd-jwt","akcsKeyId":"01a2c9bd-33f5-7fa1-b7ca-c7ea179c30e9","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0xb206bf8f22223871280e046ad49622d707949a76","keyId":"issuer-key:sd-jwt:cc-keytest-connect-1","suite":"es256-sd-jwt","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"anO5Z0OzT473SlqLapI1GNqBm1fRD2Pcq6Aoc2Bw-Vk","y":"k4k37x6fd_eAfqp4m2x8IR-0Mj4ZLkGKiLdkWS4xFes"},"credentialTypes":["demo-person","email-connected"],"validFrom":"2026-12-31T01:42:06.757Z"},"facetHash":"sha256:1cc985bd347795544fd2afdf2fa1ac55bc34fe78cbed24361daaaa3901f157c0","signature":"0xb7d4c79369e844b0ef2326ba76032d41aa028c9314ef0e9c98a3aca744028fe77ee72fd59d8599b643a72da0657431d50f08fa464a70bb69400dc26d6963e7881b"},"attestation":"0xe38d9a1d998ac245357aa1095427a4c606135af6b4b903bc61e3e7c84230c778"}]}'
+NAMES_ROOT_UNIVERSAL_RESOLVER = "0x066007ED24F83cAfA3e52a5F8B2189F5b5216624"
+NAMES_ROOT_REGISTRY = "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"
+NAMES_ROOT_CHAIN_ID = "3431798"
+NAMES_ROOT_RPC_URL = "https://commons-rpc.agenticprimitives.foundation"
+INTERACTIONS_SERVICE_SA = "0xB206BF8f22223871280E046ad49622d707949A76"
+HARNESS_AGENT_SA = "0x87Ea6060F3b618DC8FC9E8B8A4970908a4263914"
+AKCS_INTERACTIONS_KEY_ID = "01a2c9bd-33ce-7493-b617-79fe0a8a1c59"
+AKCS_RELAY_KEY_ID = "01a2c9bd-33be-75e3-bf5c-a3b67a28b498"
+PAYMASTER_SERVICE = "chain-gateway"
+ESTATE_ID = "cc-keytest"
+ESTATE_STAGE = "development"
+AKCS_TENANT_ID = "cc-keytest"
+BROKER_ISS = "https://cc-keytest.courage-classic.team"
+BROKER_JWKS_URL = "https://cc-keytest.courage-classic.team/jwks"
+MCP_URL = "https://cc-keytest-vault.richardpedersen3.workers.dev"
+DEMO_EDGE_URL = "https://cc-keytest-edge.richardpedersen3.workers.dev"
+A2A_PUBLIC_BASE_DOMAIN = "cc-keytest-runtime.richardpedersen3.workers.dev"
+ALLOWED_ORIGINS = "https://cc-keytest.courage-classic.team,https://*.cc-keytest.courage-classic.team,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+SESSION_PROVENANCE_CUTOVER = "1798680918"
+SESSION_DEPLOY_DAILY_CAP = "50"
+A2A_KMS_BACKEND = "agentic-kms"
+A2A_CUSTODY_KMS_BACKEND = "local-aes"
+A2A_RELAYER_KMS_BACKEND = "agentic-kms"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+ORCHESTRATION_LLM = "gemini"
+EMAIL_FROM = "invites@faithnet.ai"
+EMAIL_FROM_NAME = "Key test (throwaway)"
+FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
+ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
+CONTRACTS_GENERATION = "5"
+ARD_REGISTRY_ORIGIN = "https://hn-town-registry.richardpedersen3.workers.dev"
+CHAIN_ID = "3436996"
+PUBLIC_GRAPH_URL = "https://hn-town-registry.richardpedersen3.workers.dev"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+PAYMASTER = "0x9aA7CBb63aA762fABFC4Bc882f6C283FC4A54aBB"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+ENTRY_POINT = "0x9CD442B601A5794Acfb6caFA865CED57fa13b37c"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+AGENT_ACCOUNT_FACTORY = "0xD7aF704366cB0aBDEEd85CF8a36Fd9F79fCCDD6c"
+TIMESTAMP_ENFORCER = "0x0Aec8202FBdDA9C2336b9D1aE876849F40f69160"
+ALLOWED_TARGETS_ENFORCER = "0x018CD3a6a1d129131441b062dfAB14F39508b349"
+ALLOWED_METHODS_ENFORCER = "0xeb9835d78B765f6d065beb8F8DF68bfDF46F8c3d"
+VALUE_ENFORCER = "0x035836B6701bEbb7C428aB17EE03c35E78A43eaa"
+CUSTODY_POLICY = "0x7d773B8800DC0ba8277D48852d58fE79FAfba9f2"
+QUORUM_ENFORCER = "0xCa205082144B145C9696524fB9458fb3Ee9fF85d"
+APPROVED_HASH_REGISTRY = "0xDaE3818F961Dec1c159390325cdA005172E88DaA"
+AGENT_NAME_REGISTRY = "0xCe61436a7A9fd2e881939C8D89cc7799d1776A94"
+AGENT_NAME_UNIVERSAL_RESOLVER = "0xB6c828A306bC734E65290ecBA7C81FD30bC39D47"
+PROFILE_RESOLVER = "0x4C2440D3AF6882275371202C70ecB69377ff2c64"
+PERMISSIONLESS_SUBREGISTRIES = '{"me":"0xbfdBCdb1C8C3D6eBf2cA71e98Dd791a2f95E6421","org":"0xe2Ede123F2cb00A808e1fE44FdBE498F9A4500D8","team":"0x59D0D9e041C7c32546341EC37Ab81C8E5403E773","svc":"0xB31cc796C7c03fA512539bc5Cc375d84181D005C","workspace":"0x19F75059c506931622279fe9F02F09321Df7E025","treasury":"0x65d3De43693BC4F17069Eef59ce2b8210a5B12cd","registry":"0x7a56749DBE03AAF998868ACd5054bB9a85293eA4","church":"0x3ac0e53487282C824155753E71561d3874250e09","circle":"0xF9467AdB14501F3D67Dee9262b7Ff333C13C2b89","household":"0x3c881EB821b6d87B8341199d50DF11dd608a87ba"}'
+PRICED_SUBREGISTRIES = '{"me":"0x19B7d8F639e31E7E837AF18f583D9c767450FA86","org":"0xC2817cfE073c1D2D74F66Fe1f2fD87a8859Fc44e","team":"0xC802e24943AE3282563208413a666a0E2370b782","svc":"0x151fcFDBE0519151E6060fD5a5Ef2a54Cbba871a","workspace":"0xe39478C3ef348AE6De7bCC47a44a0A0Df3cDF8C4","treasury":"0xcd44551c278c14785D841018D065D91768d2E1b8","registry":"0x3234b1dEEEee8Ec8132213dD92F08732eE34bEe8","church":"0x8225B12d4A62b62aC10DA6198B8709FDcf8d7090","circle":"0xc4CEdDD6EFb92758cEf83232fe47736F5f4aeB95","household":"0x0996bb5EA5979384c742ed15c1A20F7BB69058DD"}'
+AGENT_RELATIONSHIP = "0xf14377fFC239412A44586D0F9D419131462EbdEF"
+DEMO_SSO_AUD = "demo-sso"
+DIGEST_BINDING_ENFORCER = "0x7C3B90830bB23a2fA61378d4489190aa09299dD5"
+RECEIPT_ANCHOR_REGISTRY = "0x36e13259d6befe8e16ba634459d6b8d01183991e"
+PAYLOAD_CLASSES_ENFORCER = "0x41a1a2562A67DAc45d4C17C94358213CBeB55120"
+TREASURY_SPEND_POLICY = "0xF5233Ad44E1223f1ba7dbc9554286b1e5E259eeC"
+ONTOLOGY_TERM_REGISTRY = "0x0987334204b3676C81FA61ec24E4c988350D0Cdb"
+PAYMENT_ENFORCER = "0xe3018011ED0Cbe7799c1752380cBDa6f6cf1E465"
+MOCK_USDC = "0x7d1Ab1AD86c0F49Ba19d59dE8aE515E78BA98018"
+
+[env.cc-keytest.durable_objects]
+bindings = [
+  { name = "SESSIONS", class_name = "SessionStoreDO" },
+  { name = "A2A_TASKS", class_name = "A2aTaskDO" },
+  { name = "INTERACTIONS", class_name = "InteractionsDO" },
+  { name = "HUDDLES", class_name = "HuddleRoomDO" },
+  { name = "PRESENCE", class_name = "PresenceDO" },
+  { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
+  { name = "EXPERIMENTS", class_name = "ExperimentDO" },
+  { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "cc-keytest-vault" },
+  { name = "AUTHORITY_READS", class_name = "AuthorityReads", script_name = "cc-keytest-vault" },
+  { name = "CHAIN_SENDS", class_name = "ChainSends" },
+]
+
+[[env.cc-keytest.d1_databases]]
+binding = "OPS"
+database_name = "cc-keytest-ops"
+database_id = "2b63dd5f-2d32-494d-9b9d-3887e684deff"
+
+[[env.cc-keytest.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "cc-keytest-runtime-audit-archive"
+
+[[env.cc-keytest.queues.producers]]
+binding = "RUNTIME_WAKE"
+queue = "runtime-wake-cc-keytest"
+
+[[env.cc-keytest.queues.producers]]
+binding = "SHELF_INDEX"
+queue = "shelf-index-cc-keytest"
+
+[[env.cc-keytest.queues.consumers]]
+queue = "runtime-wake-cc-keytest"
+max_batch_size = 10
+max_batch_timeout = 2
+max_retries = 2
+max_concurrency = 2
+
+[[env.cc-keytest.kv_namespaces]]
+binding = "BRIDGE_NONCES"
+id = "e5616e77602944bead42bdb3a9dcc276"
+[[env.cc-keytest.kv_namespaces]]
+binding = "SUBJECT_SA_MAP"
+id = "dd2e738a700543c4806ebfa8da1cc3e5"
+[[env.cc-keytest.kv_namespaces]]
+binding = "FED_TOKENS"
+id = "5e447e0f1b8c4c889a4b49f2e8189b93"
+
+[[env.cc-keytest.kv_namespaces]]
+binding = "RELEASED_CARDS"
+id = "481ed0eb0c554408b6dca41fc22cef57"
+
+[[env.cc-keytest.services]]
+binding = "APP_VAULT"
+service = "cc-keytest-vault"
+entrypoint = "PersonAppVault"
+
+[[env.cc-keytest.services]]
+binding = "MCP"
+service = "cc-keytest-vault"
+
+[[env.cc-keytest.services]]
+binding = "DISCOVERY_MCP"
+service = "demo-discovery-mcp-faithnet"
+
+[[env.cc-keytest.services]]
+binding = "SKILLS_MCP"
+service = "skills-mcp"
+
+[[env.cc-keytest.workflows]]
+name = "cc-keytest-approval"
+binding = "HARNESS_WORKFLOW"
+class_name = "HarnessApprovalWorkflow"
+
+[[env.cc-keytest.send_email]]
+name = "SEND_EMAIL"
+
+[env.cc-keytest.build]
+command = "npx tsx scripts/deploy.mts --preflight-only --env cc-keytest"
+
+# ── cc-trial2 (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.cc-trial2]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "cc-trial2-runtime"
+workers_dev = true
+
+[env.cc-trial2.triggers]
+crons = ["17 * * * *"]
+[env.cc-trial2.ai]
+binding = "AI"
+
+[env.cc-trial2.vars]
+ISSUER = '{"type":"ap.estate-issuer.v1","statusMode":"bootstrap","agent":"0x828df07d3b76bb63c838242c13c25058fd54b4ed","chainId":3436996,"attestationRegistry":"0xf5bc85e162d0cab9da10312284ea5585c9b7db68","facets":[{"suite":"es256-vc-jose","akcsKeyId":"01a2c9d9-2442-75e3-9fb4-e8d03cad2130","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0x828df07d3b76bb63c838242c13c25058fd54b4ed","keyId":"issuer-key:vc-jose:cc-trial2-connect-1","suite":"es256-vc-jose","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"WDkfV1xHq0HAL55DcSrCAorRDgpWQjF0Me6Z8cPE3k8","y":"zM0KygO9ZZc18Ufe2w6FBD2kP0FHpESueSLrek0r_2w"},"credentialTypes":["OpenBadgeCredential","urn:ap:EstateMembership","urn:ap:EstateEmailVerified"],"validFrom":"2026-12-31T02:12:58.494Z"},"facetHash":"sha256:2f5e3511d8ab2f218dae35bf6c8fb29f71cee34c4e2232a8e5ef5bc67071f954","signature":"0xc16774606312b3af499fdf555fa31bf63b48e94ddef8d3d4e2d2dd5b058346a61991d0e98f535dc38d6e902feb1d4ce4398c25fdc67924f9e2e63494577887181b"},"attestation":"0xcd3263fed8539e3d18385bc86849358e7c36fb4eb488461af5d08e91fff284ec"},{"suite":"es256-sd-jwt","akcsKeyId":"01a2c9d9-244e-7e72-a5e3-6f735a44c97f","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0x828df07d3b76bb63c838242c13c25058fd54b4ed","keyId":"issuer-key:sd-jwt:cc-trial2-connect-1","suite":"es256-sd-jwt","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"W6WJ0zgRVqDiv1juuSP8smW00jkSrUVWoa71BPwLkYo","y":"ClJXjBoCMGWma5d6P1Uu_D035Ap2ok-O3wrqzHuT2n4"},"credentialTypes":["demo-person","email-connected"],"validFrom":"2026-12-31T02:12:58.494Z"},"facetHash":"sha256:2c31949db63333b8cdda17018b25406aeff59de8ea2d5a659bccd9b8363b378c","signature":"0xbf376909f025de5d8eae2de82b639c5d56dbd6be7ef8a24648e64ba6caa7f0907510eb812d2cf9932f5ee9632af78f8b3e82f633799bfeffc6b4ea7b7ea15bbe1c"},"attestation":"0x68de55fa5ff8b3d9265fe6bfeabb9b083ede2263e47610e06b2db0bc6a066dcc"}]}'
+NAMES_ROOT_UNIVERSAL_RESOLVER = "0x066007ED24F83cAfA3e52a5F8B2189F5b5216624"
+NAMES_ROOT_REGISTRY = "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"
+NAMES_ROOT_CHAIN_ID = "3431798"
+NAMES_ROOT_RPC_URL = "https://commons-rpc.agenticprimitives.foundation"
+INTERACTIONS_SERVICE_SA = "0x828dF07d3B76bB63C838242C13c25058fd54b4ed"
+HARNESS_AGENT_SA = "0xe9e198ED2E2b8147b361344A3f259cc479DB0CF1"
+AKCS_INTERACTIONS_KEY_ID = "01a2c9d9-2426-7971-b0b9-5b1268efda38"
+AKCS_RELAY_KEY_ID = "01a2c9d9-2419-7c81-a2a1-c080b002edac"
+PAYMASTER_SERVICE = "chain-gateway"
+ESTATE_ID = "cc-trial2"
+ESTATE_STAGE = "development"
+AKCS_TENANT_ID = "cc-trial2"
+BROKER_ISS = "https://cc-trial2.courage-classic.team"
+BROKER_JWKS_URL = "https://cc-trial2.courage-classic.team/jwks"
+MCP_URL = "https://cc-trial2-vault.richardpedersen3.workers.dev"
+DEMO_EDGE_URL = "https://cc-trial2-edge.richardpedersen3.workers.dev"
+A2A_PUBLIC_BASE_DOMAIN = "cc-trial2-runtime.richardpedersen3.workers.dev"
+ALLOWED_ORIGINS = "https://cc-trial2.courage-classic.team,https://*.cc-trial2.courage-classic.team,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+SESSION_PROVENANCE_CUTOVER = "1798682749"
+SESSION_DEPLOY_DAILY_CAP = "50"
+A2A_KMS_BACKEND = "agentic-kms"
+A2A_CUSTODY_KMS_BACKEND = "local-aes"
+A2A_RELAYER_KMS_BACKEND = "agentic-kms"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "true"
+A2A_ALLOW_LOCAL_MASTER_KEY = "true"
+ORCHESTRATION_LLM = "gemini"
+EMAIL_FROM = "invites@faithnet.ai"
+EMAIL_FROM_NAME = "Trial two (throwaway)"
+FEDERATION_DOORS = '{"ap-federation-door:impact-agent":"https://door.ap-federation.faithnet.io","ap-federation-door:faithnet":"https://door-faithnet.ap-federation.faithnet.io"}'
+ADOPTED_ONTOLOGY_MANIFEST_DIGEST = "0xf64becd4c395e8b7f0d935ca97640a6d4b37fc087ee0073af48f3841ab3361c8"
+CONTRACTS_GENERATION = "5"
+ARD_REGISTRY_ORIGIN = "https://hn-town-registry.richardpedersen3.workers.dev"
+CHAIN_ID = "3436996"
+PUBLIC_GRAPH_URL = "https://hn-town-registry.richardpedersen3.workers.dev"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+PAYMASTER = "0x9aA7CBb63aA762fABFC4Bc882f6C283FC4A54aBB"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+ENTRY_POINT = "0x9CD442B601A5794Acfb6caFA865CED57fa13b37c"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+AGENT_ACCOUNT_FACTORY = "0xD7aF704366cB0aBDEEd85CF8a36Fd9F79fCCDD6c"
+TIMESTAMP_ENFORCER = "0x0Aec8202FBdDA9C2336b9D1aE876849F40f69160"
+ALLOWED_TARGETS_ENFORCER = "0x018CD3a6a1d129131441b062dfAB14F39508b349"
+ALLOWED_METHODS_ENFORCER = "0xeb9835d78B765f6d065beb8F8DF68bfDF46F8c3d"
+VALUE_ENFORCER = "0x035836B6701bEbb7C428aB17EE03c35E78A43eaa"
+CUSTODY_POLICY = "0x7d773B8800DC0ba8277D48852d58fE79FAfba9f2"
+QUORUM_ENFORCER = "0xCa205082144B145C9696524fB9458fb3Ee9fF85d"
+APPROVED_HASH_REGISTRY = "0xDaE3818F961Dec1c159390325cdA005172E88DaA"
+AGENT_NAME_REGISTRY = "0xCe61436a7A9fd2e881939C8D89cc7799d1776A94"
+AGENT_NAME_UNIVERSAL_RESOLVER = "0xB6c828A306bC734E65290ecBA7C81FD30bC39D47"
+PROFILE_RESOLVER = "0x4C2440D3AF6882275371202C70ecB69377ff2c64"
+PERMISSIONLESS_SUBREGISTRIES = '{"me":"0xbfdBCdb1C8C3D6eBf2cA71e98Dd791a2f95E6421","org":"0xe2Ede123F2cb00A808e1fE44FdBE498F9A4500D8","team":"0x59D0D9e041C7c32546341EC37Ab81C8E5403E773","svc":"0xB31cc796C7c03fA512539bc5Cc375d84181D005C","workspace":"0x19F75059c506931622279fe9F02F09321Df7E025","treasury":"0x65d3De43693BC4F17069Eef59ce2b8210a5B12cd","registry":"0x7a56749DBE03AAF998868ACd5054bB9a85293eA4","church":"0x3ac0e53487282C824155753E71561d3874250e09","circle":"0xF9467AdB14501F3D67Dee9262b7Ff333C13C2b89","household":"0x3c881EB821b6d87B8341199d50DF11dd608a87ba"}'
+PRICED_SUBREGISTRIES = '{"me":"0x19B7d8F639e31E7E837AF18f583D9c767450FA86","org":"0xC2817cfE073c1D2D74F66Fe1f2fD87a8859Fc44e","team":"0xC802e24943AE3282563208413a666a0E2370b782","svc":"0x151fcFDBE0519151E6060fD5a5Ef2a54Cbba871a","workspace":"0xe39478C3ef348AE6De7bCC47a44a0A0Df3cDF8C4","treasury":"0xcd44551c278c14785D841018D065D91768d2E1b8","registry":"0x3234b1dEEEee8Ec8132213dD92F08732eE34bEe8","church":"0x8225B12d4A62b62aC10DA6198B8709FDcf8d7090","circle":"0xc4CEdDD6EFb92758cEf83232fe47736F5f4aeB95","household":"0x0996bb5EA5979384c742ed15c1A20F7BB69058DD"}'
+AGENT_RELATIONSHIP = "0xf14377fFC239412A44586D0F9D419131462EbdEF"
+DEMO_SSO_AUD = "demo-sso"
+DIGEST_BINDING_ENFORCER = "0x7C3B90830bB23a2fA61378d4489190aa09299dD5"
+RECEIPT_ANCHOR_REGISTRY = "0x36e13259d6befe8e16ba634459d6b8d01183991e"
+PAYLOAD_CLASSES_ENFORCER = "0x41a1a2562A67DAc45d4C17C94358213CBeB55120"
+TREASURY_SPEND_POLICY = "0xF5233Ad44E1223f1ba7dbc9554286b1e5E259eeC"
+ONTOLOGY_TERM_REGISTRY = "0x0987334204b3676C81FA61ec24E4c988350D0Cdb"
+PAYMENT_ENFORCER = "0xe3018011ED0Cbe7799c1752380cBDa6f6cf1E465"
+MOCK_USDC = "0x7d1Ab1AD86c0F49Ba19d59dE8aE515E78BA98018"
+
+[env.cc-trial2.durable_objects]
+bindings = [
+  { name = "SESSIONS", class_name = "SessionStoreDO" },
+  { name = "A2A_TASKS", class_name = "A2aTaskDO" },
+  { name = "INTERACTIONS", class_name = "InteractionsDO" },
+  { name = "HUDDLES", class_name = "HuddleRoomDO" },
+  { name = "PRESENCE", class_name = "PresenceDO" },
+  { name = "PROVIDER_METER", class_name = "ProviderMeterDO" },
+  { name = "AUDIT_CHAIN", class_name = "AuditChainDO" },
+  { name = "EXPERIMENTS", class_name = "ExperimentDO" },
+  { name = "SA_BUDGET", class_name = "SmartAgentBudgetDO", script_name = "cc-trial2-vault" },
+  { name = "AUTHORITY_READS", class_name = "AuthorityReads", script_name = "cc-trial2-vault" },
+  { name = "CHAIN_SENDS", class_name = "ChainSends" },
+]
+
+[[env.cc-trial2.d1_databases]]
+binding = "OPS"
+database_name = "cc-trial2-ops"
+database_id = "df3c6ad4-3de8-43b2-93a4-7749fb42c92a"
+
+[[env.cc-trial2.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "cc-trial2-runtime-audit-archive"
+
+[[env.cc-trial2.queues.producers]]
+binding = "RUNTIME_WAKE"
+queue = "runtime-wake-cc-trial2"
+
+[[env.cc-trial2.queues.producers]]
+binding = "SHELF_INDEX"
+queue = "shelf-index-cc-trial2"
+
+[[env.cc-trial2.queues.consumers]]
+queue = "runtime-wake-cc-trial2"
+max_batch_size = 10
+max_batch_timeout = 2
+max_retries = 2
+max_concurrency = 2
+
+[[env.cc-trial2.kv_namespaces]]
+binding = "BRIDGE_NONCES"
+id = "a2f41b02710d42b590cae3b91b546d32"
+[[env.cc-trial2.kv_namespaces]]
+binding = "SUBJECT_SA_MAP"
+id = "d2e85908ee2e4a82acaf12d7d67c82d2"
+[[env.cc-trial2.kv_namespaces]]
+binding = "FED_TOKENS"
+id = "9629b2fb4f8144189d5989f1ad27257d"
+
+[[env.cc-trial2.kv_namespaces]]
+binding = "RELEASED_CARDS"
+id = "dc35cce634544654a4d268a9ad125d07"
+
+[[env.cc-trial2.services]]
+binding = "APP_VAULT"
+service = "cc-trial2-vault"
+entrypoint = "PersonAppVault"
+
+[[env.cc-trial2.services]]
+binding = "MCP"
+service = "cc-trial2-vault"
+
+[[env.cc-trial2.services]]
+binding = "DISCOVERY_MCP"
+service = "demo-discovery-mcp-faithnet"
+
+[[env.cc-trial2.services]]
+binding = "SKILLS_MCP"
+service = "skills-mcp"
+
+[[env.cc-trial2.workflows]]
+name = "cc-trial2-approval"
+binding = "HARNESS_WORKFLOW"
+class_name = "HarnessApprovalWorkflow"
+
+[[env.cc-trial2.send_email]]
+name = "SEND_EMAIL"
+
+[env.cc-trial2.build]
+command = "npx tsx scripts/deploy.mts --preflight-only --env cc-trial2"

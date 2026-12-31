@@ -122,7 +122,11 @@ export async function checkIssuerPublication(input: {
         lists.push(t.ok ? { url, ok: true, entries: 131_072 } : { url, ok: false, reason: `${t.reason}: ${t.detail}` });
         continue;
       }
-      const v = await verifyStatusListJwt(r.text, { facet: facet as never, kid: `${did}#${facet.keyId}`, issuerDid: did, listUrl: url, nowMs: nowAt() });
+      const verify = () => verifyStatusListJwt(r.text, { facet: facet as never, kid: `${did}#${facet.keyId}`, issuerDid: did, listUrl: url, nowMs: nowAt() });
+      let v = await verify();
+      // A list signed this second by a host whose clock is a little ahead of this one has not begun yet by ours, and
+      // the verifier allows no skew. Judge it once more a few seconds on; a list truly past its window still fails.
+      if (!v.ok && v.reason === 'status_list_expired' && input.nowMs === undefined) { await new Promise((done) => setTimeout(done, 3000)); v = await verify(); }
       if (!v.ok) { lists.push({ url, ok: false, reason: `${v.reason}: ${v.detail}` }); continue; }
       lists.push({ url, ok: true, entries: (await decodeStatusList(v.list.credentialSubject.encodedList)).length * 8 });
     }
