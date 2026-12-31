@@ -337,17 +337,21 @@ const wrangler = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => ctx.sh('n
  * The FIRST sequence is run alone before the rest: a command that finds the Cloudflare sign-in expired renews it, and
  * commands started together would each try to, with the same single-use renewal token.
  */
-const shAsync = (cmd: string, args: string[], o: Parameters<Ctx['sh']>[2] = {}): Promise<string> => DRY
+const shAsync = (cmd: string, args: string[], o: Parameters<Ctx['sh']>[2] & { quiet?: boolean } = {}): Promise<string> => DRY
   ? Promise.resolve().then(() => ctx.sh(cmd, args, o))
   : new Promise<string>((res, rej) => {
     const child = execFile(cmd, args, { cwd: o.cwd, env: { ...process.env, ...(o.env ?? {}) }, encoding: 'utf8', maxBuffer: 1 << 26 }, (e, out, err) => {
       if (!e) { if (!o.secret && err.trim()) process.stderr.write(err); return res(out); }
-      if (!o.secret) process.stderr.write(`--- ${cmd} ${args.slice(0, 4).join(' ')} failed ---\n${(out + '\n' + err).trim().split('\n').slice(-80).join('\n')}\n---\n`);
+      if (!o.secret && !o.quiet) process.stderr.write(`--- ${cmd} ${args.slice(0, 4).join(' ')} failed ---\n${(out + '\n' + err).trim().split('\n').slice(-80).join('\n')}\n---\n`);
       rej(new Error(o.secret ? `${cmd} ${args[2] ?? ''} failed` : `${cmd} ${args.slice(0, 5).join(' ')} failed: ${(err + '\n' + out).trim().split('\n').slice(-12).join('\n')}`));
     });
     child.stdin?.end(o.input ?? '');
   });
-const wranglerAsync = (args: string[], o: Parameters<Ctx['sh']>[2] = {}) => shAsync('npx', ['--no', 'wrangler', ...args], o);
+const wranglerAsync = (args: string[], o: Parameters<Ctx['sh']>[2] & { quiet?: boolean } = {}) => shAsync('npx', ['--no', 'wrangler', ...args], o);
+/** A command whose refusal may mean "it is there already": true when it ran, false when it refused in that way. */
+const wranglerUnless = async (args: string[], already: RegExp): Promise<boolean> => {
+  try { await wranglerAsync(args, { quiet: true }); return true; } catch (e) { if (already.test(String(e))) return false; process.stderr.write(String(e) + '\n'); throw e; }
+};
 async function together(tasks: Array<() => Promise<unknown>>): Promise<void> {
   if (!tasks.length) return;
   if (DRY) { for (const t of tasks) await t(); return; }
@@ -1016,11 +1020,15 @@ const steps: Record<string, Step> = {
         // The vault's and the runtime's audit archives (2026-12-03; aims-w2 H10): each bucket, then the lock rule that makes an archived object permanent.
         // `bucket create` of an existing bucket and `lock add` of an existing rule are not errors; anything else is.
         for (const m of toml.matchAll(new RegExp(`bucket_name\\s*=\\s*"(${request.id}-(?:vault|runtime)-audit-archive)"`, 'g'))) tasks.push(async () => {
-          try { await wranglerAsync(['r2', 'bucket', 'create', m[1]!]); } catch (e) { if (!/already exists/i.test(String(e))) throw e; }
-          try { await wranglerAsync(['r2', 'bucket', 'lock', 'add', m[1]!, 'audit-archive-immutable', 'audit_events/', '--retention-indefinite', '-y']); } catch (e) { if (!/already exists|same name/i.test(String(e))) throw e; }
+          await wranglerUnless(['r2', 'bucket', 'create', m[1]!], /already exists/i);
+          // Cloudflare refuses a rule it already has as an "invalid configuration" (code 10072), which says nothing:
+          // the bucket's rules are then read, and the refusal stands unless this rule is among them.
+          const lock = ['r2', 'bucket', 'lock', 'add', m[1]!, 'audit-archive-immutable', 'audit_events/', '--retention-indefinite', '-y'];
+          if (!await wranglerUnless(lock, /already exists|same name|10072/i) && !DRY && !/audit-archive-immutable/.test(await wranglerAsync(['r2', 'bucket', 'lock', 'list', m[1]!])))
+            throw new Error(`the lock rule of ${m[1]} was refused and the bucket does not have it`);
         });
         for (const q of new Set([...toml.matchAll(/queue\s*=\s*"([^"]*)"/g)].map((m) => m[1]!).filter((q) => q.endsWith(`-${request.id}`)))) tasks.push(async () => {
-          try { await wranglerAsync(['queues', 'create', q]); } catch (e) { if (!/already exists/i.test(String(e))) throw e; }
+          await wranglerUnless(['queues', 'create', q], /already exists|already taken|11009/i);
         });
       }
       await together(tasks);
