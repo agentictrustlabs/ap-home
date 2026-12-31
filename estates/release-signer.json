@@ -71,6 +71,26 @@
       }
     },
     {
+      "estate": "courage-classic",
+      "tokenHash": "91f43126155918d84f710b198452694d92836284f67fb9ad4338a626aed1d46f",
+      "validFrom": 1798662241,
+      "expiresAt": 1806438541,
+      "issuance": {
+        "subject": "0xfb378e55d76d8d25d8f071b7f362e728913d01c2",
+        "issuerKeyId": "issuer-key:vc-jose:courage-classic-connect-1",
+        "credentialTypes": [
+          "OpenBadgeCredential",
+          "urn:ap:EstateEmailVerified"
+        ]
+      },
+      "revision": {
+        "tenantId": "courage-classic",
+        "keyId": "01a2c86b-5e7a-7a71-9d92-b62513f79f32",
+        "publicationKeyId": "issuer-publication:courage-classic-connect-1",
+        "issuer": "eip155:3436996:0xfb378e55d76d8d25d8f071b7f362e728913d01c2"
+      }
+    },
+    {
       "estate": "faithnet",
       "tokenHash": "8f3faa8b0a4a7dc1416ea42cb4d8111c12241ec5c172a6d3771141444d6d46cc",
       "validFrom": 1798505321,

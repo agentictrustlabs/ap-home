@@ -1057,3 +1057,115 @@ new_sqlite_classes = ["AuthorityReads"]
 binding = "PRIVATE_AGENT_ACCOUNT"
 service = "cc-trial3-runtime"
 entrypoint = "HomePrivateAgentProof"
+
+# ── courage-classic (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.courage-classic]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "courage-classic-vault"
+workers_dev = true
+
+[env.courage-classic.placement]
+region = "aws:us-west-1"
+
+[env.courage-classic.triggers]
+crons = ["17 * * * *"]   # HOURLY (was daily): audit_events archive-then-prune (src/audit-retention.ts) + the JTI-ledger prune (pruneExpiredJtis)
+
+[env.courage-classic.vars]
+MAILBOX_RECEIPT_AUDIENCE = "urn:ap:estate-issuance:courage-classic"
+MAILBOX_RECEIPT_ORIGIN = "https://courage-classic.me"
+MAILBOX_RECEIPT_ESTATE = "courage-classic"
+MAILBOX_RECEIPT_JWK = '{"kty":"EC","crv":"P-256","x":"M-7gRAJRiYKF8YO9TVxseUT5VfMROF5krl72IG9K1eE","y":"rbV2N36qs0ErgluIJPD6lq09Iltu7kri_9aDJu5z4XM"}'
+NAMES_ROOT_UNIVERSAL_RESOLVER = "0x066007ED24F83cAfA3e52a5F8B2189F5b5216624"
+NAMES_ROOT_REGISTRY = "0x17e2e43255A0b38C8AcE2b0411B248959C2240eB"
+NAMES_ROOT_CHAIN_ID = "3431798"
+NAMES_ROOT_RPC_URL = "https://commons-rpc.agenticprimitives.foundation"
+VAULT_KEY_SERVER_DELEGATE = "0xfB378e55d76D8d25D8F071b7f362E728913D01c2"
+AKCS_TENANT_ID = "courage-classic"
+AKCS_ACCEPTED_PROTECTION_LEVELS = "CVM_WRAPPED,CVM_DERIVED"
+MCP_AUDIENCE = "urn:mcp:server:person"
+ESTATE_ID = "courage-classic"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+TIMESTAMP_ENFORCER = "0x0Aec8202FBdDA9C2336b9D1aE876849F40f69160"
+ALLOWED_TARGETS_ENFORCER = "0x018CD3a6a1d129131441b062dfAB14F39508b349"
+ALLOWED_METHODS_ENFORCER = "0xeb9835d78B765f6d065beb8F8DF68bfDF46F8c3d"
+VALUE_ENFORCER = "0x035836B6701bEbb7C428aB17EE03c35E78A43eaa"
+CHAIN_ID = "3436996"
+DEMO_OAUTH_MINT_ENABLED = "false"
+DEMO_VAULT_PROVISION_ENABLED = "true"
+DEMO_VAULT_PROVISION_SKIP_PROOF = "false"
+DEMO_NATIVE_MCP_ENABLED = "true"
+SA_BUDGET_LIMIT_UNITS = "50000"
+STAGE2_VERIFIED_LIMIT = "600"
+DEMO_REQUIRE_GATEWAY_ASSERTION = "false"
+A2A_KMS_BACKEND = "agentic-kms"
+AKCS_BASE_URL = "https://kms.faithnet.io"
+ESTATE_STAGE = "development"
+ESTATE_ISSUER_HOST = '{"estate":"courage-classic","estateName":"Courage Classic","homeOrigin":"https://courage-classic.me","chainId":3436996,"issuer":"0xfb378e55d76d8d25d8f071b7f362e728913d01c2","keyId":"issuer-key:vc-jose:courage-classic-connect-1","akcsKeyId":"01a2c802-c1d9-7fe0-b625-4841e715cef2","facets":["issuer-key:vc-jose:courage-classic-connect-1","issuer-key:sd-jwt:courage-classic-connect-1"],"publicKeyJwk":{"kty":"EC","crv":"P-256","x":"stC7hy9gAIh_urZRHr08jsgOoTwOmunB05xhvQs8Xco","y":"R4EgVzNNLOHeUucMMsiM6vFUPGdKKBU6QKOTwUVfUvQ"},"resolver":"0x4c2440d3af6882275371202c70ecb69377ff2c64","predicate":"0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1","entryPoint":"0x9cd442b601a5794acfb6cafa865ced57fa13b37c","observerId":"eip155:3431798:0x35b8adf1bb40f0f59bbc92ed558ec15257c034df","townEpoch":"ep_dca0781823f96c45","commonsEpoch":"ep_cec0271ae98be2b6","callerSha256":"333dfeb48c61ba0b02f449edc6a64d36b2998212e3a4a64169289c6816989dc1","approverSha256":"819b6f6db1d1b85cf518adea41377821e5ba3f3f14b59d83d368461f44307261","operatorSha256":"4c421450eb36543b636ee6698fabe7694746b830fdd64e774dbcf55333d43d72","accreditation":{"uid":"0xc6dd0ad1c059cb62fca7f7173d829159786fa6189545396697b39a68cf5f7349","chainId":3436996},"rootDigest":"0xa94a9e2b2434e410a0bff6a988a126bcc24b5d5585389c2b27774cea75470e3a"}'
+COMMONS_FINALITY_URL = "https://commons-finality.agenticprimitives.foundation"
+ISSUER_OBSERVER_URL = "https://observer.agenticprimitives.foundation"
+ESTATE_ISSUER_RECORD = '{"type":"ap.estate-issuer.v1","statusMode":"vault","agent":"0xfb378e55d76d8d25d8f071b7f362e728913d01c2","chainId":3436996,"attestationRegistry":"0xf5bc85e162d0cab9da10312284ea5585c9b7db68","facets":[{"suite":"es256-vc-jose","akcsKeyId":"01a2c802-c1d9-7fe0-b625-4841e715cef2","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0xfb378e55d76d8d25d8f071b7f362e728913d01c2","keyId":"issuer-key:vc-jose:courage-classic-connect-1","suite":"es256-vc-jose","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"stC7hy9gAIh_urZRHr08jsgOoTwOmunB05xhvQs8Xco","y":"R4EgVzNNLOHeUucMMsiM6vFUPGdKKBU6QKOTwUVfUvQ"},"credentialTypes":["OpenBadgeCredential","urn:ap:EstateMembership","urn:ap:EstateEmailVerified"],"validFrom":"2026-12-30T17:35:56.450Z"},"facetHash":"sha256:38f58e49a9b5814c2ca584caeda80751d84bc748579c3ee810e5f26bea955cba","signature":"0x2c23391019dd7487c8ec08329b98a4529761f4652de8a9bda8a41118674fa1e36bf233145f9b4860f2678f39b007f515c81c4cd53456dc276bb2001932e734011b"},"attestation":"0x8baaa0126a217341ebed95368f5436d7bc5783c52f6e49ee4e575996ca14ce29"},{"suite":"es256-sd-jwt","akcsKeyId":"01a2c802-c4d0-7742-87c2-e4d1b3315449","document":{"facet":{"type":"IssuerKeyFacetV1","subjectAgent":"0xfb378e55d76d8d25d8f071b7f362e728913d01c2","keyId":"issuer-key:sd-jwt:courage-classic-connect-1","suite":"es256-sd-jwt","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"YkwKebaZ2BSRgWKMXHLpNx_NrzcYUHJy7Wv5RNYXUu0","y":"whw29mg9qNYyQ4zhVigjDm7ddq9JjhR3BmUO097BPnU"},"credentialTypes":["demo-person","email-connected"],"validFrom":"2026-12-30T17:35:56.450Z"},"facetHash":"sha256:901404078188276ff62ee1e52b9409270a2eef2c3c7df8d2c0cdbbfbd9fabd45","signature":"0x3681a9e34f074967428650896d7edff8601c09ee6c5a749f0df3a280a3ec54fa29da4060e87f5da04a4bf7be157df950280ee6b43fef6a3984b75e3ded35ff421b"},"attestation":"0x306d88ba9ac242d8fb76e7787729ab2108c1d7e8e0e32a981642c49b340375af"}]}'
+ISSUER_REVISION = '{"keyId":"issuer-publication:courage-classic-connect-1","publicKeyJwk":{"kty":"EC","crv":"P-256","x":"aTmqhxOck_3tEKkU5yrOn7gpAGVoN8fCwU2-8AvMf9s","y":"CZWqse2X0bMUrOjaOWTnuNzeTGDPTUL8UW3Iaq0cLd8"}}'
+ESTATE_SIGNING = "direct"
+
+
+[[env.courage-classic.d1_databases]]
+binding = "DB"
+database_name = "courage-classic-db"
+database_id = "56128e37-40f5-41d8-8608-5f2c5c4c3f28"
+migrations_dir = "migrations"
+
+[[env.courage-classic.r2_buckets]]
+binding = "AUDIT_ARCHIVE"
+bucket_name = "courage-classic-vault-audit-archive"
+
+[[env.courage-classic.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.courage-classic.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.courage-classic.durable_objects.bindings]]
+name = "ISSUER_CLOCK"
+class_name = "IssuerPublicationClock"
+
+[[env.courage-classic.migrations]]
+tag = "v2"
+new_sqlite_classes = ["IssuerPublicationClock"]
+
+[[env.courage-classic.durable_objects.bindings]]
+name = "AUTHORITY_READS"
+class_name = "AuthorityReads"
+
+[[env.courage-classic.migrations]]
+tag = "v3"
+new_sqlite_classes = ["AuthorityReads"]
+
+[[env.courage-classic.services]]
+binding = "PRIVATE_AGENT_ACCOUNT"
+service = "courage-classic-runtime"
+entrypoint = "HomePrivateAgentProof"
+
+[[env.courage-classic.services]]
+binding = "ISSUER_PLACED"
+service = "courage-classic-vault"
+
+[[env.courage-classic.services]]
+binding = "TOWN_FINALITY"
+service = "hn-town-finality"
+
+[[env.courage-classic.services]]
+binding = "MEMBERSHIP_ACCREDITATION"
+service = "hn-town-accreditation"
+
+[[env.courage-classic.services]]
+binding = "ISSUER_SENDER"
+service = "courage-classic-runtime"
+entrypoint = "IssuerSender"
+
+[[env.courage-classic.services]]
+binding = "ESTATE_PUBLICATION"
+service = "courage-classic-issuance-signer"

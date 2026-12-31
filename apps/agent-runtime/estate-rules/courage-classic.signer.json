@@ -1,0 +1,148 @@
+{
+  "SIGNER_CONFIG": {
+    "kms": {
+      "baseUrl": "https://kms.faithnet.io"
+    },
+    "callers": {
+      "issue": {
+        "tokenHash": "7819519deab41ec39a49c944a72918a3107dbda51a0d2b5447b4a2f3209cfe19",
+        "validFrom": 1798662241,
+        "expiresAt": 1806438541
+      },
+      "publication": {
+        "tokenHash": "e962642594fbd392836aaa8fa26a4e6772859101769ecd397c1d5e69314711cf",
+        "validFrom": 1798662241,
+        "expiresAt": 1806438541
+      },
+      "accreditors": [
+        {
+          "tokenHash": "4f618bf798994547c1cbcbe22a2fd7268e62cf6ae0de6ac7ce3a5dab45ce5afd",
+          "validFrom": 1798662241,
+          "expiresAt": 1806438541
+        }
+      ]
+    },
+    "issue": {
+      "estate": "courage-classic",
+      "chainId": 3436996,
+      "subject": "0xfb378e55d76d8d25d8f071b7f362e728913d01c2",
+      "actor": "0x2bc071aa2aedfe4558d563322f9da4e568f741e0",
+      "keyId": "issuer-key:vc-jose:courage-classic-connect-1",
+      "enforcers": {
+        "delegationManager": "0xab5c4bc3ce0d175a077a53439a305c65f2f58369",
+        "digestBinding": "0x7c3b90830bb23a2fa61378d4489190aa09299dd5",
+        "allowedMethods": "0xeb9835d78b765f6d065beb8f8df68bfdf46f8c3d",
+        "allowedTargets": "0x018cd3a6a1d129131441b062dfab14f39508b349",
+        "timestamp": "0x0aec8202fbdda9c2336b9d1ae876849f40f69160",
+        "value": "0x035836b6701bebb7c428ab17ee03c35e78a43eaa"
+      },
+      "types": [
+        {
+          "credentialType": "urn:ap:EstateMembership",
+          "akcsKeyId": "01a2c802-c1d9-7fe0-b625-4841e715cef2",
+          "badge": {
+            "estate": "courage-classic",
+            "homeOrigin": "https://courage-classic.me",
+            "definitionDigest": "0x84528aea8f922caaebb979964b433d2a090583203b6f7126ddefd50f4fa8f7c6",
+            "policyDigest": "0xa0b6f7756d49b4c62a2beef1e07bce13554f2862b6c199559873bebc1fa0bf15",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "stC7hy9gAIh_urZRHr08jsgOoTwOmunB05xhvQs8Xco",
+              "y": "R4EgVzNNLOHeUucMMsiM6vFUPGdKKBU6QKOTwUVfUvQ"
+            }
+          }
+        },
+        {
+          "credentialType": "urn:ap:EstateEmailVerified",
+          "akcsKeyId": "01a2c802-c1d9-7fe0-b625-4841e715cef2",
+          "badge": {
+            "estate": "courage-classic",
+            "homeOrigin": "https://courage-classic.me",
+            "definitionDigest": "0xc9da1c3fec9da6f66719bea4e0277a84a0f7f4cf0df6fd3738c22033f5b4dd2f",
+            "policyDigest": "0xaa998f1cd2c2e7e67f85c8e5846def054c5057e5eb2ccab21d69d6c6be6d5e52",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "stC7hy9gAIh_urZRHr08jsgOoTwOmunB05xhvQs8Xco",
+              "y": "R4EgVzNNLOHeUucMMsiM6vFUPGdKKBU6QKOTwUVfUvQ"
+            }
+          }
+        }
+      ],
+      "standing": {
+        "standingHash": "0x406f84d272f84a9b34a7067c142e75719faf83972cfa475376792c66f5513b4b",
+        "approver": "0x4e511121e40cf0c192d12aae06cbed65dc042244"
+      },
+      "tenantId": "courage-classic",
+      "evidence": {
+        "issuer": "https://presentation-release.faithnet.internal",
+        "audience": "akcs-pilot-evidence"
+      }
+    },
+    "publication": {
+      "pins": {
+        "estate": "courage-classic",
+        "issuer": "eip155:3436996:0xfb378e55d76d8d25d8f071b7f362e728913d01c2",
+        "homeOrigin": "https://courage-classic.me",
+        "lists": [
+          "issuer-key:vc-jose:courage-classic-connect-1",
+          "issuer-key:sd-jwt:courage-classic-connect-1"
+        ],
+        "tenantId": "courage-classic",
+        "keyId": "01a2c86b-5e7a-7a71-9d92-b62513f79f32",
+        "publicationKeyId": "issuer-publication:courage-classic-connect-1",
+        "evidence": {
+          "issuer": "https://email-status-release.faithnet.internal",
+          "audience": "akcs-pilot-email-revision"
+        },
+        "chainId": 3436996,
+        "townEpoch": "ep_dca0781823f96c45",
+        "resolver": "0x4c2440d3af6882275371202c70ecb69377ff2c64",
+        "predicate": "0xcffd59a5a8f2d2aeac87f5fb950cd5d2d9f41fb0a3a843490e78ee8994d1d2b1",
+        "maxPerHour": 60
+      },
+      "keys": {
+        "lists": [
+          {
+            "akcsKeyId": "01a2c802-c1d9-7fe0-b625-4841e715cef2",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "stC7hy9gAIh_urZRHr08jsgOoTwOmunB05xhvQs8Xco",
+              "y": "R4EgVzNNLOHeUucMMsiM6vFUPGdKKBU6QKOTwUVfUvQ"
+            }
+          },
+          {
+            "akcsKeyId": "01a2c802-c4d0-7742-87c2-e4d1b3315449",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "YkwKebaZ2BSRgWKMXHLpNx_NrzcYUHJy7Wv5RNYXUu0",
+              "y": "whw29mg9qNYyQ4zhVigjDm7ddq9JjhR3BmUO097BPnU"
+            }
+          }
+        ],
+        "revision": {
+          "publicKeyJwk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "aTmqhxOck_3tEKkU5yrOn7gpAGVoN8fCwU2-8AvMf9s",
+            "y": "CZWqse2X0bMUrOjaOWTnuNzeTGDPTUL8UW3Iaq0cLd8"
+          }
+        }
+      }
+    },
+    "accreditors": {
+      "tenant": "hn-town",
+      "maxPerHour": 12,
+      "entries": [
+        {
+          "account": "eip155:3436996:0xc9c3f67acf2afe7f1b58eacac1624a2ff988827f",
+          "keyId": "01a2c870-f3b2-7c92-bd8c-65ceacfe508f",
+          "role": "estate-status"
+        }
+      ]
+    }
+  }
+}

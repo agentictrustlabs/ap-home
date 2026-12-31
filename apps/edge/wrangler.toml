@@ -527,3 +527,39 @@ service = "cc-trial3-vault"
 [[env.cc-trial3.services]]
 binding = "A2A"
 service = "cc-trial3-runtime"
+
+# ── courage-classic (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.courage-classic]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "courage-classic-edge"
+workers_dev = true
+
+[env.courage-classic.vars]
+EDGE_ALLOWED_ORIGINS = "https://courage-classic.me,https://*.courage-classic.me,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+CHAIN_ID = "3436996"
+ENTRY_POINT = "0x9CD442B601A5794Acfb6caFA865CED57fa13b37c"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+SA_BUDGET_LIMIT_UNITS = "10"
+
+[[env.courage-classic.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.courage-classic.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.courage-classic.ratelimits]]
+name = "EDGE_LIMITER"
+namespace_id = "24424"
+simple = { limit = 120, period = 60 }
+
+[[env.courage-classic.services]]
+binding = "MCP"
+service = "courage-classic-vault"
+
+[[env.courage-classic.services]]
+binding = "A2A"
+service = "courage-classic-runtime"

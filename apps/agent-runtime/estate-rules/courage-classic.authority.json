@@ -1,0 +1,75 @@
+{
+  "AUTHORITY_CONFIG": {
+    "tenantId": "courage-classic",
+    "chainId": 3436996,
+    "issuer": "https://presentation-release.faithnet.internal",
+    "audience": "akcs-pilot-evidence",
+    "enforcers": {
+      "delegationManager": "0xab5c4bc3ce0d175a077a53439a305c65f2f58369",
+      "digestBinding": "0x7c3b90830bb23a2fa61378d4489190aa09299dd5",
+      "allowedMethods": "0xeb9835d78b765f6d065beb8f8df68bfdf46f8c3d",
+      "allowedTargets": "0x018cd3a6a1d129131441b062dfab14f39508b349",
+      "timestamp": "0x0aec8202fbdda9c2336b9d1ae876849f40f69160",
+      "value": "0x035836b6701bebb7c428ab17ee03c35e78a43eaa"
+    },
+    "facets": [
+      {
+        "kind": "estate-membership",
+        "actor": "0x2bc071aa2aedfe4558d563322f9da4e568f741e0",
+        "subject": "0xfb378e55d76d8d25d8f071b7f362e728913d01c2",
+        "keyId": "issuer-key:vc-jose:courage-classic-connect-1",
+        "akcsKeyId": "01a2c802-c1d9-7fe0-b625-4841e715cef2",
+        "credentialType": "urn:ap:EstateMembership",
+        "badge": {
+          "estate": "courage-classic",
+          "homeOrigin": "https://courage-classic.me",
+          "definitionDigest": "0x84528aea8f922caaebb979964b433d2a090583203b6f7126ddefd50f4fa8f7c6",
+          "policyDigest": "0xa0b6f7756d49b4c62a2beef1e07bce13554f2862b6c199559873bebc1fa0bf15",
+          "publicKeyJwk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "stC7hy9gAIh_urZRHr08jsgOoTwOmunB05xhvQs8Xco",
+            "y": "R4EgVzNNLOHeUucMMsiM6vFUPGdKKBU6QKOTwUVfUvQ"
+          }
+        },
+        "standing": {
+          "standingHash": "0x406f84d272f84a9b34a7067c142e75719faf83972cfa475376792c66f5513b4b",
+          "approver": "0x4e511121e40cf0c192d12aae06cbed65dc042244"
+        }
+      },
+      {
+        "kind": "estate-membership",
+        "actor": "0x2bc071aa2aedfe4558d563322f9da4e568f741e0",
+        "subject": "0xfb378e55d76d8d25d8f071b7f362e728913d01c2",
+        "keyId": "issuer-key:vc-jose:courage-classic-connect-1",
+        "akcsKeyId": "01a2c802-c1d9-7fe0-b625-4841e715cef2",
+        "credentialType": "urn:ap:EstateEmailVerified",
+        "badge": {
+          "estate": "courage-classic",
+          "homeOrigin": "https://courage-classic.me",
+          "definitionDigest": "0xc9da1c3fec9da6f66719bea4e0277a84a0f7f4cf0df6fd3738c22033f5b4dd2f",
+          "policyDigest": "0xaa998f1cd2c2e7e67f85c8e5846def054c5057e5eb2ccab21d69d6c6be6d5e52",
+          "publicKeyJwk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "stC7hy9gAIh_urZRHr08jsgOoTwOmunB05xhvQs8Xco",
+            "y": "R4EgVzNNLOHeUucMMsiM6vFUPGdKKBU6QKOTwUVfUvQ"
+          }
+        },
+        "standing": {
+          "standingHash": "0x406f84d272f84a9b34a7067c142e75719faf83972cfa475376792c66f5513b4b",
+          "approver": "0x4e511121e40cf0c192d12aae06cbed65dc042244"
+        }
+      }
+    ],
+    "callers": [
+      {
+        "role": "issuer",
+        "actor": "0x2bc071aa2aedfe4558d563322f9da4e568f741e0",
+        "tokenHash": "0xf54ceba8621fc683b58e72fdafa96a41a580973c0da5eb67193b5e777c8add2e",
+        "validFrom": 1798662241,
+        "expiresAt": 1806438541
+      }
+    ]
+  }
+}
