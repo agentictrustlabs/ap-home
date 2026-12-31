@@ -870,10 +870,11 @@ function readerAddress(app: string, custodyName: string): string {
   return url;
 }
 /** One private Worker from its own settings file: deployed first (a new Worker has to exist), then its secrets. */
-function deployPrivateWorker(file: string, secrets: Record<string, string>) {
+async function deployPrivateWorker(file: string, secrets: Record<string, string>) {
   const cwd = dirname(file), config = basename(file);
-  wrangler(['deploy', '-c', config], { cwd });
-  for (const [name, value] of Object.entries(secrets)) wrangler(['secret', 'put', name, '-c', config], { cwd, input: value, secret: true });
+  await wranglerAsync(['deploy', '-c', config], { cwd });
+  // Its secrets in one command: each `secret put` was a command and a new version of the Worker.
+  if (Object.keys(secrets).length) await wranglerAsync(['secret', 'bulk', '-c', config], { cwd, input: JSON.stringify(secrets), secret: true });
 }
 /** One operator call to the issuer host, through the estate runtime's relay (`POST /ops/estate-issuer/<act>`). The
  *  operator token is read from the estate's custody file; it is never printed and never an argument. */
@@ -1833,9 +1834,10 @@ const steps: Record<string, Step> = {
       // 2. Secrets: tokens minted here and nothing from a key service. The status signatures are made on the
       //    operator's host, so the vault gets one caller token for the estate station's publication process. A
       //    runtime that serves the vault's lists holds no status caller, so a bootstrap one is removed.
-      putSecret('vault', 'ISSUER_SENDER_TOKEN', local[TOKENS.sender]!);
-      putSecret('vault', 'ESTATE_PUBLICATION_TOKEN', local[TOKENS.publication]!);
-      putSecret('runtime', 'ESTATE_MEMBERSHIP_ISSUER_TOKEN', local[TOKENS.caller]!);
+      await together([
+        () => putSecrets('vault', { ISSUER_SENDER_TOKEN: local[TOKENS.sender]!, ESTATE_PUBLICATION_TOKEN: local[TOKENS.publication]! }),
+        () => putSecrets('runtime', { ESTATE_MEMBERSHIP_ISSUER_TOKEN: local[TOKENS.caller]! }),
+      ]);
       if (state.issuerTokenInstalled) {
         wrangler(['secret', 'delete', 'AKCS_ISSUER_TOKEN', '--env', request.id, '-c', TOML_PATHS.runtime], { input: 'y\n' });
         if (!DRY) { state.issuerTokenInstalled = false; save(); }
@@ -1849,8 +1851,7 @@ const steps: Record<string, Step> = {
       writeOrShow(trustFile, trustConfig);
       // 4. The Workers. The vault first: the runtime's new bindings name its entrypoints. The trust reader before the
       //    runtime: Cloudflare refuses an upload that binds a Worker that does not exist.
-      await deployWorker('vault');
-      deployPrivateWorker(trustFile, {});
+      await together([() => deployWorker('vault'), () => deployPrivateWorker(trustFile, {})]);
       await deployWorker('runtime');
       if (DRY) return { state: 'done', detail: 'dry run: nothing was written, set or deployed; `issuer-pins` prints the operator host\'s entries' };
       if (state.done.includes('deploy')) state.deployedDigest = deployedDigest();
@@ -2055,11 +2056,12 @@ const steps: Record<string, Step> = {
         if (DRY) console.log('  STAND-IN: the receipt key below was made for this dry run and discarded; a real run makes the one that is kept');
       }
       writeOrShow(file, mailboxWorkerConfig({ estate: request.id, homeOrigin, emailFrom, brand: operator?.mailbox?.brand ?? d.brandName ?? d.name ?? request.id, audience, publicKeyJwk }));
-      deployPrivateWorker(file, secrets);
+      await deployPrivateWorker(file, secrets);
       if (!record.mailbox) { record = { ...record, mailbox: { publicKeyJwk, audience, signer: 'worker-key' } }; writeIssuanceRecord(record); }
       // 2. The receipt key's four pins on this estate's vault and runtime, and one deploy of each. The approver and
       //    the authority Workers take theirs from the record when issuance-workers writes their settings.
       const pins = mailboxReceiptVars(request.id, homeOrigin, record);
+      const pinning: Array<() => Promise<unknown>> = [];
       for (const app of ['vault', 'runtime'] as const) {
         const have = wranglerVars(TOML_PATHS[app], request.id);
         const change = Object.entries(pins).filter(([k, v]) => have[k] !== v);
@@ -2068,8 +2070,13 @@ const steps: Record<string, Step> = {
         else for (const [k, v] of change) setVar(app, k, v);
         // The runtime's are declared extras: check:estate-shape holds the deployed values to the declaration.
         if (app === 'runtime') { if (DRY) would(`declare the four pins as extras in ${DECL}`); else { const now = decl(); writeDecl({ ...now, extras: { ...(now.extras ?? {}), ...pins } }); } }
-        await deployWorker(app);
+        pinning.push(() => deployWorker(app));
       }
+      // Both at once, and beside the Home's own deploy below (a dry run: here, in order). The mailbox Worker's deploy has run alone already.
+      const pinned = together(pinning, { led: !DRY });
+      pinned.catch(() => { /* reported where it is awaited */ });
+      if (DRY) await pinned;
+      try {
       if (!DRY && state.done.includes('deploy')) state.deployedDigest = deployedDigest();
       // 3. The Home: the binding in its generated config, the four pins among its settings, and a build. The `home`
       //    step does all three from the record.
@@ -2085,7 +2092,7 @@ const steps: Record<string, Step> = {
         let token = DRY ? 'x'.repeat(43) : custody()[ISSUANCE_CUSTODY.mailboxGateway];
         if (!token) { token = randomBytes(32).toString('base64url'); keepInCustody(ISSUANCE_CUSTODY.mailboxGateway, token, 'the Home\'s token at its mailbox gateway'); }
         writeOrShow(gatewayFile, mailboxGatewayConfig(request.id, sha256Hex(token)));
-        deployPrivateWorker(gatewayFile, {});
+        await deployPrivateWorker(gatewayFile, {});
         const { addVars } = mailboxHomeDelta(request.id, homeOrigin, record, emailSwitch.vars);
         console.log(`\n--- the Home's settings, for the operator to set where ${names.home} is hosted, then deploy it ---\n${JSON.stringify({ ...addVars, MAILBOX_CHALLENGE_URL: `https://${gateway}.${WORKERS_SUBDOMAIN}.workers.dev` }, null, 2)}\nand the secret MAILBOX_CHALLENGE_TOKEN from the custody file\n---`);
         return { state: 'done', detail: DRY ? 'dry run: nothing was written, made or deployed; the Home is the operator\'s to change' : `${name} and its gateway ${gateway} are deployed; the vault and the runtime pin its receipt key for audience ${audience}. The Home was NOT changed` };
@@ -2098,6 +2105,7 @@ const steps: Record<string, Step> = {
       if (DRY) { would(`rebuild and deploy the Home ${names.home} with the service binding MAILBOX_CHALLENGE -> ${name} and ${Object.keys(pins).join(', ')}`); return { state: 'done', detail: 'dry run: nothing was written, made or deployed' }; }
       await steps.home!.run();
       return { state: 'done', detail: `${name} is deployed; the vault, the runtime and the Home pin its receipt key for audience ${audience}` };
+      } finally { await pinned; }
     },
   },
   'issuance-workers': {
@@ -2151,7 +2159,7 @@ const steps: Record<string, Step> = {
         const values = secretsOf(list);
         const absent = Object.entries(values).filter(([, v]) => !v).map(([k]) => k);
         if (absent.length) throw new Error(`${configs.names[worker]}: the custody file has no value for ${absent.join(', ')}`);
-        deployPrivateWorker(files[worker], values);
+        await deployPrivateWorker(files[worker], values);
       }
       // 4. The runtime: its binding to the authority, its caller entry for it, one deploy.
       const staged = stageServiceBinding(readFileSync(TOML_PATHS.runtime, 'utf8'), request.id, configs.runtimeBinding.binding, configs.runtimeBinding.service);
@@ -2387,7 +2395,7 @@ const steps: Record<string, Step> = {
       const values = Object.fromEntries(list.map(([secret, keptName]) => [secret, all[keptName] ?? (DRY ? 'dry' : '')]));
       const absent = Object.entries(values).filter(([, v]) => !v).map(([name]) => name);
       if (absent.length) throw new Error(`${n.worker}: the custody file has no value for ${absent.join(', ')}`);
-      deployPrivateWorker(n.file, values);
+      await deployPrivateWorker(n.file, values);
       const signer = { worker: n.worker, tenantId: operator.direct.tenantId, callers: Object.fromEntries(callerPlan.map((c) => [c.role, c.subject])), release: nextRelease.vpcServiceId };
       if (JSON.stringify(record.signer) !== JSON.stringify(signer)) writeIssuanceRecord({ ...record, signer });
       return { state: 'done', detail: `${n.worker} is ${DRY ? 'planned' : 'deployed'}; nothing asks it yet. The release signer answers it once the operator has installed the row (and, for a tenant new to the release keys, the key service's tenant list). Then move the estate with --only signing-route --to direct` };
@@ -2432,8 +2440,7 @@ const steps: Record<string, Step> = {
       if (movedAuthority !== authorityToml) { if (DRY) would(`replace the issuing-signature binding and BROKER_STATION in ${files.authority}`); else writeFileSync(files.authority, movedAuthority); }
       // Two deploys. Each Worker is on one arrangement at every moment; between the two, issuing and publishing are
       // on different ones, and both are installed.
-      wrangler(['deploy', '-c', basename(files.authority)], { cwd: dirname(files.authority) });
-      await deployWorker('vault');
+      await together([() => wranglerAsync(['deploy', '-c', basename(files.authority)], { cwd: dirname(files.authority) }), () => deployWorker('vault')]);
       if (!DRY) state.operatorNotes = [...state.operatorNotes.filter((x) => !x.startsWith('Estate signing:')), `Estate signing: ${request.id} is on ${to === 'direct' ? `its signer Worker ${n.worker}` : 'the estate station on the operator\'s host'}.`];
       return { state: 'done', detail: `${names.vault} and ${issuanceWorkerNames(request.id).authority} now ask ${to === 'direct' ? n.worker : 'the estate station on the operator\'s host'}${DRY ? ' (planned)' : ''}` };
     },
