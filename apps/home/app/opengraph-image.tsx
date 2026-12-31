@@ -3,6 +3,9 @@
 import { ImageResponse } from 'next/og';
 import { whitelabel } from '../src/whitelabel/config';
 
+// Drawn when it is asked for, never at build time: a Home built once for many estates (scripts/estate-oneclick/
+// home-template.mts) has no brand name yet when it is built, and a picture cannot be filled in afterwards.
+export const dynamic = 'force-dynamic';
 export const alt = `${whitelabel.brand.name} — ${whitelabel.brand.tagline}`;
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
