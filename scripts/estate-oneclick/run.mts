@@ -352,11 +352,12 @@ const wranglerAsync = (args: string[], o: Parameters<Ctx['sh']>[2] & { quiet?: b
 const wranglerUnless = async (args: string[], already: RegExp): Promise<boolean> => {
   try { await wranglerAsync(args, { quiet: true }); return true; } catch (e) { if (already.test(String(e))) return false; process.stderr.write(String(e) + '\n'); throw e; }
 };
-async function together(tasks: Array<() => Promise<unknown>>): Promise<void> {
+async function together(tasks: Array<() => Promise<unknown>>, o: { led?: boolean } = {}): Promise<void> {
   if (!tasks.length) return;
   if (DRY) { for (const t of tasks) await t(); return; }
-  await tasks[0]!();
-  const rest = await Promise.allSettled(tasks.slice(1).map((t) => t()));
+  // `led`: a Cloudflare command has already run alone in this step.
+  if (!o.led) await tasks[0]!();
+  const rest = await Promise.allSettled(tasks.slice(o.led ? 0 : 1).map((t) => t()));
   const failed = rest.find((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (failed) throw failed.reason;
 }
@@ -559,9 +560,9 @@ function listD1(): Map<string, string> {
  *  an env namespace `<env>-<BINDING>`, which has no Worker in it. */
 const kvTitle = (app: App, binding: string) => `${names[app]}-${binding.toLowerCase().replace(/_/g, '-')}`;
 /** The account's KV namespaces: title to id. */
-function listKv(): Map<string, string> {
+async function listKv(): Promise<Map<string, string>> {
   if (DRY) return new Map();
-  try { return new Map((JSON.parse(wrangler(['kv', 'namespace', 'list'])) as Array<{ id: string; title: string }>).map((k) => [k.title, k.id])); } catch { return new Map(); }
+  try { return new Map((JSON.parse(await wranglerAsync(['kv', 'namespace', 'list'], { quiet: true })) as Array<{ id: string; title: string }>).map((k) => [k.title, k.id])); } catch { return new Map(); }
 }
 
 /** Vercel's API, on the town's team (hosted) or on the owner's own account — a team only if they name one. */
@@ -997,7 +998,9 @@ const steps: Record<string, Step> = {
     run: async () => {
       // What exists is listed once (each listing was asked again for every database and namespace), and what is missing
       // is made at once. The listings come first and alone: see `together`.
-      const d1s = listD1(), kvs = listKv();
+      const d1s = listD1();
+      let kvList: Promise<Map<string, string>> | undefined;
+      const kvs = () => kvList ??= listKv();
       const tasks: Array<() => Promise<unknown>> = [], fills: Array<[string, Record<string, string>]> = [];
       for (const app of Object.keys(TOML_PATHS) as App[]) {
         const path = TOML_PATHS[app];
@@ -1011,7 +1014,7 @@ const steps: Record<string, Step> = {
           ids[m[2]!] = uuid;
         });
         for (const m of toml.matchAll(/binding\s*=\s*"([^"]+)"\s*\n\s*id\s*=\s*"(__KV_[A-Z_0-9]+__)"/g)) tasks.push(async () => {
-          const had = kvs.get(kvTitle(app, m[1]!));
+          const had = (await kvs()).get(kvTitle(app, m[1]!));
           const out = had ? `id = "${had}"` : await wranglerAsync(['kv', 'namespace', 'create', kvTitle(app, m[1]!), '-c', path]);
           const id = /id\s*=\s*"?([0-9a-f]{32})"?/.exec(out)?.[1];
           if (!id) throw new Error(`could not read the id of KV ${m[1]}`);
@@ -1031,7 +1034,7 @@ const steps: Record<string, Step> = {
           await wranglerUnless(['queues', 'create', q], /already exists|already taken|11009/i);
         });
       }
-      await together(tasks);
+      await together(tasks, { led: !DRY });
       for (const [path, ids] of fills) if (Object.keys(ids).length) writeFileSync(path, fillPlaceholders(readFileSync(path, 'utf8'), ids));
     },
   },
