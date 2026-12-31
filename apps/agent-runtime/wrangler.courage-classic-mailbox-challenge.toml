@@ -10,7 +10,7 @@ routes = []
 
 [vars]
 EMAIL_FROM = "invites@faithnet.ai"
-MAIL_BRAND = "Courage Classic"
+MAIL_BRAND = "CC Teams"
 MAILBOX_ESTATE = "courage-classic"
 MAILBOX_ORIGIN = "https://courage-classic.me"
 MAILBOX_AUDIENCE = "urn:ap:estate-issuance:courage-classic"

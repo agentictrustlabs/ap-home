@@ -1996,7 +1996,7 @@ const steps: Record<string, Step> = {
         secrets = { MAILBOX_COMMITMENT_KEY: randomBytes(32).toString('base64url'), MAILBOX_RECEIPT_PRIVATE_JWK: JSON.stringify(pair.privateKey.export({ format: 'jwk' })) };
         if (DRY) console.log('  STAND-IN: the receipt key below was made for this dry run and discarded; a real run makes the one that is kept');
       }
-      writeOrShow(file, mailboxWorkerConfig({ estate: request.id, homeOrigin, emailFrom, brand: operator?.mailbox?.brand ?? d.name ?? request.id, audience, publicKeyJwk }));
+      writeOrShow(file, mailboxWorkerConfig({ estate: request.id, homeOrigin, emailFrom, brand: operator?.mailbox?.brand ?? d.brandName ?? d.name ?? request.id, audience, publicKeyJwk }));
       deployPrivateWorker(file, secrets);
       if (!record.mailbox) { record = { ...record, mailbox: { publicKeyJwk, audience, signer: 'worker-key' } }; writeIssuanceRecord(record); }
       // 2. The receipt key's four pins on this estate's vault and runtime, and one deploy of each. The approver and
