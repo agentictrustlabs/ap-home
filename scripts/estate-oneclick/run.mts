@@ -1238,7 +1238,7 @@ const steps: Record<string, Step> = {
         BROKER_KID: v.BROKER_KID,
         // apps/home/server/_lib/origin.ts: unset means impact-agent.me only, and sign-in on this Home fails.
         ALLOWED_ISSUER_HOSTS: `${d.homeHost},*.${d.homeHost}`,
-        NEXT_PUBLIC_HOME_ORIGIN: home, NEXT_PUBLIC_CONNECT_DOMAIN: d.homeHost, NEXT_PUBLIC_BRAND_NAME: d.name, NEXT_PUBLIC_ESTATE_NAME: d.name,
+        NEXT_PUBLIC_HOME_ORIGIN: home, NEXT_PUBLIC_CONNECT_DOMAIN: d.homeHost, NEXT_PUBLIC_BRAND_NAME: d.brandName ?? d.name, NEXT_PUBLIC_ESTATE_NAME: d.name,
         NEXT_PUBLIC_CHAIN_ID: String(TOWN.chain.id), NEXT_PUBLIC_CHAIN_NAME: TOWN.chain.name, NEXT_PUBLIC_RPC_URL: `${d.hosts.runtime}/rpc`,
         // A town whose addresses are not built into the Home hands it the whole record (apps/home/src/lib/chain.ts).
         ...(TOWN.deployment ? { NEXT_PUBLIC_CONTRACTS_JSON: JSON.stringify(TOWN.deployment) } : {}),
