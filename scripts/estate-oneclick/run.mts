@@ -1180,14 +1180,6 @@ const steps: Record<string, Step> = {
     run: async () => {
       // bootstrap-estate also mints a LOCAL relay and interactions key, which the key vault's keys replace (441 D3 —
       // check:estate-shape names them as FORBIDDEN secrets). They stay in the sealed file; they are never installed.
-      const full = readFileSync(LOCAL, 'utf8');
-      const forbidden = /^(A2A_MASTER_PRIVATE_KEY|A2A_INTERACTIONS_SESSION_PRIVATE_KEY)=.*$/gm;
-      try {
-        writeFileSync(LOCAL, full.replace(forbidden, ''), { mode: 0o600 });
-        ctx.sh('bash', ['scripts/set-estate-secrets.sh', request.id, ...(cloudHome ? ['--bulk'] : [])], { secret: true });
-      } finally {
-        writeFileSync(LOCAL, full, { mode: 0o600 });
-      }
       // The model keys. HOSTED: the town's. OWN: the owner's own model key; the town's model gateway is optional
       // (the runtime uses it only when ORCHESTRATION_GATEWAY is on AND it has an app key).
       const more: Record<'runtime' | 'vault', Record<string, string>> = { runtime: {}, vault: {} };
@@ -1218,8 +1210,17 @@ const steps: Record<string, Step> = {
         }
         more[app][key] = value;
       }
-      // One command for each Worker, both at once (they were seven, one after another).
-      await together([() => putSecrets('runtime', more.runtime), () => putSecrets('vault', more.vault)]);
+      // With the estate's own secrets, one command for each Worker and all four at once (they were eleven, one after another).
+      // The file is read again here: the steps above may have added to it.
+      const full = readFileSync(LOCAL, 'utf8');
+      const forbidden = /^(A2A_MASTER_PRIVATE_KEY|A2A_INTERACTIONS_SESSION_PRIVATE_KEY)=.*$/gm;
+      try {
+        writeFileSync(LOCAL, full.replace(forbidden, ''), { mode: 0o600 });
+        if (cloudHome) await shAsync('bash', ['scripts/set-estate-secrets.sh', request.id, '--bulk'], { secret: true, env: { ESTATE_MORE_SECRETS_RUNTIME: JSON.stringify(more.runtime), ESTATE_MORE_SECRETS_VAULT: JSON.stringify(more.vault), ...(signInHolds() ? { ESTATE_SECRETS_TOGETHER: '1' } : {}) } });
+        else { ctx.sh('bash', ['scripts/set-estate-secrets.sh', request.id], { secret: true }); await together([() => putSecrets('runtime', more.runtime), () => putSecrets('vault', more.vault)]); }
+      } finally {
+        writeFileSync(LOCAL, full, { mode: 0o600 });
+      }
     },
   },
   deploy: {

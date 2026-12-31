@@ -25,10 +25,14 @@ flush() {
   # The first Worker's command runs alone (it renews an expired Cloudflare sign-in; commands started together would each
   # try to); the others run beside each other and are waited for at the end.
   local cfg="$1" n="${#keys[@]}" data
-  data="$(node -e 'const data = Object.fromEntries(process.argv.slice(1).map(k=>[k,process.env[k]])); process.stdout.write(JSON.stringify(data))' "${keys[@]}")"
+  # ESTATE_MORE_SECRETS_<VAULT|RUNTIME|EDGE|HOME_MCP>: more of that Worker's secrets as JSON, from the builder, so each
+  # Worker gets one command (a second one for the same Worker was eight seconds on a new estate).
+  local tag; case "$cfg" in */vault/*) tag=VAULT ;; */agent-runtime/*) tag=RUNTIME ;; */edge/*) tag=EDGE ;; *) tag=HOME_MCP ;; esac
+  data="$(MORE_NAME="ESTATE_MORE_SECRETS_$tag" node -e 'const data = Object.fromEntries(process.argv.slice(1).map(k=>[k,process.env[k]])); Object.assign(data, JSON.parse(process.env[process.env.MORE_NAME] || "{}")); process.stdout.write(JSON.stringify(data))' "${keys[@]}")"
   keys=()
   one() { printf '%s' "$data" | pnpm exec wrangler secret bulk --env "$EST" -c "$cfg" >/dev/null 2>&1 && echo "  installed $n settings for $cfg" || { echo "Could not install secrets for $cfg" >&2; return 1; }; }
-  if [ -z "${first_done:-}" ]; then first_done=1; one; else one & pids+=("$!"); fi
+  # ESTATE_SECRETS_TOGETHER=1: the builder has seen that the sign-in will not be renewed in the next minutes.
+  if [ -z "${first_done:-}" ] && [ "${ESTATE_SECRETS_TOGETHER:-}" != 1 ]; then first_done=1; one; else one & pids+=("$!"); fi
 }
 pids=()
 put() { local cfg="$1" name="$2" why="$3"; local val="${!name:-}"
