@@ -109,11 +109,12 @@ print("SIGNER "+json.dumps(dict(tenants={t["tenantId"]:t["status"] for t in ts},
   };
 }
 
-/** The same caller as `bind` makes, as the control plane's request states one. Never for a caller that needs
- *  issuance evidence required of it: that request has no such field, and binding it without would be a wider caller. */
+/** The same caller as `bind` makes, as the control plane's request states one. */
 export function signerCallerSpec(c: SignerCaller) {
-  need(!c.evidence, `the caller ${c.subject} must be bound with evidence required: on the node, not through the control plane`);
-  return { subject: c.subject, name: c.subject, operations: 'key-public-key,key-sign', purposes: c.purposes.join(','), audiences: c.audiences.join(','), protectionLevels: 'CVM_WRAPPED,CVM_DERIVED', signingPurposes: c.signing };
+  // A caller the key service must demand issuance evidence of states so (faithkms ADR-0016). A key service older
+  // than that refuses the field outright (it takes no unknown field), so such a caller is never bound without it.
+  return { subject: c.subject, name: c.subject, operations: 'key-public-key,key-sign', purposes: c.purposes.join(','), audiences: c.audiences.join(','), protectionLevels: 'CVM_WRAPPED,CVM_DERIVED', signingPurposes: c.signing,
+    ...(c.evidence ? { requireAuthorityEvidence: true } : {}) };
 }
 
 export interface SignerKmsState { tenants: Record<string, string>; keys: Record<string, string>; callers: { tenant: string; subject: string; status: string; operations?: string[]; purposes?: string[]; signing?: string[] }[] }
