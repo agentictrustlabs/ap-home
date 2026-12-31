@@ -118,7 +118,10 @@ export async function checkIssuerPublication(input: {
         continue;
       }
       if (purpose === 'token') {
-        const t = await checkTokenStatus({ idx: 0, uri: url }, r.text, { facet, nowSeconds: Math.floor(nowAt() / 1000) });
+        const token = () => checkTokenStatus({ idx: 0, uri: url }, r.text, { facet, nowSeconds: Math.floor(nowAt() / 1000) });
+        let t = await token();
+        // As for the lists below: a token signed this second by a clock a little ahead is judged once more.
+        if (!t.ok && t.reason === 'status_list_expired' && input.nowMs === undefined) { await new Promise((done) => setTimeout(done, 3000)); t = await token(); }
         lists.push(t.ok ? { url, ok: true, entries: 131_072 } : { url, ok: false, reason: `${t.reason}: ${t.detail}` });
         continue;
       }
