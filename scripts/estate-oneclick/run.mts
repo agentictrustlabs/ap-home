@@ -1398,8 +1398,14 @@ const steps: Record<string, Step> = {
       //    (`ap-studio federation approve <estate>`) reads to trust the naming gate on AP Commons and allocate APrim.
       const want = { gate: gate.address, namingGate: naming.address, treasury, estateName: d.name };
       if (!DRY) {
-        const r = await ctx.http(`https://${d.homeHost}/connect/estate-services`);
-        const findings = publishedFindings(r.status === 200 ? await r.json() : null, want);
+        // A Home just deployed answers from its previous version for a few seconds: ask until it agrees, for a minute.
+        let findings: string[] = [];
+        for (let i = 0; i < 20; i++) {
+          const r = await ctx.http(`https://${d.homeHost}/connect/estate-services`);
+          findings = publishedFindings(r.status === 200 ? await r.json().catch(() => null) : null, want);
+          if (!findings.length) break;
+          await new Promise((done) => setTimeout(done, 3000));
+        }
         if (findings.length) throw new Error(`the Home's /connect/estate-services disagrees: ${findings.join('; ')}`);
       }
       const note = `Federation services: treasury ${treasury}, payment gate ${gate.address}, naming gate ${naming.address} — published at https://${d.homeHost}/connect/estate-services. The federation's operator approves the estate from there (trusts its naming gate on AP Commons, allocates APrim to its treasury)${fed.approvals ? `; approved estates are listed at ${fed.approvals}` : ''}. Until the treasury's allowance is raised the estate pays nothing for its people (estateServices.limit in its declaration, then re-run; or scripts/estate-treasury.mts --limit).`;

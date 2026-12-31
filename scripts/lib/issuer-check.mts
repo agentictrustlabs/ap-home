@@ -76,6 +76,9 @@ export async function checkIssuerPublication(input: {
 }): Promise<IssuerCheck> {
   const { issuer, homeOrigin } = input;
   const now = input.nowMs ?? Date.now();
+  // A list the Home signs on its first read begins after this check started: each list is judged at the moment it
+  // was read, or a fresh one reads as outside its window.
+  const nowAt = () => input.nowMs ?? Date.now();
   const origin = new URL(homeOrigin);
   if (origin.protocol !== 'https:' || origin.origin !== homeOrigin || /^\d+\.\d+\.\d+\.\d+$/.test(origin.hostname))
     throw Error('Issuer publication requires the approved HTTPS Home origin');
@@ -115,11 +118,11 @@ export async function checkIssuerPublication(input: {
         continue;
       }
       if (purpose === 'token') {
-        const t = await checkTokenStatus({ idx: 0, uri: url }, r.text, { facet, nowSeconds: Math.floor(now / 1000) });
+        const t = await checkTokenStatus({ idx: 0, uri: url }, r.text, { facet, nowSeconds: Math.floor(nowAt() / 1000) });
         lists.push(t.ok ? { url, ok: true, entries: 131_072 } : { url, ok: false, reason: `${t.reason}: ${t.detail}` });
         continue;
       }
-      const v = await verifyStatusListJwt(r.text, { facet: facet as never, kid: `${did}#${facet.keyId}`, issuerDid: did, listUrl: url, nowMs: now });
+      const v = await verifyStatusListJwt(r.text, { facet: facet as never, kid: `${did}#${facet.keyId}`, issuerDid: did, listUrl: url, nowMs: nowAt() });
       if (!v.ok) { lists.push({ url, ok: false, reason: `${v.reason}: ${v.detail}` }); continue; }
       lists.push({ url, ok: true, entries: (await decodeStatusList(v.list.credentialSubject.encodedList)).length * 8 });
     }
