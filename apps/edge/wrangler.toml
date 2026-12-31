@@ -419,3 +419,111 @@ service = "ap3-estate-vault"
 [[env.ap3-estate.services]]
 binding = "A2A"
 service = "ap3-estate-runtime"
+
+# ── cc-keytest (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.cc-keytest]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "cc-keytest-edge"
+workers_dev = true
+
+[env.cc-keytest.vars]
+EDGE_ALLOWED_ORIGINS = "https://cc-keytest.courage-classic.team,https://*.cc-keytest.courage-classic.team,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+CHAIN_ID = "3436996"
+ENTRY_POINT = "0x9CD442B601A5794Acfb6caFA865CED57fa13b37c"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+SA_BUDGET_LIMIT_UNITS = "10"
+
+[[env.cc-keytest.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.cc-keytest.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.cc-keytest.ratelimits]]
+name = "EDGE_LIMITER"
+namespace_id = "25606"
+simple = { limit = 120, period = 60 }
+
+[[env.cc-keytest.services]]
+binding = "MCP"
+service = "cc-keytest-vault"
+
+[[env.cc-keytest.services]]
+binding = "A2A"
+service = "cc-keytest-runtime"
+
+# ── cc-trial2 (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.cc-trial2]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "cc-trial2-edge"
+workers_dev = true
+
+[env.cc-trial2.vars]
+EDGE_ALLOWED_ORIGINS = "https://cc-trial2.courage-classic.team,https://*.cc-trial2.courage-classic.team,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+CHAIN_ID = "3436996"
+ENTRY_POINT = "0x9CD442B601A5794Acfb6caFA865CED57fa13b37c"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+SA_BUDGET_LIMIT_UNITS = "10"
+
+[[env.cc-trial2.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.cc-trial2.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.cc-trial2.ratelimits]]
+name = "EDGE_LIMITER"
+namespace_id = "81036"
+simple = { limit = 120, period = 60 }
+
+[[env.cc-trial2.services]]
+binding = "MCP"
+service = "cc-trial2-vault"
+
+[[env.cc-trial2.services]]
+binding = "A2A"
+service = "cc-trial2-runtime"
+
+# ── cc-trial3 (spec 441) — stamped by scripts/estate-oneclick from [env.faithnet]. Worker names, storage ids and
+# hosts are this estate's own; the town baseline is the sibling's. Do not hand-edit the derived vars.
+[env.cc-trial3]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+name = "cc-trial3-edge"
+workers_dev = true
+
+[env.cc-trial3.vars]
+EDGE_ALLOWED_ORIGINS = "https://cc-trial3.courage-classic.team,https://*.cc-trial3.courage-classic.team,http://localhost:5175,http://127.0.0.1:5175,http://localhost:8795"
+CHAIN_ID = "3436996"
+ENTRY_POINT = "0x9CD442B601A5794Acfb6caFA865CED57fa13b37c"
+DELEGATION_MANAGER = "0xaB5c4Bc3ce0d175A077a53439A305c65F2F58369"
+UNIVERSAL_SIGNATURE_VALIDATOR = "0x1E11902b65992df434133728016EfFef6DCB93b3"
+SA_BUDGET_LIMIT_UNITS = "10"
+
+[[env.cc-trial3.durable_objects.bindings]]
+name = "SA_BUDGET"
+class_name = "SmartAgentBudgetDO"
+
+[[env.cc-trial3.migrations]]
+tag = "v1"
+new_sqlite_classes = ["SmartAgentBudgetDO"]
+
+[[env.cc-trial3.ratelimits]]
+name = "EDGE_LIMITER"
+namespace_id = "33674"
+simple = { limit = 120, period = 60 }
+
+[[env.cc-trial3.services]]
+binding = "MCP"
+service = "cc-trial3-vault"
+
+[[env.cc-trial3.services]]
+binding = "A2A"
+service = "cc-trial3-runtime"
