@@ -1,7 +1,8 @@
 // Cloudflare Home for estates whose Home the operator reserved. Secrets use stdin and stay on the
 // single estate Worker across builds. Only public browser settings reach Next.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { privateSignInHomeForChain } from '../../apps/shared/src/private-sign-in-homes.js';
@@ -225,15 +226,41 @@ export function checkHomeDeployment(name:string, output:string|null, inspect:(ar
   return id;
 }
 
+/**
+ * What a Home build is made from, as one digest: the commit, every uncommitted change to tracked files, every
+ * untracked file's name, size and time, and the public inputs. Null outside a git checkout (the build then always runs).
+ */
+export function homeBuildStamp(inputs: Settings, git:(args:string[])=>string = (args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:1<<28})): string|null {
+  try {
+    const untracked = git(['ls-files','--others','--exclude-standard','--','apps','packages']).split('\n').filter(Boolean)
+      .filter(p=>!/(^|\/)wrangler[^/]*\.(toml|json|jsonc)$/.test(p) && !p.includes('/estate-rules/'))
+      .map(p=>{ try { const st=statSync(p); return p+':'+st.size+':'+st.mtimeMs; } catch { return p; } });
+    // Each Worker's wrangler file carries the estates' sections, which the commissioning steps edit: no Home build reads them.
+    const diff = git(['diff','HEAD','--','apps','packages','pnpm-lock.yaml',':(exclude,glob)**/wrangler*.toml',':(exclude,glob)**/wrangler*.json*']);
+    return createHash('sha256').update(JSON.stringify([git(['rev-parse','HEAD']).trim(),diff,untracked,inputs])).digest('hex');
+  } catch { return null; }
+}
+
 export function deployCloudflare(name: string, params: Settings) {
   // Every public build input comes from `params` and nothing from this process: a DEMO_*_URL exported in the
   // operator's shell would otherwise build another estate's addresses into this Home.
   const allowed = ['PATH','HOME','CI','PNPM_HOME','TMPDIR'];
   const env = {...Object.fromEntries(Object.entries(process.env).filter(([key])=>allowed.includes(key))), ...homeBuildInputs(params)};
-  execFileSync(resolve(home,'node_modules/.bin/opennextjs-cloudflare'), ['build'], {
-    cwd:home,env:{ ...env, NODE_OPTIONS:'--max-old-space-size=5120', NEXT_TELEMETRY_DISABLED:'1', AP_HOME_STORAGE:'d1' },
-    stdio:'inherit',
-  });
+  // THE BUILD IS REUSED when nothing it reads has changed. A build is a function of the source and of its public
+  // inputs; bindings and the Worker's own settings are in the generated config, which only the deploy reads. So a
+  // step that adds a binding or a setting (the mailbox challenge) deploys the build already on disk: seconds, where
+  // a build is minutes. The stamp is written only after a build succeeds, beside the output it describes.
+  const stamp = resolve(home,'.open-next','.estate-build-stamp'), now = homeBuildStamp(homeBuildInputs(params));
+  if (now && existsSync(stamp) && existsSync(resolve(home,'.open-next','worker.js')) && readFileSync(stamp,'utf8')===now)
+    console.log('The Home build on disk is for this source and these inputs: deploying it without building again');
+  else {
+    rmSync(stamp,{force:true});
+    execFileSync(resolve(home,'node_modules/.bin/opennextjs-cloudflare'), ['build'], {
+      cwd:home,env:{ ...env, NODE_OPTIONS:'--max-old-space-size=5120', NEXT_TELEMETRY_DISABLED:'1', AP_HOME_STORAGE:'d1' },
+      stdio:'inherit',
+    });
+    if (now) writeFileSync(stamp,now);
+  }
   checkHomeConfig(JSON.parse(readFileSync(cfg,'utf8')),name);
   run(['deploy','--config',cfg,'--dry-run']);
   const output=run(['deploy','--config',cfg,'--name',name]);

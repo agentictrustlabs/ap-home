@@ -1531,7 +1531,10 @@ const steps: Record<string, Step> = {
         const { estateIssuerKeyId } = await import('../../apps/shared/src/estate-issuer-names.ts');
         const facets = [estateIssuerKeyId(id, 'es256-vc-jose'), estateIssuerKeyId(id, 'es256-sd-jwt')] as const;
         const shape = { estate: id, tenantId: id, facets, publicationKeyId: `issuer-publication:${facets[0].split(':').at(-1)}` };
-        const keys = publicationKeyWork(parsePublicationKeyState(cvm(publicationKeyCommands(TOWN.kms, shape).status)), {
+        // The control plane reads the same state in under a second; the node's own command (half a minute) is the
+        // way only where this machine has no control plane.
+        const issuerControl = controlOf();
+        const keys = publicationKeyWork(issuerControl ? controlPublicationState(issuerControl, id, [...facets, shape.publicationKeyId]) : parsePublicationKeyState(cvm(publicationKeyCommands(TOWN.kms, shape).status)), {
           ...shape, declared: { jose: st.keys[estateIssuerKeyName(id, 'es256-vc-jose')]!, sdJwt: st.keys[estateIssuerKeyName(id, 'es256-sd-jwt')]! },
         });
         if (!keys.revision || !keys.jose || !keys.sdJwt || new Set([keys.jose, keys.sdJwt, keys.revision]).size !== 3)
@@ -2299,8 +2302,14 @@ const steps: Record<string, Step> = {
         const work = read();
         for (const role of work.absent) {
           const c = callerPlan.find((x) => x.role === role)!;
-          if (control && !c.evidence) controlEnsure(control, c.tenant, { callers: [signerCallerSpec(c)] });
-          else cvm(commands.bind[role]);
+          // The control plane binds every caller, the one that must show issuance evidence included (faithkms
+          // ADR-0016). A key service older than that refuses the evidence field: that caller is then bound on the node.
+          let bound = false;
+          if (control) try { controlEnsure(control, c.tenant, { callers: [signerCallerSpec(c)] }); bound = true; } catch (e) { if (!c.evidence) throw e; console.log(`  ${c.subject}: the control plane did not bind it (${(e as Error).message.slice(0, 120)}); binding on the node`); }
+          if (!bound) cvm(commands.bind[role]);
+          // Read back, never assumed: a caller that must show evidence is bound that way or the step stops.
+          if (bound && c.evidence && !controlSignerState(control!, [c.tenant], []).callers.some((x) => x.tenant === c.tenant && x.subject === c.subject && x.evidence === true))
+            throw new Error(`the caller ${c.subject} is bound without the evidence requirement`);
         }
         if (work.absent.length && read().absent.length) throw new Error('the key service did not bind the signer\'s callers');
         // Each caller's token is minted in the caller's own tenant: the accreditor caller lives in the accreditors'

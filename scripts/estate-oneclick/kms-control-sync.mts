@@ -108,20 +108,20 @@ export function controlPublicationState(c: Control, tenant: string, purposes: re
 
 /** `parseSignerKmsState`'s shape, for the plan's tenants: their status, the pinned keys' purposes, every caller. */
 export function controlSignerState(c: Control, tenants: readonly string[], keyIds: readonly string[], send: ControlSend = controlSend) {
-  const out = { tenants: {} as Record<string, string>, keys: {} as Record<string, string>, callers: [] as { tenant: string; subject: string; status: string; operations?: string[]; purposes?: string[]; signing?: string[] }[] };
+  const out = { tenants: {} as Record<string, string>, keys: {} as Record<string, string>, callers: [] as { tenant: string; subject: string; status: string; operations?: string[]; purposes?: string[]; signing?: string[]; evidence?: boolean }[] };
   for (const id of new Set(tenants)) {
     const t = tenantOf(c, id, send);
     if (t.exists !== true) continue;
     out.tenants[id] = String(t.status);
     for (const k of list(t.keys)) if (keyIds.includes(k?.keyId)) out.keys[String(k.keyId)] = String(k.purpose);
-    for (const x of list(t.callers)) out.callers.push({ tenant: id, subject: String(x.subject), status: String(x.status), operations: x.operations, purposes: x.purposes, signing: x.signingPurposes });
+    for (const x of list(t.callers)) out.callers.push({ tenant: id, subject: String(x.subject), status: String(x.status), operations: x.operations, purposes: x.purposes, signing: x.signingPurposes, evidence: x.requireAuthorityEvidence === true });
   }
   return out;
 }
 
 /** Makes what is missing of these keys and callers in a tenant that exists, under the label it already has. What
  *  exists with other rights or another purpose is the service's refusal (409), never a change in place. */
-export function controlEnsure(c: Control, tenant: string, want: { keys?: { name: string; algorithm: 'SECP256K1' | 'P256'; purpose: string }[]; callers?: { subject: string; name: string; operations: string; purposes: string; audiences: string; protectionLevels: string; signingPurposes: string }[] }, send: ControlSend = controlSend) {
+export function controlEnsure(c: Control, tenant: string, want: { keys?: { name: string; algorithm: 'SECP256K1' | 'P256'; purpose: string }[]; callers?: { subject: string; name: string; operations: string; purposes: string; audiences: string; protectionLevels: string; signingPurposes: string; requireAuthorityEvidence?: boolean }[] }, send: ControlSend = controlSend) {
   const t = tenantOf(c, tenant, send);
   if (t.exists !== true) throw new Error(`the key service has no tenant ${tenant}`);
   const a = send(c, 'POST', '/control/v1/provision', { tenantId: tenant, name: t.name, keys: want.keys ?? [], callers: want.callers ?? [], tokens: [] });
