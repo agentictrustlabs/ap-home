@@ -239,8 +239,11 @@ export function homeBuildStamp(inputs: Settings, git:(args:string[])=>string = (
       .filter(p=>!/(^|\/)wrangler[^/]*\.(toml|json|jsonc)$/.test(p) && !p.includes('/estate-rules/'))
       .map(p=>{ try { const st=statSync(p); return p+':'+st.size+':'+st.mtimeMs; } catch { return p; } });
     // Each Worker's wrangler file carries the estates' sections, which the commissioning steps edit: no Home build reads them.
+    // The folders a Home build reads, as git names their content: a commit that changes only scripts or documents
+    // leaves a built Home (and the template) good.
+    const source = git(['rev-parse','HEAD:apps','HEAD:pnpm-lock.yaml','HEAD:package.json']).trim();
     const diff = git(['diff','HEAD','--','apps','packages','pnpm-lock.yaml',':(exclude,glob)**/wrangler*.toml',':(exclude,glob)**/wrangler*.json*']);
-    return createHash('sha256').update(JSON.stringify([git(['rev-parse','HEAD']).trim(),diff,untracked,inputs])).digest('hex');
+    return createHash('sha256').update(JSON.stringify([source,diff,untracked,inputs])).digest('hex');
   } catch { return null; }
 }
 
@@ -307,7 +310,7 @@ export function deployCloudflare(name: string, params: Settings) {
     }
   }
   checkHomeConfig(JSON.parse(readFileSync(cfg,'utf8')),name);
-  run(['deploy','--config',cfg,'--dry-run']);
+  // No dry run first: a deploy that Cloudflare refuses changes nothing, and the rehearsal bundled the Home a second time.
   const output=run(['deploy','--config',cfg,'--name',name]);
   console.log('Verified Home version '+checkHomeDeployment(name,output));
 }
