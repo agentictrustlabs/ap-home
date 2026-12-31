@@ -1531,7 +1531,10 @@ const steps: Record<string, Step> = {
         const { estateIssuerKeyId } = await import('../../apps/shared/src/estate-issuer-names.ts');
         const facets = [estateIssuerKeyId(id, 'es256-vc-jose'), estateIssuerKeyId(id, 'es256-sd-jwt')] as const;
         const shape = { estate: id, tenantId: id, facets, publicationKeyId: `issuer-publication:${facets[0].split(':').at(-1)}` };
-        const keys = publicationKeyWork(parsePublicationKeyState(cvm(publicationKeyCommands(TOWN.kms, shape).status)), {
+        // The control plane reads the same state in under a second; the node's own command (half a minute) is the
+        // way only where this machine has no control plane.
+        const issuerControl = controlOf();
+        const keys = publicationKeyWork(issuerControl ? controlPublicationState(issuerControl, id, [...facets, shape.publicationKeyId]) : parsePublicationKeyState(cvm(publicationKeyCommands(TOWN.kms, shape).status)), {
           ...shape, declared: { jose: st.keys[estateIssuerKeyName(id, 'es256-vc-jose')]!, sdJwt: st.keys[estateIssuerKeyName(id, 'es256-sd-jwt')]! },
         });
         if (!keys.revision || !keys.jose || !keys.sdJwt || new Set([keys.jose, keys.sdJwt, keys.revision]).size !== 3)
