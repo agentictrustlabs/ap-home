@@ -136,7 +136,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const env = envOf(wranglerArgs);
     const url = process.env.VAULT_URL ?? mcpUrlOf(readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8'), env);
     if (!url) { console.error(`vault preflight: no MCP_URL for ${env ? `--env ${env}` : 'the top-level env'} in wrangler.toml (set VAULT_URL)`); process.exit(1); }
-    const why = await vaultPreflight(url);
+    // A vault deployed seconds ago (a new estate's first build) can answer 404 or not at all until its address is
+    // live everywhere. Look again for half a minute before refusing; a vault without the door still fails every look.
+    let why = await vaultPreflight(url);
+    for (let i = 0; why && i < 10; i++) { await new Promise((r) => setTimeout(r, 3000)); why = await vaultPreflight(url); }
     if (why) { console.error(`vault preflight FAILED: ${why}. Not deploying.`); process.exit(1); }
     console.log(`vault preflight ok: ${url} serves ${CATALOG_DOOR}`);
   }

@@ -47,7 +47,7 @@ import { acceptExistingTenantLabel } from './kms.mts';
 import { deriveHomeVars, deriveVars, isTownBaseline, readDeclarations, townVarsFromDeployment, wranglerVars } from '../estate-shape.mts';
 import { accreditation } from './accredit.mts';
 import { loadTown, resolveTown } from './town.mts';
-import { controlOf } from './kms-control-sync.mts';
+import { controlEnsure, controlOf, controlPublicationState, controlSignerState } from './kms-control-sync.mts';
 import { estateProvisionRequest, provisionEstateSync } from './kms-control.mts';
 import { azArgs, readStatus, hostedVault, ensureHomeGate, ensureIssuanceApprover, ensureIssuerVault, ensureKeyVault, issuanceApproverNames, estateTenantLabel, reviewedLegacyTenantLabel, mintEstateToken, retryWhileBusy, withEgress, ISSUER_KEY_SUFFIXES, type AzRun, type CvmRun, type IssuerVault } from './kms.mts';
 import { facetValidFrom, issuerAgentOf, issuerOutcome, issuerWork, type FacetState } from './issuer.mts';
@@ -64,7 +64,7 @@ import { ESTATE_ISSUER_STEPS, ESTATE_ISSUER_STEP_EFFECTS, enrolOutcome, facetTyp
 import { membershipTrustFile, membershipTrustWorkerConfig, stageIssuerHost, stageIssuerRuntime, stageMembershipBindings } from './estate-membership.mts';
 import { ESTATE_ISSUANCE_STEPS, ESTATE_ISSUANCE_STEP_EFFECTS, ISSUANCE_CUSTODY, defaultMailboxAudience, issuanceRecordFile, issuanceWorkerConfigs, issuanceWorkerFiles, issuanceWorkerNames, listenerIssuerKeys, mailboxReceiptVars, mailboxWorkerConfig, emailCredentialDeclared, parseIssuanceRecord, stageServiceBinding, standingWork, stationAuthorityOf, stationCallerWindow, mailboxGatewayConfig, mailboxHomeDelta, typesExport, type EstateIssuanceRecord, type IssuanceFacts, type IssuanceTypeRow } from './estate-issuance-steps.mts';
 import type { OperatorIssuerPins } from './estate-issuer-steps.mts';
-import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
+import { DIRECT_CUSTODY, ESTATE_DIRECT_STEPS, ESTATE_DIRECT_STEP_EFFECTS, RELEASE_HOST_FILES, RELEASE_RECORD_FILE, SIGNER_SECRETS, keyServiceInstall, newReleaseRecord, parsePublicationKeyState, parseReleaseRecord, parseSignerKmsState, publicationKeyCommands, publicationKeyWork, releaseHostConfig, releaseRowOf, initialDirectRecord, routedRecord, sameReleaseSigner, withPublicationKeys, signerCallerCommands, signerCallerSpec, signerCallerPlan, signerCallerWork, signerConfigOf, signerNames, signerWorkerConfig, withReleaseRow, publicationKeyName, type ReleaseAuthority, type ReleaseSignerRecord } from './estate-direct-signing.mts';
 import { issuerHostConfigured, routeIssuerPublication } from './estate-membership.mts';
 import { routeAuthorityConfig } from './estate-issuance-steps.mts';
 import { rulesFileOf, splitRules } from '../lib/estate-rules.mts';
@@ -2207,10 +2207,14 @@ const steps: Record<string, Step> = {
         return { state: 'done', detail: 'planned: the revision key, its caller, and the three status keys in the operator\'s pins' };
       }
       if (!jose?.document.facet.publicKeyJwk || !sdJwt?.document.facet.publicKeyJwk) return { state: 'waiting', detail: 'the issuer is not declared yet: run the issuer step first (it makes and anchors the two issuing keys)' };
-      const read = () => publicationKeyWork(parsePublicationKeyState(cvm(commands.status)), { ...shape, declared: { jose: jose.akcsKeyId, sdJwt: sdJwt.akcsKeyId } });
+      // With the control plane the reads and the key come from the running service in under a second each; without
+      // it, one run-command per read and the temporary way out for the key (minutes).
+      const control = controlOf();
+      const read = () => publicationKeyWork(control ? controlPublicationState(control, shape.tenantId, [...facets, publicationKeyId]) : parsePublicationKeyState(cvm(commands.status)), { ...shape, declared: { jose: jose.akcsKeyId, sdJwt: sdJwt.akcsKeyId } });
       let keys = read();
       if (!keys.revision) {
-        withEgress(az, cvm, TOWN.kms, request.id, () => cvm(commands.create), ['issuer-publication']);
+        if (control) controlEnsure(control, shape.tenantId, { keys: [{ name: publicationKeyName(request.id), algorithm: 'P256', purpose: publicationKeyId }] });
+        else withEgress(az, cvm, TOWN.kms, request.id, () => cvm(commands.create), ['issuer-publication']);
         keys = read();
         if (!keys.revision) throw new Error(`the key service did not create ${publicationKeyName(request.id)}`);
       }
@@ -2218,8 +2222,8 @@ const steps: Record<string, Step> = {
       const callerPlan = signerCallerPlan({ estate: request.id, tenantId: shape.tenantId, facets, publicationKeyId });
       const revisionCaller = callerPlan.find((c) => c.role === 'revision')!;
       const callerCommands = signerCallerCommands(TOWN.kms, callerPlan, [keys.jose, keys.sdJwt, keys.revision]);
-      const callers = () => signerCallerWork(parseSignerKmsState(cvm(callerCommands.status)), callerPlan, { jose: keys.jose, sdJwt: keys.sdJwt, revision: keys.revision! }, { facets, publicationKeyId });
-      if (callers().absent.includes('revision')) { cvm(callerCommands.bind.revision!); if (callers().absent.includes('revision')) throw new Error('the key service did not bind the revision caller'); }
+      const callers = () => signerCallerWork(control ? controlSignerState(control, callerPlan.map((c) => c.tenant), [keys.jose, keys.sdJwt, keys.revision!]) : parseSignerKmsState(cvm(callerCommands.status)), callerPlan, { jose: keys.jose, sdJwt: keys.sdJwt, revision: keys.revision! }, { facets, publicationKeyId });
+      if (callers().absent.includes('revision')) { if (control) controlEnsure(control, revisionCaller.tenant, { callers: [signerCallerSpec(revisionCaller)] }); else cvm(callerCommands.bind.revision!); if (callers().absent.includes('revision')) throw new Error('the key service did not bind the revision caller'); }
       if (!custody()[DIRECT_CUSTODY.revision]) keepInCustody(DIRECT_CUSTODY.revision, mintToken(cvm, TOWN.kms, request.id, revisionCaller.subject), 'the signer Worker\'s caller at the key service: ES256_STATUS_REVISION_SHA256 only');
       const { issuerPublicJwks } = await import('../lib/vault-accounts.mts');
       const { revision } = await issuerPublicJwks({ ...rv, AKCS_TENANT_ID: shape.tenantId }, custody()[DIRECT_CUSTODY.revision]!, { revision: keys.revision });
@@ -2288,11 +2292,20 @@ const steps: Record<string, Step> = {
         would(`read the key service's status for the tenant ${operator.direct.tenantId}: the three status keys must be there under ${[...shape.facets, shape.publicationKeyId].join(', ')}`);
         for (const c of callerPlan) would(`bind the caller ${c.subject} in ${c.tenant}, if absent: ${c.signing} over ${c.purposes.join(', ')}${c.evidence ? ', evidence required' : ''}; then mint its token into the custody file (never printed)`);
       } else {
-        const read = () => signerCallerWork(parseSignerKmsState(cvm(commands.status)), callerPlan, keyIds, shape);
+        // The control plane reads the state and binds every caller it can state. A caller the key service must
+        // demand issuance evidence of (`issue`) is bound on the node: the control plane's request has no such field.
+        const control = controlOf();
+        const read = () => signerCallerWork(control ? controlSignerState(control, callerPlan.map((c) => c.tenant), Object.values(keyIds)) : parseSignerKmsState(cvm(commands.status)), callerPlan, keyIds, shape);
         const work = read();
-        for (const role of work.absent) cvm(commands.bind[role]);
+        for (const role of work.absent) {
+          const c = callerPlan.find((x) => x.role === role)!;
+          if (control && !c.evidence) controlEnsure(control, c.tenant, { callers: [signerCallerSpec(c)] });
+          else cvm(commands.bind[role]);
+        }
         if (work.absent.length && read().absent.length) throw new Error('the key service did not bind the signer\'s callers');
-        for (const c of callerPlan) if (!custody()[DIRECT_CUSTODY[c.role]]) keepInCustody(DIRECT_CUSTODY[c.role], mintToken(cvm, TOWN.kms, request.id, c.subject), `the signer Worker's caller at the key service: ${c.signing} only`);
+        // Each caller's token is minted in the caller's own tenant: the accreditor caller lives in the accreditors'
+        // tenant, not the estate's, and the control plane mints per tenant (the node's mint command never asked).
+        for (const c of callerPlan) if (!custody()[DIRECT_CUSTODY[c.role]]) keepInCustody(DIRECT_CUSTODY[c.role], mintToken(cvm, TOWN.kms, c.tenant, c.subject), `the signer Worker's caller at the key service: ${c.signing} only`);
       }
       // 3. The estate's row for the release signer. The operator installs the file and reloads the process: no deploy here.
       const { estateCredentialRowsAt } = await import('../../apps/agent-runtime/src/estate-credential-types.ts');
