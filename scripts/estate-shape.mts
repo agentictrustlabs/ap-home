@@ -65,6 +65,9 @@ export type EstateDeclaration = {
    *  declaration declare an absence and NEVER a clearing value — an absence holds its condition's blocker). */
   aims?: { absent?: Partial<Record<AimsAbsentInput, string>> };
   extras?: Record<string, string>;
+  /** The name people see in the Home and in its mail (sign-in codes, invitations), when it is not the estate's own
+   *  name. The estate's registered name does not change. */
+  brandName?: string;
   /** Studio workspaces registered as clients of this estate's Home: each one's name and its public delegate address.
    *  The Home's build is handed them as NEXT_PUBLIC_AP_WORKSPACES (apps/home/src/whitelabel/studio-workspaces.ts). */
   workspaces?: { name: string; delegate: string }[];
