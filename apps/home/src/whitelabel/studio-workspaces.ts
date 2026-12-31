@@ -13,9 +13,16 @@ export function studioWorkspaces(raw: string | undefined, home: string, runtime:
       !Array.isArray(registry.clients) || registry.clients.length > 64) return invalid();
   const used = new Set(existing.map(c => c.client_id));
   const keys = new Set<string>();
+  const sites = new Set<string>();
   return registry.clients.map((entry: unknown): RelyingApp => {
-    if (!entry || typeof entry !== 'object' || Object.keys(entry).sort().join(',') !== 'delegate,name') return invalid();
-    const { name, delegate } = entry as Record<string, unknown>;
+    const fields = entry && typeof entry === 'object' ? Object.keys(entry).sort().join(',') : '';
+    if (fields !== 'delegate,name' && fields !== 'delegate,name,site') return invalid();
+    const { name, delegate, site } = entry as Record<string, unknown>;
+    // `site`: a host of the operator's own where the workspace's page also answers (its Worker claims the domain).
+    // A host and nothing else: no scheme, port or path, never the Home's own host, never one another workspace has.
+    if (site !== undefined && (typeof site !== 'string' || site.length > 253 || !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(site) ||
+        'https://' + site === home || site.endsWith('.workers.dev') || sites.has(site))) return invalid();
+    if (typeof site === 'string') sites.add(site);
     if (typeof name !== 'string' || !/^[a-z][a-z0-9-]{1,29}[a-z0-9]$/.test(name) ||
         typeof delegate !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(delegate) || /^0x0{40}$/.test(delegate) ||
         keys.has(delegate.toLowerCase())) return invalid();
@@ -26,7 +33,7 @@ export function studioWorkspaces(raw: string | undefined, home: string, runtime:
     const worker = (app: string) => 'https://' + name + '-' + app + '-' + estate + '.' + account + '.workers.dev';
     return {
       client_id: id, name, delegate: delegate as `0x${string}`,
-      redirect_uris: [worker('web') + '/', 'http://127.0.0.1:8794/'],
+      redirect_uris: [...(typeof site === 'string' ? ['https://' + site + '/'] : []), worker('web') + '/', 'http://127.0.0.1:8794/'],
       home_api_bearer: ['related-orgs'], allowed_scopes: ['openid', 'agent'],
       allowed_delegation_templates: ['site-login', 'workspace-create', 'service-agent-wire'],
       serviceAgentConfig: { a2aBase: worker('a2a') },
