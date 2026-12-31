@@ -8,3 +8,8 @@
  */
 const asked = Number(process.env.CHAIN_POLL_MS);
 export const CHAIN_POLL_MS = Number.isSafeInteger(asked) && asked >= 100 && asked <= 60_000 ? asked : 250;
+
+// Every script that sets its polling from here sends to a town's chain: the receipt comes back with the send where
+// the town's gateway can do that (send-sync.mts).
+import { installSendSync } from './send-sync.mts';
+installSendSync();
