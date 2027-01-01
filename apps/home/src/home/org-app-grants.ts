@@ -55,7 +55,7 @@ export async function orgReadGrantRows(
       kind: 'app',
       holder: String(wire.delegate).toLowerCase(),
       ...(app?.name ? { holderName: `${app.name} workspace` } : clientId ? { holderName: clientId } : {}),
-      what: `reads this organization's ${resources} record in place (read only)${app?.name ? ` — how ${app.name} lists it` : ''}${revoked === null ? ' · the chain could not be asked whether it is revoked' : ''}`,
+      what: `${cfg?.ops?.some((o) => o !== 'read') ? `keeps this organization's ${resources} records here, in its own vault (${[...new Set(cfg.ops)].join(', ')})` : `reads this organization's ${resources} record in place (read only)`}${app?.name && !cfg?.ops?.some((o) => o !== 'read') ? ` — how ${app.name} lists it` : ''}${revoked === null ? ' · the chain could not be asked whether it is revoked' : ''}`,
       digest,
       ...(typeof link.createdAt === 'number' ? { issuedAt: new Date(link.createdAt).toISOString() } : {}),
       revoked: revoked === true,

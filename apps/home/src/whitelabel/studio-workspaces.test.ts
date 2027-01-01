@@ -29,3 +29,11 @@ it.each(['https://teams.example', 'teams.example/x', 'teams.example:8443', 'home
 it('refuses one site for two workspaces', () => {
   expect(()=>read({ ...profile, clients:[{ ...client, site:'teams.example' }, { name:'second', delegate:'0x' + '2'.repeat(40), site:'teams.example' }] })).toThrow(/registration/);
 });
+it('a workspace that names its domain is granted that record family, and only that, by organizations created from its page', () => {
+  const [app] = read({ ...profile, clients:[{ ...client, domain:'rideteam' }] });
+  expect(app.org_read_grant).toEqual({ delegate: client.delegate, server:'demo-mcp', resources:['vault:rideteam.*'], ops:['read','write','delete'] });
+  expect(read(profile)[0]).not.toHaveProperty('org_read_grant');
+});
+it.each(['ride-team', 'Ride', 'ab', 'vault:*', '*'])('refuses the domain %s', domain => {
+  expect(()=>read({ ...profile, clients:[{ ...client, domain }] })).toThrow(/registration/);
+});

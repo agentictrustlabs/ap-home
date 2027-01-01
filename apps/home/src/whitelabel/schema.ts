@@ -50,6 +50,11 @@ export interface RelyingApp {
     delegate: `0x${string}`;
     server: string;
     resources: string[];
+    /** What the grant allows on those records. Absent: read only, as every such grant was. Naming `write` or
+     *  `delete` makes the organization's vault the place the app KEEPS that record family (a workspace that serves
+     *  many organizations and holds none of their records). Naming ops also permits `delegate` to be the client's
+     *  own `delegate`, which is sound only when that key belongs to this one client. Review hardest. */
+    ops?: readonly ('read' | 'write' | 'delete')[];
   };
   /** OPTIONAL — spec 341 §4.3b / 412: a per-app READ GRANT minted at connect. A scoped, revocable delegation from the
    *  person to the interactions service SA naming these record families (`vault:impact-profile`, say), stored on the

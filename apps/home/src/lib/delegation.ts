@@ -1055,7 +1055,7 @@ export const ORG_READ_GRANT_VALIDITY_SECONDS = 365 * 24 * 60 * 60;
 export function buildApprovedOrgReadDelegation(
   orgSA: Address,
   delegate: Address,
-  scope: { server: string; resources: readonly string[] },
+  scope: { server: string; resources: readonly string[]; ops?: readonly ('read' | 'write' | 'delete')[] },
   validitySeconds = ORG_READ_GRANT_VALIDITY_SECONDS,
 ): { delegation: Delegation; digest: Hex } {
   const validUntil = Math.floor(Date.now() / 1000) + validitySeconds;
@@ -1065,7 +1065,8 @@ export function buildApprovedOrgReadDelegation(
   const caveats: Caveat[] = [
     buildCaveat(CONTRACTS.timestampEnforcer, encodeTimestampTerms(0, validUntil)),
     buildCaveat(CONTRACTS.valueEnforcer, encodeValueTerms(0n)),
-    buildVaultRecordScopeCaveat([{ server: scope.server, resources: [...scope.resources], ops: ['read'] }]),
+    // Read only unless the client's registration names more (`org_read_grant.ops`).
+    buildVaultRecordScopeCaveat([{ server: scope.server, resources: [...scope.resources], ops: scope.ops?.length ? [...new Set(scope.ops)] : ['read'] }]),
   ];
   const d: Delegation = { delegator: orgSA, delegate, authority: ROOT_AUTHORITY, caveats, salt, signature: '0x' };
   const digest = hashDelegation(d, CHAIN_ID, CONTRACTS.delegationManager);
@@ -1078,7 +1079,7 @@ export function buildApprovedOrgReadDelegation(
 export async function issueOrgReadDelegation(
   orgSA: Address,
   delegate: Address,
-  scope: { server: string; resources: readonly string[] },
+  scope: { server: string; resources: readonly string[]; ops?: readonly ('read' | 'write' | 'delete')[] },
   signHash: SignHash,
   validitySeconds = ORG_READ_GRANT_VALIDITY_SECONDS,
 ): Promise<Delegation> {

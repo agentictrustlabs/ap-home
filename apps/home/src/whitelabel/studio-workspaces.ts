@@ -1,7 +1,7 @@
 // The estate operator configures public client data at deployment. Never accept client grants from a URL or a workspace.
 import type { RelyingApp } from './schema';
 
-export function studioWorkspaces(raw: string | undefined, home: string, runtime: string, chain: string, existing: readonly RelyingApp[]): RelyingApp[] {
+export function studioWorkspaces(raw: string | undefined, home: string, runtime: string, chain: string, existing: readonly RelyingApp[], server = 'demo-mcp'): RelyingApp[] {
   if (!raw?.trim()) return [];
   const host = /^([a-z][a-z0-9-]{1,30})-runtime\.([a-z0-9-]+)\.workers\.dev$/.exec(runtime);
   const invalid = () => { throw Error('Invalid estate workspace registration. Check NEXT_PUBLIC_AP_WORKSPACES against the Home and runtime.'); };
@@ -16,8 +16,11 @@ export function studioWorkspaces(raw: string | undefined, home: string, runtime:
   const sites = new Set<string>();
   return registry.clients.map((entry: unknown): RelyingApp => {
     const fields = entry && typeof entry === 'object' ? Object.keys(entry).sort().join(',') : '';
-    if (fields !== 'delegate,name' && fields !== 'delegate,name,site') return invalid();
-    const { name, delegate, site } = entry as Record<string, unknown>;
+    if (!['delegate,name', 'delegate,name,site', 'delegate,domain,name', 'delegate,domain,name,site'].includes(fields)) return invalid();
+    const { name, delegate, site, domain } = entry as Record<string, unknown>;
+    // `domain`: the workspace keeps its records in the vault of each organization it serves. An organization created
+    // from its page grants this workspace's own key that one record family, and nothing else in its vault.
+    if (domain !== undefined && (typeof domain !== 'string' || !/^[a-z]{3,40}$/.test(domain))) return invalid();
     // `site`: a host of the operator's own where the workspace's page also answers (its Worker claims the domain).
     // A host and nothing else: no scheme, port or path, never the Home's own host, never one another workspace has.
     if (site !== undefined && (typeof site !== 'string' || site.length > 253 || !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(site) ||
@@ -36,10 +39,12 @@ export function studioWorkspaces(raw: string | undefined, home: string, runtime:
       redirect_uris: [...(typeof site === 'string' ? ['https://' + site + '/'] : []), worker('web') + '/', 'http://127.0.0.1:8794/'],
       home_api_bearer: ['related-orgs'], allowed_scopes: ['openid', 'agent'],
       // org-create: a workspace that serves many organizations (one team site for many teams) asks the Home to
-      // create each one for its founder, who becomes its steward. It grants the workspace nothing over the new
-      // organization's records; that is a separate, signed grant.
+      // create each one for its founder, who becomes its steward. Over the new organization's records the workspace
+      // gets only what `org_read_grant` below names, and only when the estate declared a `domain` for it.
       allowed_delegation_templates: ['site-login', 'workspace-create', 'org-create', 'service-agent-wire'],
       serviceAgentConfig: { a2aBase: worker('a2a') },
+      // The delegate is this workspace's own key (no two workspaces share one, checked above), so it may hold the grant.
+      ...(typeof domain === 'string' ? { org_read_grant: { delegate: delegate as `0x${string}`, server, resources: ['vault:' + domain + '.*'], ops: ['read', 'write', 'delete'] as const } } : {}),
     };
   });
 }
