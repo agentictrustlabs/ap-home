@@ -8662,8 +8662,8 @@ export function harnessDeps(env: Env, audit: AuditSink, opts: { executionCtx?: E
     const agent = String(r.body.agent ?? '').toLowerCase();
     return /^0x[0-9a-f]{40}$/.test(agent) ? (agent as Address) : null;
   };
-  deps.deliverEmailInvitation = async ({ org, email, memberAccessDelegation, relationshipOffer, session }) => {
-    const r = await homeCall('/connect/org-invite/email', session, { org, email, memberAccessDelegation, ...(relationshipOffer ? { relationshipOffer } : {}) });
+  deps.deliverEmailInvitation = async ({ org, email, memberAccessDelegation, relationshipOffer, returnUrl, app, session }) => {
+    const r = await homeCall('/connect/org-invite/email', session, { org, email, memberAccessDelegation, ...(relationshipOffer ? { relationshipOffer } : {}), ...(returnUrl ? { returnUrl } : {}), ...(app ? { app } : {}) });
     if (r.status >= 200 && r.status < 300 && r.body.ok !== false) return { ok: true, ...(r.body.delivery ? { delivery: String(r.body.delivery) } : {}) };
     return { ok: false, error: String(r.body.error ?? `the Home refused the invitation (${r.status})`) };
   };

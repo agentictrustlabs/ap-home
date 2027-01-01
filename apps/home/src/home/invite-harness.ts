@@ -38,6 +38,10 @@ export async function inviteThroughHarness(input: {
   /** Household invitations (spec 368): kinship + household role, carried onto the membership. */
   kin?: string;
   role?: string;
+  /** An app's invitation: where the invitee continues after joining, and that app's client id. The Home refuses a
+   *  return address that is not on an origin registered for an app. */
+  returnUrl?: string;
+  app?: string;
   session: { token: string };
   signHash: SignHash;
   /** Shows the person every digest the one signature co-approves (with its words) and answers whether to go on.
@@ -47,7 +51,7 @@ export async function inviteThroughHarness(input: {
   const { org, invitee, session, signHash } = input;
   // Household facets (spec 368): how the invitee is related, carried on the invitation and the membership.
   const facets = { ...(input.kin ? { kin: input.kin } : {}), ...(input.role ? { role: input.role } : {}) };
-  const plan = { steps: [{ toolId: 'organization.membership.invite', args: { org: org.toLowerCase(), invitee: invitee.toLowerCase(), ...facets } }] };
+  const plan = { steps: [{ toolId: 'organization.membership.invite', args: { org: org.toLowerCase(), invitee: invitee.toLowerCase(), ...facets, ...(input.returnUrl ? { returnUrl: input.returnUrl } : {}), ...(input.app ? { app: input.app } : {}) } }] };
   const message = `invite ${invitee.toLowerCase()} to ${org.toLowerCase()}`;
 
   // Turn 1 — deterministic entry, no mandate: authority_required carrying BOTH digests.
