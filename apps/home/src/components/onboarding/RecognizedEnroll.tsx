@@ -1203,6 +1203,13 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
         {enroll.template === 'org-create' && relyingApp?.partnerProgram && (
           <p className="onboarding-sub">You will steward this organization. {appName} will list its name and your account on its private partner roster.</p>
         )}
+        {enroll.template === 'org-create' && relyingApp?.org_read_grant?.ops?.some((o) => o !== 'read') && (
+          <p className="onboarding-sub">
+            {appName} will keep this organization’s {relyingApp.org_read_grant.resources.map((r) => r.replace(/^vault:/, '').replace(/[.:]?\*$/, '')).join(', ')} records
+            in the organization’s own vault, and may read, add, change and remove them there. It can reach nothing else of the organization’s.
+            You can withdraw this at any time under the organization’s grants.
+          </p>
+        )}
         {enroll.template === 'org-create' && enroll.registryEntry && relyingApp?.missionRegistryConfig && (
           <p className="onboarding-sub">
             Then it is listed in {appName}’s mission registry: you sign the covenant as yourself, and the organization signs its own entry — one year, renewable, revocable.
