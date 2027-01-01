@@ -22,6 +22,8 @@ function ownTownPortal(): string[] {
 
 /** The estate's brand, per deployment (NEXT_PUBLIC_BRAND_NAME): "Faithnet" on faithnet.me, "Hopenet" on the hopenet estate. */
 const BRAND_NAME = process.env.NEXT_PUBLIC_BRAND_NAME || 'Faithnet';
+/** What this estate calls the people it serves, wherever the Home names them (NEXT_PUBLIC_BRAND_COMMUNITY). */
+const BRAND_COMMUNITY = process.env.NEXT_PUBLIC_BRAND_COMMUNITY || 'missional community';
 
 /**
  * The relying origins a deployment adds to a client's registry, newest shape first.
@@ -112,8 +114,8 @@ const faithImpact: WhiteLabelConfig = {
     // Deployment-configurable (NEXT_PUBLIC_BRAND_*) so the SAME code brands per estate — "Faithnet" on faithnet.me,
     // "Hopenet" on the hopenet estate (impact-agent.me) — without a code change. "Impact" is retired as a brand (2026-11-11).
     name: BRAND_NAME,
-    community: process.env.NEXT_PUBLIC_BRAND_COMMUNITY || 'missional community',
-    tagline: process.env.NEXT_PUBLIC_BRAND_TAGLINE || 'Your home in the missional community',
+    community: BRAND_COMMUNITY,
+    tagline: process.env.NEXT_PUBLIC_BRAND_TAGLINE || `Your home in the ${BRAND_COMMUNITY}`,
   },
   // Domains stay sourced from lib/domain.ts (the ADR-0021 single source of hostnames).
   domains: { connect: CONNECT_DOMAIN, a2a: A2A_DOMAIN, nameParent: AGENT_NAME_PARENT },
@@ -1453,7 +1455,7 @@ const faithImpact: WhiteLabelConfig = {
   // step. The caveats themselves are contract-enforced (spec 230); this is presentational.
   delegationTemplates: {
     'site-login': {
-      canDo: ['Sign in as you in the missional community', 'Read your community profile'],
+      canDo: [`Sign in as you in the ${BRAND_COMMUNITY}`, 'Read your community profile'],
       cannotDo: ['Move your funds', 'Add new sign-in methods', 'Change your recovery'],
       expiryDays: 365,
     },
@@ -1639,7 +1641,7 @@ const faithImpact: WhiteLabelConfig = {
     // stay in your vault; JP holds the permission, not a copy of your data.
     'jp-data-access': {
       canDo: [
-        'Sign in as you in the missional community',
+        `Sign in as you in the ${BRAND_COMMUNITY}`,
         'Read your profile + adoption records from your vault',
         'Record your MOU, adoption, and program updates into your vault, on your behalf',
       ],
@@ -1657,7 +1659,7 @@ const faithImpact: WhiteLabelConfig = {
     // Arrival into your home.
     arrivalTitle: `Welcome to your ${BRAND_NAME} Community Home`,
     arrivalBody:
-      "A place of your own in the missional community — where you oversee what you help lead, manage what you steward, and protect what's entrusted to you.",
+      `A place of your own in the ${BRAND_COMMUNITY} — where you oversee what you help lead, manage what you steward, and protect what's entrusted to you.`,
     overviewTitle: "Here's how you'll get set up",
     // ① Secure your home (passkey + found it). The passkey path has two device gestures: create the
     // key (portalStepCreateCta) then approve the setup with it (portalStepCta). Spec 255 — distinct
@@ -1673,8 +1675,8 @@ const faithImpact: WhiteLabelConfig = {
     portalKeyCreatedReceiptBody: "This device now holds a key that proves it's you. Nothing left this device.",
     // ② Register your name (rides with ①).
     communityStepTitle: 'Register your name',
-    communityStepValue: 'Your name in the missional community — so the community and its apps can find you.',
-    communityStepReceipt: "You're registered as {name} — the missional community can find you",
+    communityStepValue: `Your name in the ${BRAND_COMMUNITY} — so the community and its apps can find you.`,
+    communityStepReceipt: `You're registered as {name} — the ${BRAND_COMMUNITY} can find you`,
     // ③ Give an app permission to your resources.
     authorizeStepTitle: 'Allow {app}?',
     authorizeStepValue: 'A specific, revocable permission for {app} to act for you. You decide what it can touch — and can take it back anytime.',

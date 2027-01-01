@@ -541,7 +541,7 @@ export function OnboardingJourney({
       { id: 'register', title: c.communityStepTitle, body: c.communityStepValue, status: 'pending' },
       ...(hasApp
         ? [{ id: 'permit', title: fmt(c.authorizeStepTitle, { app: appName }), body: fmt(c.authorizeStepValue, { app: appName }), status: 'pending' as const }]
-        : [{ id: 'later', title: 'Give apps permission later', body: `From your home you can give missional community apps permission anytime.`, status: 'pending' as const }]),
+        : [{ id: 'later', title: 'Give apps permission later', body: `From your home you can give ${community} apps permission anytime.`, status: 'pending' as const }]),
     ];
     return (
       <Frame>
