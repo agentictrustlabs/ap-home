@@ -841,7 +841,7 @@ export async function createOrganization(
       // can create it, and select-existing is where every pre-existing org picks it up.
       const orgReadCfg = getClient(opts.requestedBy ?? '')?.org_read_grant;
       let orgReadGrant: ReturnType<typeof buildApprovedOrgReadDelegation> | undefined;
-      if (orgReadCfg && orgReadCfg.delegate.toLowerCase() !== delegate.toLowerCase()) {
+      if (orgReadCfg && (orgReadCfg.ops?.length || orgReadCfg.delegate.toLowerCase() !== delegate.toLowerCase())) {
         orgReadGrant = buildApprovedOrgReadDelegation(org, orgReadCfg.delegate as Address, orgReadCfg);
         digests.push(orgReadGrant.digest);
       }

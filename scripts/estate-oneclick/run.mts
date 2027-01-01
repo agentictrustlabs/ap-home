@@ -1348,7 +1348,7 @@ const steps: Record<string, Step> = {
         // runbook §5 ⚠ — every other default is the first estate's; this one strands a person on sign-out if left.
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',
         // Studio workspaces registered with this Home (`ap-studio workspace launch --step register`): public data only.
-        ...(d.workspaces?.length ? { NEXT_PUBLIC_AP_WORKSPACES: JSON.stringify({ estate: request.id, chain: TOWN.chain.id, home, clients: d.workspaces.map((w) => ({ name: w.name, delegate: w.delegate, ...(w.site ? { site: w.site } : {}) })) }) } : {}),
+        ...(d.workspaces?.length ? { NEXT_PUBLIC_AP_WORKSPACES: JSON.stringify({ estate: request.id, chain: TOWN.chain.id, home, clients: d.workspaces.map((w) => ({ name: w.name, delegate: w.delegate, ...(w.site ? { site: w.site } : {}), ...(w.domain ? { domain: w.domain } : {}) })) }) } : {}),
         // Ring 0 spec 469 §4 — the runtime and the Home answer for people's own web addresses together, or neither does.
         ...(d.extras?.AGENT_WEB_ZONE ? { NEXT_PUBLIC_AGENT_WEB_ZONE: d.extras.AGENT_WEB_ZONE } : {}),
         ...signInBuildInputs(cloudHome, request.id, d.homeHost, TOWN.chain.id),

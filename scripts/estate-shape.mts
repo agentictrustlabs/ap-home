@@ -70,7 +70,7 @@ export type EstateDeclaration = {
   brandName?: string;
   /** Studio workspaces registered as clients of this estate's Home: each one's name and its public delegate address.
    *  The Home's build is handed them as NEXT_PUBLIC_AP_WORKSPACES (apps/home/src/whitelabel/studio-workspaces.ts). */
-  workspaces?: { name: string; delegate: string }[];
+  workspaces?: { name: string; delegate: string; site?: string; domain?: string }[];
   /** Where each Worker answers when the estate has NO zone of its own (the one-click estate, on workers.dev hosts):
    *  there is no `mcp.<zone>` or `edge.<zone>` to derive, so the builder records the four hosts it deployed to. */
   hosts?: { runtime: string; vault: string; edge: string; homeMcp: string };

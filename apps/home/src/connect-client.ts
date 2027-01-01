@@ -1544,7 +1544,7 @@ export async function createChildAgentForSite(
   // refusal to grant to the shared registry delegate. See buildApprovedOrgReadDelegation.
   const orgReadCfg = getClient(cOpts.requestedBy ?? '')?.org_read_grant;
   let orgReadGrant: ReturnType<typeof buildApprovedOrgReadDelegation> | undefined;
-  if (orgReadCfg && orgReadCfg.delegate.toLowerCase() !== delegateSA.toLowerCase()) {
+  if (orgReadCfg && (orgReadCfg.ops?.length || orgReadCfg.delegate.toLowerCase() !== delegateSA.toLowerCase())) {
     orgReadGrant = buildApprovedOrgReadDelegation(childAgent, orgReadCfg.delegate as Address, orgReadCfg);
     approveCalls.push(buildApproveHashCall(orgReadGrant.digest, childAgent));
   }
@@ -2456,7 +2456,7 @@ export async function createOrganizationWithGoogle(
   // prompts). Best-effort like the naming write: a failed mint is re-run at the next select-existing.
   let readGrantDelegation: DelegationWire | undefined;
   const orgReadCfg = getClient(requestedBy)?.org_read_grant;
-  if (orgReadCfg && orgReadCfg.delegate.toLowerCase() !== delegate.toLowerCase()) {
+  if (orgReadCfg && (orgReadCfg.ops?.length || orgReadCfg.delegate.toLowerCase() !== delegate.toLowerCase())) {
     try {
       readGrantDelegation = toWire(
         await issueOrgReadDelegation(childAgent, orgReadCfg.delegate as Address, orgReadCfg, googleSignHash(childAgent, sessionToken)),
