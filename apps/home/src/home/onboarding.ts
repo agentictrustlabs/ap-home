@@ -808,7 +808,7 @@ export async function createOrganization(
         step: 1,
         total: 3,
         label: 'Connecting the organization…',
-        hint: 'One approval — Gather27 never holds its keys.',
+        hint: 'One approval — the app never holds its keys.',
       });
       const signHash = await signHashFor(via, org, auth);
       if (resumeStudio) {
@@ -945,7 +945,7 @@ export async function createOrganization(
   // the org): zero prompts on the KMS family; best-effort — the steward-gated Enable button on the
   // channels page remains the recovery path.
   try {
-    say?.({ step: 3, total: 5, label: 'Opening its private records…', hint: 'The listing will live here — Gather27 only gets a read grant.' });
+    say?.({ step: 3, total: 5, label: 'Opening its private records…', hint: 'Its records live here, in its own vault.' });
     const bound = await activateVaultIfNeeded(x.childAgent, via, auth, 'caller');
     if (!bound.ok) throw new Error(bound.error);
     const stewardship = x.stewardshipDelegation;

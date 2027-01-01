@@ -10,7 +10,7 @@ it('derives exact origins, a unique audience and only the required templates', (
     serviceAgentConfig:{a2aBase:'https://fr-pilot-a2a-fr-estate-10.operator.workers.dev'},
     redirect_uris:['https://fr-pilot-web-fr-estate-10.operator.workers.dev/', 'http://127.0.0.1:8794/'],
     home_api_bearer:['related-orgs'], allowed_scopes:['openid','agent'],
-    allowed_delegation_templates:['site-login','workspace-create','service-agent-wire'] }]);
+    allowed_delegation_templates:['site-login','workspace-create','org-create','service-agent-wire'] }]);
 });
 it.each([{ home:'https://other.example' }, { estate:'other' }, { chain:1 }, { clients:[client,client] },
   { clients:[{...client,name:'a.example'}] }, {clients:[{...client,delegate:'0x'+'0'.repeat(40)}]},

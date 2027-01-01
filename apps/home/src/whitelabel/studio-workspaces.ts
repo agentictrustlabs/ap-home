@@ -35,7 +35,10 @@ export function studioWorkspaces(raw: string | undefined, home: string, runtime:
       client_id: id, name, delegate: delegate as `0x${string}`,
       redirect_uris: [...(typeof site === 'string' ? ['https://' + site + '/'] : []), worker('web') + '/', 'http://127.0.0.1:8794/'],
       home_api_bearer: ['related-orgs'], allowed_scopes: ['openid', 'agent'],
-      allowed_delegation_templates: ['site-login', 'workspace-create', 'service-agent-wire'],
+      // org-create: a workspace that serves many organizations (one team site for many teams) asks the Home to
+      // create each one for its founder, who becomes its steward. It grants the workspace nothing over the new
+      // organization's records; that is a separate, signed grant.
+      allowed_delegation_templates: ['site-login', 'workspace-create', 'org-create', 'service-agent-wire'],
       serviceAgentConfig: { a2aBase: worker('a2a') },
     };
   });
