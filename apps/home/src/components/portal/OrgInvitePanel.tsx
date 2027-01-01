@@ -165,7 +165,7 @@ export function OrgInvitePanel({ org }: { org: string }) {
       // the one-prompt ceremony, and delivers the link by mail from the organization as the act's effect.
       const via = resolveVia(profile?.credential, session.via);
       const sign = await signHashFor(via, communityId as Address, { token: session.token });
-      const out = await inviteThroughHarness({ org: communityId as Address, invitee: addr, session: { token: session.token }, signHash: sign });
+      const out = await inviteThroughHarness({ org: communityId as Address, invitee: addr, session: { token: session.token }, signHash: sign, ...(dest.returnUrl ? { returnUrl: dest.returnUrl } : {}), ...(dest.app ? { app: dest.app } : {}) });
       if (!out.ok) throw new Error(out.error);
       const d = out.emailDelivery;
       setNote((!d ? `Invited — the agent did not report the email delivery.` : !d.ok ? `The invitation was recorded, but the email did not go: ${d.error ?? 'delivery failed'}.` : d.delivery === 'logged'

@@ -457,6 +457,8 @@ export const INVITE_TOOL: ToolSpec = {
       invitee: { type: 'string', description: 'The person to invite, as the ask names them (a name, a typed name, or an address)' },
       kin: { type: 'string', description: 'Household only — how the invitee is related to the household\'s founder: spouse | child | parent | sibling | a word of your own' },
       role: { type: 'string', description: 'Household only — member (default) | guardian | dependent' },
+      returnUrl: { type: 'string', description: 'Email invitations only — where the invitee continues after joining. The Home refuses any address that is not on an origin registered for an app.' },
+      app: { type: 'string', description: 'Email invitations only — the client id of the app the invitee returns to.' },
     },
     required: ['org', 'invitee'],
   },
@@ -1336,7 +1338,7 @@ export interface HarnessDeps {
   predictAgentForEmail?: (input: { org: Address; email: string; session: string }) => Promise<Address | null>;
   /** WHAT FOLLOWS an email invitation (spec 360): the invitation record in the org's vault and the link,
    *  delivered by mail from the organization. Never the act itself — the grant is the act. */
-  deliverEmailInvitation?: (input: { org: Address; email: string; memberAccessDelegation: unknown; /** Spec 410 §8 — the organization's side of the membership credential, for the invitee to countersign. */ relationshipOffer?: unknown; session: string }) => Promise<{ ok: boolean; delivery?: string; error?: string }>;
+  deliverEmailInvitation?: (input: { org: Address; email: string; memberAccessDelegation: unknown; /** Spec 410 §8 — the organization's side of the membership credential, for the invitee to countersign. */ relationshipOffer?: unknown; /** Where the invitee continues after joining, and the app it belongs to. The Home validates both. */ returnUrl?: string; app?: string; session: string }) => Promise<{ ok: boolean; delivery?: string; error?: string }>;
   /**
    * Spec 366 R1 — ASK THE SUBJECT'S OWN AGENT. A step about another agent (an organization's roster,
    * asked at a person's agent) is sent to that agent's harness as the same step, with the asker's own
@@ -2150,7 +2152,7 @@ export function inviteInvoker(env: HarnessEnv, presented: MandatePresentation, p
         // mail from the organization (spec 360 — an effect never fails the act; it is reported).
         const inviteeEmail = typeof args.inviteeEmail === 'string' ? args.inviteeEmail : undefined;
         const delivered = inviteeEmail && deps?.deliverEmailInvitation && session
-          ? await deps.deliverEmailInvitation({ org, email: inviteeEmail, memberAccessDelegation: approvedWire, ...(relationshipOffer ? { relationshipOffer } : {}), session }).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
+          ? await deps.deliverEmailInvitation({ org, email: inviteeEmail, memberAccessDelegation: approvedWire, ...(relationshipOffer ? { relationshipOffer } : {}), ...(typeof args.returnUrl === 'string' && args.returnUrl ? { returnUrl: args.returnUrl } : {}), ...(typeof args.app === 'string' && args.app ? { app: args.app } : {}), session }).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
           : undefined;
         return { org, invitee, memberAccessDelegation: approvedWire, grantDigest, invited: true, approvedHash: true, ...(inviteeEmail ? {} : { told: await tell(org, invitee) }), ...(facets ? { facets } : {}), ...(relationshipOffer ? { relationshipOffer } : {}), ...offerNote, ...(inviteeEmail ? { inviteeEmail, emailDelivery: delivered ?? { ok: false, error: 'email delivery is not wired on this agent' } } : {}) };
       }
