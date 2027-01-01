@@ -68,6 +68,9 @@ export type EstateDeclaration = {
   /** The name people see in the Home and in its mail (sign-in codes, invitations), when it is not the estate's own
    *  name. The estate's registered name does not change. */
   brandName?: string;
+  /** What the Home calls the people this estate serves ("Sign in as you in the …"), and its one-line tagline. */
+  brandCommunity?: string;
+  brandTagline?: string;
   /** Studio workspaces registered as clients of this estate's Home: each one's name and its public delegate address.
    *  The Home's build is handed them as NEXT_PUBLIC_AP_WORKSPACES (apps/home/src/whitelabel/studio-workspaces.ts). */
   workspaces?: { name: string; delegate: string; site?: string; domain?: string }[];
