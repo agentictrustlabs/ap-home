@@ -7,6 +7,7 @@
 // The ticket carries the label, the owner, the payer, the price and the DOMAIN (as a hash) — never the email. The
 // chain enforces the ticket; the gate decides nothing about authority, only whether this Home vouches for the claim.
 import { claimRefusal } from '../_lib/commons-claim';
+import { domainRefusal, domainRule, labelFormRefusal } from './name-check';
 import { commonsPriceOf } from '../_lib/commons-price';
 import { CLAIM_TICKET_TYPES, claimTicketDomain, priceOf, toCoinUnits, namehash, validateTypedClaim, type ClaimTicketV1, type DerivedTypeRecord } from '@agenticprimitives/agent-naming';
 import { AgentNamingClient } from '../../src/lib/rooted-naming';
@@ -37,75 +38,10 @@ async function readOwnerType(env: { RPC_URL?: string }, owner: Address): Promise
   } catch { return null; }
 }
 
-const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 const TICKET_TTL_S = 15 * 60;
-/** The endings a label is checked against (spec 431 §3 — the owner's choice: .com and .org). */
-const PROTECTING_TLDS = ['com', 'org'] as const;
-
-/** Does `host` exist in DNS (A, AAAA, MX or NS)? A public fact, read over DNS-over-HTTPS. `null` = could not ask. */
-export async function dnsExists(host: string, fetchFn: typeof fetch = fetch): Promise<boolean | null> {
-  try {
-    for (const type of ['A', 'AAAA', 'MX', 'NS']) {
-      const r = await fetchFn(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`, { headers: { accept: 'application/dns-json' } });
-      if (!r.ok) return null;
-      const b = (await r.json()) as { Status?: number; Answer?: unknown[] };
-      if (b.Status === 0 && Array.isArray(b.Answer) && b.Answer.length > 0) return true;
-    }
-    return false;
-  } catch { return null; }
-}
-
-/**
- * Which domain rule this Home applies (`NAMING_DOMAIN_RULE`; the owner's choice, 2026-12-21):
- *   - `exact` (the default): a name need not exist in DNS, but the name itself (`maya.me`) must NOT be a registered
- *     internet domain — unless its holder's `_ens.<name> TXT "a=<owner>"` names the owner (the ENS format).
- *   - `label`: the earlier rule — `<label>.com` / `<label>.org` existing needs a verified email at that domain.
- *   - `off`: no DNS check at all.
- */
-export type DomainRule = 'exact' | 'label' | 'off';
-export const domainRule = (env: { NAMING_DOMAIN_RULE?: string } | undefined): DomainRule => {
-  const v = (env?.NAMING_DOMAIN_RULE ?? '').trim().toLowerCase();
-  return v === 'label' || v === 'off' ? v : 'exact';
-};
-
-/** Does `_ens.<name>` carry `a=<owner>`? The domain holder's proof, ENS's format. `null` = could not ask. */
-export async function dnsProves(name: string, owner: string, fetchFn: typeof fetch = fetch): Promise<boolean | null> {
-  try {
-    const r = await fetchFn(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent('_ens.' + name)}&type=TXT`, { headers: { accept: 'application/dns-json' } });
-    if (!r.ok) return null;
-    const b = (await r.json()) as { Answer?: { type?: number; data?: string }[] };
-    const want = 'a=' + owner.toLowerCase();
-    return (b.Answer ?? []).some((a) => a.type === 16 && String(a.data ?? '').replace(/"/g, '').split(/\s+/).some((kv) => kv.toLowerCase() === want));
-  } catch { return null; }
-}
-
-/** The `exact` rule's answer for `name` (and, when known, the owner who would hold it). Never "free" when DNS could not be asked. */
-export async function exactDomainCheck(name: string, owner: string | null, fetchFn: typeof fetch = fetch): Promise<{ registered: boolean; proven: boolean; unknown: boolean }> {
-  const exists = await dnsExists(name, fetchFn);
-  if (exists === null) return { registered: false, proven: false, unknown: true };
-  if (!exists) return { registered: false, proven: false, unknown: false };
-  const proven = owner ? await dnsProves(name, owner, fetchFn) : false;
-  return { registered: true, proven: proven === true, unknown: proven === null };
-}
-
-/** The refusal a registered internet domain gets under the `exact` rule. */
-export const domainTakenBody = (name: string, owner: string | null) => ({
-  error: 'domain_registered', name,
-  detail: `${name} is a registered internet domain, so it can't be claimed here without its holder's proof.` +
-    (owner ? ` The holder adds  _ens.${name}  TXT  "a=${owner}"  and claims again` : '') + ' — or choose another name.',
-});
-
-/** The domain that protects `label`, if any: the first of `<label>.com`, `<label>.org` that exists. */
-export async function protectingDomain(label: string, fetchFn: typeof fetch = fetch): Promise<{ domain: string | null; unknown: boolean }> {
-  let unknown = false;
-  for (const tld of PROTECTING_TLDS) {
-    const host = `${label}.${tld}`;
-    const r = await dnsExists(host, fetchFn);
-    if (r === true) return { domain: host, unknown: false };
-    if (r === null) unknown = true;
-  }
-  return { domain: null, unknown };
-}
+// The label's form and the domain rule are the naming service's own (name-check.ts), which the public check runs too:
+// what a ticket is refused for here, `GET /connect/name-check` says beforehand. Re-exported for this file's callers.
+export { dnsExists, dnsProves, domainRule, domainTakenBody, exactDomainCheck, protectingDomain, type DomainRule } from './name-check';
 
 /** `nathan@mail.ibm.com` is at `ibm.com`; `nathan@ibm.com.evil` is not. */
 export const emailAtDomain = (email: string, domain: string): boolean => {
@@ -153,7 +89,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     chainId = svc.coin.commonsChainId;
     payer = svc.coin.desk;
   }
-  if (!LABEL_RE.test(label) || label.length < 3) return json({ error: 'bad_label', detail: 'A label is three or more of a–z, 0–9 and hyphens, not at the ends.' }, 400);
+  const badLabel = labelFormRefusal(label);
+  if (badLabel) return json({ error: badLabel.error, detail: badLabel.detail }, badLabel.status);
   const subregistry = subregistries[tld] as Address | undefined;
   if (!Object.hasOwn(subregistries, tld) || !subregistry) return json({ error: 'not_priced', detail: `.${tld} is not a purchased ending on this chain.` }, 400);
   if (!/^0x[0-9a-f]{40}$/.test(owner) || !/^0x[0-9a-f]{40}$/.test(payer)) return json({ error: 'bad_party' }, 400);
@@ -174,7 +111,8 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     claim: body.desk === true && !childPreview ? claimRefusal({ owner, tld, subregistry, commonsChainId: chainId, chainId: CHAIN_ID, localRpc }) : null,
     type: childPreview ? null : readOwnerType({ RPC_URL: localRpc }, owner),
     price: body.desk === true ? commonsPriceOf({ subregistry, label, commonsChainId: chainId, chainId: CHAIN_ID, localRpc }) : null,
-    domain: rule === 'exact' ? exactDomainCheck(name, owner) : null,
+    // The domain rule, as the public check runs it (name-check.ts `domainRefusal`): the holder's proof counts for this owner.
+    domain: domainRefusal({ label, tld, owner, rule }),
   };
   for (const answer of Object.values(asked)) answer?.catch(() => undefined); // each is awaited, and its failure met, where it is judged
   const yours = await sessionCustodies(env as never, v.session, token, resolveOrigin(request, env), owner);
@@ -232,14 +170,10 @@ export const onRequestPost = async ({ request, env }: FnContext): Promise<Respon
     const p = demoPersonaFor(env, person);
     return !!p && p.handle.toLowerCase() === label && owner === person;
   })();
-  // The domain rule.
-  if (rule === 'exact' && !ownHandle) {
-    const x = (await asked.domain)!;
-    if (x.unknown) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.' }, 503);
-    if (x.registered && !x.proven) return json(domainTakenBody(`${label}.${tld}`, owner), 403);
-  }
-  const { domain, unknown } = ownHandle || rule !== 'label' ? { domain: null, unknown: false } : await protectingDomain(label);
-  if (unknown && !domain) return json({ error: 'dns_unavailable', detail: 'The domain check could not run just now; try again in a moment.' }, 503);
+  // The domain rule. Under `label` its refusal names the domain a verified email answers; every other refusal stands.
+  const ruled = ownHandle ? null : await asked.domain;
+  if (ruled && !ruled.domain) return json({ error: ruled.error, detail: ruled.detail, ...(ruled.name ? { name: ruled.name } : {}) }, ruled.status);
+  const domain = ruled?.domain ?? null;
   if (domain) {
     const email = (body.email ?? '').trim();
     if (!email) return json({ error: 'domain_protected', domain, detail: `${label} is a domain. To claim ${label}.${tld} you need a verified email at ${domain} on this Home.`, need: 'email' }, 402);

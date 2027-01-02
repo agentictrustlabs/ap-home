@@ -16,6 +16,7 @@ import { BusyButton } from '../../../src/components/shared/BusyButton';
 import { isPricedTld } from '../../../src/lib/naming-price';
 import { CONNECT_DOMAIN, NEW_PERSON_TLD, nameLabel } from '../../../src/lib/domain';
 import { approveNameRequest, approveNameView, nameTakenReturnUrl, namingReturnUrl } from '../../../src/lib/naming-return';
+import { approveNameState, fetchNameCheck, type NameCheck } from '../../../src/lib/name-check';
 import { whitelabel } from '../../../src/whitelabel/config';
 
 const OK = 'OK, make this my name', SETTING = 'Setting your name…';
@@ -37,30 +38,35 @@ function ApproveName() {
   useEffect(() => { heading.current?.focus(); }, [view]);
 
   const [state, setState] = useState<PlainNameState>('checking');
+  // The naming service's whole answer for this name and this person (`/connect/name-check`): OK waits for its yes.
+  const [check, setCheck] = useState<NameCheck | null>(null);
+  const onDeskState = useCallback((s: PlainNameState, c?: NameCheck) => { setState(s); if (c) setCheck(c); }, []);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [going, setGoing] = useState(false);
   const back = useCallback((name: string) => { if (!request) return; setGoing(true); window.location.assign(namingReturnUrl(request.returnTo, nameLabel(name))); }, [request]);
 
-  // A name claimed on this chain: is it free? (`/connect/name-info`, the lookup the sign-in screen makes.)
+  // A name claimed on this chain: the same check, asked here (the name desk's component asks it itself).
   const local = view === 'confirm' && route === 'local';
   const label = request?.label ?? '';
+  const [asked, setAsked] = useState(0);
   useEffect(() => {
     if (!local || !label) return;
     let live = true;
     setState('checking');
-    void fetch(`/connect/name-info?name=${encodeURIComponent(label)}`).then((r) => r.json()).then(
-      (info: { exists?: boolean }) => { if (live) setState(info.exists === false ? 'free' : info.exists === true ? 'taken' : 'unknown'); },
-      () => { if (live) setState('unknown'); });
+    void fetchNameCheck(label, agentAddress).then((c) => { if (live) { setCheck(c); setState(approveNameState(c)); } });
     return () => { live = false; };
-  }, [local, label]);
+  }, [local, label, agentAddress, asked]);
   const claimLocal = async () => {
     if (!agentAddress || busy || state !== 'free') return;
     setBusy(true); setError('');
     try {
       const r = await claimPersonName(agentAddress as Address, via, session?.token ?? null, label);
-      if (r.ok) back(r.name); else setError(r.error);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+      if (r.ok) { back(r.name); return; }
+      // Refused after a yes: the naming service's sentence for it now, never the claim's raw text.
+      setError('That did not work, and nothing was changed.');
+      setAsked((n) => n + 1);
+    } catch { setError('That did not work, and nothing was changed.'); }
     finally { setBusy(false); }
   };
 
@@ -107,23 +113,24 @@ function ApproveName() {
       <p style={{ fontSize: '1.5rem', fontWeight: 700, overflowWrap: 'anywhere', margin: '0 0 .2rem' }}>{request.label}</p>
       <p style={{ margin: '0 0 1rem', overflowWrap: 'anywhere' }}>Your address will be <strong>{address}</strong></p>
       {!taken && <p>This is permanent: it cannot be changed later, and anyone can see it.</p>}
-      {taken && <p role="alert"><strong>{request.label}</strong> is taken or not allowed. Nothing was changed.</p>}
+      {taken && <p role="alert">{check && !check.claimable ? check.message : `${request.label} can't be used as a name here. Choose another name.`}</p>}
       {going && <p role="status">Your name is set. Taking you back to {request.appName}…</p>}
       {!going && route === 'commons' && agentAddress && (
         <EstatePaysName owner={agentAddress as Address} via={via} token={session?.token ?? null} tld={NEW_PERSON_TLD} label={request.label} available={false}
-          onDone={back} plain={{ ok: OK, busy: SETTING, onState: setState }} />
+          onDone={back} plain={{ ok: OK, busy: SETTING, onState: onDeskState }} />
       )}
+      {!going && !local && state === 'unknown' && <p role="alert">{check?.message ?? 'We could not check this name just now. Try again in a moment.'}</p>}
       {!going && local && !taken && (
         <div>
           {state === 'checking' && <p role="status">Checking…</p>}
-          {state === 'unknown' && <p role="alert">We could not check this name just now. Try again in a moment.</p>}
+          {state === 'unknown' && <><p role="alert">{check?.message ?? 'We could not check this name just now. Try again in a moment.'}</p><p><button type="button" className="btn-ghost" onClick={() => setAsked((n) => n + 1)}>Check again</button></p></>}
           <BusyButton className="btn-primary" busy={busy} busyLabel={SETTING} disabled={state !== 'free' || busy} onClick={() => void claimLocal()}>{OK}</BusyButton>
           {error && <p role="alert" style={{ marginTop: '.6rem' }}>{error} You can try again.</p>}
         </div>
       )}
       {!settling && (
         <div style={row}>
-          {(taken || state === 'stopped') && <button type="button" className={taken ? 'btn-primary' : 'btn-ghost'} onClick={() => window.location.assign(nameTakenReturnUrl(request.returnTo, request.label))}>Choose another name</button>}
+          {(taken || state === 'stopped') && <button type="button" className={taken ? 'btn-primary' : 'btn-ghost'} onClick={() => window.location.assign(nameTakenReturnUrl(request.returnTo, request.label, check && !check.claimable ? check.reason : null))}>Choose another name</button>}
           {cancel}
         </div>
       )}
