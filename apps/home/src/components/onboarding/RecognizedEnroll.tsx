@@ -43,7 +43,7 @@ import { createManagedAgent, derivePasskeySa, fetchProfile, listManagedAgents, r
 import { readSsoCookie, setSsoCookie, clearSsoCookie } from '../../lib/sso-cookie';
 import { endRecognition } from '../../lib/home-recognition';
 import { askRemembered } from './remembered';
-import { addedLines, consentLinesFor, isRememberedTemplate, termsFor } from '../../lib/consent-terms';
+import { addedLines, consentLinesFor, isRememberedTemplate, selfVaultScopeFor, termsFor, withSelfVaultConsent } from '../../lib/consent-terms';
 import { nameLabel, subdomainHandle, personalAuthOrigin, SKILLS_REGISTRY_ORIGIN } from '../../lib/domain';
 import { approveWorkspacePlaybook } from '../../home/workspace-playbook';
 import { recordConnectedApp } from '../../lib/connected-apps';
@@ -957,7 +957,8 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
           payment = coinMandateLeg(relyingApp, treasuryAddr) ?? undefined;
         }
         // spec 345 — a self-vault grant rides this SAME plain sign-in when the client declares one.
-        const selfVaultScope = whitelabel.relyingApps.find((a) => a.client_id === enroll.aud)?.self_vault_grant;
+        // Only the ceremony whose sheet said so (consent-terms.ts `selfVaultScopeFor`): the plain sign-in.
+        const selfVaultScope = selfVaultScopeFor(whitelabel.relyingApps.find((a) => a.client_id === enroll.aud), enroll.template);
         lapCeremony('template leg done');
         const invitation = enroll.template === 'workspace-member-invite' && enroll.grantOrg && enroll.member
           ? { workspace: enroll.grantOrg, member: enroll.member } : undefined;
@@ -1188,7 +1189,7 @@ export function RecognizedEnroll({ api, reviewSession, onUnrecognized }: { api: 
   const coinTpl = plainSignIn ? withCurrencyConsent(baseTpl, relyingApp, appName) : baseTpl;
   // Spec 445 §4 — what the sheet says is what is stored: for a sign-in that can be remembered, the lines come from the terms.
   const terms = relyingApp && isRememberedTemplate(enroll.template) ? termsFor(relyingApp, enroll.template) : null;
-  const tpl = terms ? consentLinesFor(coinTpl, terms) : coinTpl;
+  const tpl = withSelfVaultConsent(terms ? consentLinesFor(coinTpl, terms) : coinTpl, relyingApp, enroll.template);
   const creatingPartner = enroll.template === 'org-create' && !!relyingApp?.partnerProgram && !!enroll.orgBase && !enroll.existingOrg;
   const newLines = askingMore && terms ? addedLines(coinTpl, askingMore, terms) : [];
   return (

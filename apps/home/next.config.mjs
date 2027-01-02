@@ -2,7 +2,7 @@ import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalWindowHeaders } from './src/lib/approval-window-headers.mjs';
-import { agentWebRewrites } from './src/lib/agent-web-rewrites.mjs';
+import { agentWebRewrites, personPageRewrites } from './src/lib/agent-web-rewrites.mjs';
 
 /** @type {import('next').NextConfig} */
 const DEMO_A2A_URL = process.env.DEMO_A2A_URL || 'https://demo-a2a-production.richardpedersen3.workers.dev';
@@ -109,7 +109,10 @@ const nextConfig = {
   // production deployments MUST set `DEMO_A2A_URL` explicitly. The fallback is
   // retained only for solo-dev convenience and is not part of the deployment surface.
   async rewrites() {
-    return [
+    // A person's public page answers at "/" of their own host, where the Home's own page would otherwise win: it is
+    // the one rule that must be read before the files. No build input ⇒ no rule, and the plain list Next always had.
+    const personPages = personPageRewrites(process.env.NEXT_PUBLIC_CONNECT_DOMAIN, process.env.NEXT_PUBLIC_PERSON_PAGES_CLIENT);
+    const afterFiles = [
       ...agentWebRewrites(process.env.NEXT_PUBLIC_AGENT_WEB_ZONE),
       // spec 288 §6 — MCP DATA through the edge when required (matched BEFORE the general /a2a rule). The edge
       // matches `/mcp/*` → demo-a2a; the assertion binds the same path demo-a2a verifies.
@@ -126,6 +129,7 @@ const nextConfig = {
       // spec 278 P5 — vault-key ceremony → demo-mcp (server-side proxy; dodges CORS on /bind). NOT a data read.
       { source: '/mcp-bind/:path*', destination: `${DEMO_MCP_URL}/:path*` },
     ];
+    return personPages.length ? { beforeFiles: personPages, afterFiles, fallback: [] } : afterFiles;
   },
   async redirects() {
     // "Contacts" is called "Friends" now. `/contacts` stays a door so an app's one-question window

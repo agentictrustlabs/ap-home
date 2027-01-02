@@ -2,11 +2,12 @@
 // Home shows only that act; if the person must sign in first, the sign-in says what it is for and brings them back
 // here afterwards (Google returns to `/`, so the request is remembered across that trip).
 import { whitelabel } from '../whitelabel/config';
+import { namingAppRequest } from './naming-return';
 
 export interface AppRequest {
   /** A friend act, a profile change the app proposed (`/profile-update?p=…&from=<app>`), or the inviter's half of an
    *  email invitation the app just sent (`/friend-invitation?t=…&from=<app>`). */
-  act: 'add' | 'remove' | 'profile' | 'invitation' | 'membership' | 'household' | 'steward' | 'wallet-record' | 'networking' | 'credential-review';
+  act: 'add' | 'remove' | 'profile' | 'invitation' | 'membership' | 'household' | 'steward' | 'wallet-record' | 'networking' | 'credential-review' | 'naming';
   /** How the app named the friend, when it did. */
   name: string | null;
   from: string;
@@ -22,6 +23,8 @@ export function appRequestOf(loc: Pick<Location, 'pathname' | 'search'> = window
   if (networkEnabled && loc.pathname === '/approve-networking' && loc.search === '?app=saltexchange') {
     return { act: 'networking', name: null, from: 'saltexchange' };
   }
+  // Sent by a registered app to choose a public name, with a way back (`/naming?app=&return=&suggest=`).
+  if (loc.pathname === '/naming') { const asked = namingAppRequest(loc.search, whitelabel.relyingApps); return asked ? { act: 'naming', name: null, from: asked.clientId } : null; }
   const q = new URLSearchParams(loc.search);
   const from = q.get('from');
   if (loc.pathname === '/credential-review' && from && whitelabel.relyingApps.some(c => c.client_id === from && c.credentialReview))
@@ -51,7 +54,7 @@ export function takeAppRequestReturn(): string | null {
     const to = sessionStorage.getItem(RETURN_KEY);
     sessionStorage.removeItem(RETURN_KEY);
     if (networkEnabled && to === NETWORK_APPROVAL_PATH) return to;
-    return to && (to.startsWith('/credential-review?') || to.startsWith('/wallet-record?') || to.startsWith('/friends?') || to.startsWith('/contacts?') || to.startsWith('/profile-update?') || to.startsWith('/friend-invitation?') || to.startsWith('/organization-invitation?') || to.startsWith('/household-setup?') || to.startsWith('/household-steward-invitation?')) ? to : null;
+    return to && (to.startsWith('/credential-review?') || to.startsWith('/wallet-record?') || to.startsWith('/friends?') || to.startsWith('/contacts?') || to.startsWith('/profile-update?') || to.startsWith('/friend-invitation?') || to.startsWith('/organization-invitation?') || to.startsWith('/household-setup?') || to.startsWith('/household-steward-invitation?') || to.startsWith('/naming?')) ? to : null;
   } catch {
     return null;
   }
