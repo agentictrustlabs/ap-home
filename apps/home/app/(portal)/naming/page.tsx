@@ -6,7 +6,7 @@
 // public directory lookup by necessity (ADR-0040 amendment). Owner-signed, gasless — one custody prompt.
 // Styling uses the shared inline theme (src/components/portal/theme.ts) — same amber tokens as the
 // rest of the portal.
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useSession } from '../../../src/context/session';
 import { SectionShell } from '../../../src/components/portal/SectionShell';
@@ -23,6 +23,8 @@ import { setConnectionInfo, resolveCredential, claimName, fetchProfile } from '.
 import { notifyAgentsChanged } from '../../../src/components/portal/ManagedAgents';
 import { signHashFor, resolveVia, type Via } from '../../../src/home/onboarding';
 import { nameLabel, CONNECT_DOMAIN, NEW_PERSON_TLD } from '../../../src/lib/domain';
+import { namingAppRequest, namingReturnUrl } from '../../../src/lib/naming-return';
+import { whitelabel } from '../../../src/whitelabel/config';
 import type { Address } from '@agenticprimitives/types';
 import type { ConnectionKind } from '@agenticprimitives/agent-naming';
 import { cardSty, btnSty, btnPrimarySty, mono, mutedText, errorText, inputSty, badgeStyle, modalOverlaySty, shortAddr } from '../../../src/components/portal/theme';
@@ -57,7 +59,13 @@ function NamingPageInner() {
   // ap-town spec 430 N2 — sent here by the town's naming service with a label to claim and a way back.
   const handoff = useTownHandoff();
   const ret = useTownReturn();
-  const editing = useSearchParams()?.get('name') ?? null;
+  const params = useSearchParams();
+  const editing = params?.get('name') ?? null;
+  // A registered app sent the person here to be named (`?app=&return=&suggest=`, src/lib/naming-return.ts). Anything
+  // that does not check out is no request, and the page is what it always was.
+  const search = params?.toString() ?? '';
+  const appRequest = useMemo(() => namingAppRequest(search, whitelabel.relyingApps), [search]);
+  const suggested = handoff?.label ?? (appRequest?.suggest || undefined);
   const [handoffClaimed, setHandoffClaimed] = useState<string | null>(null);
   // Resolve the SIGNING credential from the profile's credential kind (not the cookie's defaulted via):
   // a Google/YouVersion session's credential is `oidc` → KMS signing, NOT a (nonexistent) passkey.
@@ -116,16 +124,32 @@ function NamingPageInner() {
     >
       {handoff && <TownHandoffNote handoff={handoff} claimed={handoffClaimed} kind="person" />}
       {!handoff && editing && <TownDoneNote ret={ret} name={editing} />}
+      {/* The way back to the app that asked: once the person holds a name, whether claimed just now or long ago. */}
+      {appRequest && !handoff && (() => {
+        const held = agentName ?? handoffClaimed;
+        return held ? (
+          <div style={{ ...cardSty, marginBottom: '1.1rem', borderColor: 'var(--color-sage-500, #059669)' }} role="status">
+            <p style={{ fontSize: '.9rem', marginTop: 0 }}>
+              Your public name is <strong style={mono as React.CSSProperties}>{nameLabel(held)}</strong>. {appRequest.appName} can use it now.
+            </p>
+            <a href={namingReturnUrl(appRequest.returnTo, nameLabel(held))} style={{ ...btnPrimarySty, display: 'inline-block', textDecoration: 'none' }}>Back to {appRequest.appName}</a>
+          </div>
+        ) : (
+          <p style={{ fontSize: '.86rem', ...mutedText, marginTop: 0 }}>
+            {appRequest.appName} asked you to choose a public name. When you have one, a link here takes you back.
+          </p>
+        );
+      })()}
 
       {/* Nameless → named (spec 257/280): claim a name, and everything below becomes available. */}
       {isNameless && agentAddress && (
         route === 'checking' || route === 'unavailable' ? <NameRouteNotice route={route} />
         : route === 'commons' ? <CommonsNameCard owner={agentAddress} via={memberVia} token={session?.token ?? null}
-            tld={NEW_PERSON_TLD} initialLabel={handoff?.label} onDone={onNamed} />
+            tld={NEW_PERSON_TLD} initialLabel={suggested} onDone={onNamed} />
         : isPricedTld(NEW_PERSON_TLD) ? <PurchaseNameCard owner={agentAddress} kind="person" via={memberVia}
-            token={session?.token ?? null} tld={NEW_PERSON_TLD} initialLabel={handoff?.label} initialAbout={handoff?.about} onDone={onNamed} />
+            token={session?.token ?? null} tld={NEW_PERSON_TLD} initialLabel={suggested} initialAbout={handoff?.about} onDone={onNamed} />
         : <ClaimNameCard agent={agentAddress} via={memberVia} token={session?.token ?? null}
-            initialLabel={handoff?.label} onNamed={onNamed} />
+            initialLabel={suggested} onNamed={onNamed} />
       )}
 
       {/* This page is about THIS agent's name. The roster of every named agent you steward used to live

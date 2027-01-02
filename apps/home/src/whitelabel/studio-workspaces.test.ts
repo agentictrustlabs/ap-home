@@ -37,3 +37,26 @@ it('a workspace that names its domain is granted that record family, and only th
 it.each(['ride-team', 'Ride', 'ab', 'vault:*', '*'])('refuses the domain %s', domain => {
   expect(()=>read({ ...profile, clients:[{ ...client, domain }] })).toThrow(/registration/);
 });
+it('a workspace that lists person records is granted exactly those types in each person’s own vault, under its own key', () => {
+  const [app] = read({ ...profile, clients:[{ ...client, domain:'rideteam', personRecords:['rider', 'story'] }] });
+  expect(app.self_vault_grant).toEqual({ server:'demo-mcp', resources:['vault:rideteam.rider', 'vault:rideteam.story'], ops:['read','write','delete'], delegate: client.delegate });
+  expect(app.standingGrant).toBe('with-self-vault');
+  expect(app).not.toHaveProperty('personRecords');
+});
+it('person records are opt-in: a workspace that lists none registers exactly as before', () => {
+  for (const entry of [client, { ...client, domain:'rideteam' }, { ...client, domain:'rideteam', site:'teams.example' }]) {
+    const [app] = read({ ...profile, clients:[entry] });
+    expect(app).not.toHaveProperty('self_vault_grant');
+    expect(app).not.toHaveProperty('standingGrant');
+  }
+  const [withDomain] = read({ ...profile, clients:[{ ...client, domain:'rideteam' }] });
+  const [opted] = read({ ...profile, clients:[{ ...client, domain:'rideteam', personRecords:['rider'] }] });
+  const { self_vault_grant, standingGrant, ...rest } = opted;
+  expect(rest).toEqual(withDomain);
+});
+it.each([[], ['*'], ['rider.*'], ['Rider'], ['ab'], ['rider', 'rider'], 'rider', Array(9).fill(0).map((_, i) => 'rider' + 'abcdefghi'[i])])('refuses the person records %j', personRecords => {
+  expect(()=>read({ ...profile, clients:[{ ...client, domain:'rideteam', personRecords }] })).toThrow(/registration/);
+});
+it('refuses person records without a domain', () => {
+  expect(()=>read({ ...profile, clients:[{ ...client, personRecords:['rider'] }] })).toThrow(/registration/);
+});

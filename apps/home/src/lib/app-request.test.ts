@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { appRequestOf, rememberAppRequest, takeAppRequestReturn } from './app-request';
+import { whitelabel } from '../whitelabel/config';
+const whitelabelApp = () => whitelabel.relyingApps.find((a) => a.redirect_uris.length > 0)!;
 
 describe('an app\'s one request', () => {
   it('is a friend act on Contacts named by an app, with the friend as the app named them', () => {
@@ -92,5 +94,26 @@ describe('Salt Exchange Networking approval', () => {
       vi.unstubAllEnvs();
       vi.resetModules();
     }
+  });
+});
+
+describe('an app asking a person to choose a public name', () => {
+  const app = whitelabelApp();
+  const search = '?' + new URLSearchParams({ app: app.client_id, return: app.redirect_uris[0]!, suggest: 'sam-rider' });
+  it('is a request only from a registered app with one of its own return addresses', () => {
+    expect(appRequestOf({ pathname: '/naming', search })).toEqual({ act: 'naming', name: null, from: app.client_id });
+    expect(appRequestOf({ pathname: '/naming', search: '' })).toBeNull();
+    expect(appRequestOf({ pathname: '/naming', search: '?' + new URLSearchParams({ app: app.client_id, return: 'https://elsewhere.example/' }) })).toBeNull();
+    expect(appRequestOf({ pathname: '/naming', search: '?' + new URLSearchParams({ app: 'no-such-app', return: app.redirect_uris[0]! }) })).toBeNull();
+  });
+  it('comes back with its parameters after a sign-in that returned to the front door', () => {
+    const data = new Map<string, string>();
+    vi.stubGlobal('window', { location: { pathname: '/naming', search, hash: '' } });
+    vi.stubGlobal('sessionStorage', { setItem: (k: string, v: string) => data.set(k, v), getItem: (k: string) => data.get(k), removeItem: (k: string) => data.delete(k) });
+    try {
+      rememberAppRequest();
+      expect(takeAppRequestReturn()).toBe('/naming' + search);
+      expect(takeAppRequestReturn()).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
   });
 });
