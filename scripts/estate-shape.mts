@@ -75,8 +75,9 @@ export type EstateDeclaration = {
    *  The Home's build is handed them as NEXT_PUBLIC_AP_WORKSPACES (apps/home/src/whitelabel/studio-workspaces.ts). */
   /** `personRecords`: record types of the workspace's `domain` it keeps in each PERSON's own vault, under a grant the
    *  person gives at sign-in. `personPages`: this workspace's people have a public page at `<label>.<homeHost>`; one
-   *  workspace at most (the Home's build is handed its client id as NEXT_PUBLIC_PERSON_PAGES_CLIENT). */
-  workspaces?: { name: string; delegate: string; site?: string; domain?: string; personRecords?: string[]; personPages?: boolean }[];
+   *  workspace at most (the Home's build is handed its client id as NEXT_PUBLIC_PERSON_PAGES_CLIENT). `profileName`:
+   *  the workspace is told the name the person goes by at sign-in, and the sign-in sheet says so. */
+  workspaces?: { name: string; delegate: string; site?: string; domain?: string; personRecords?: string[]; personPages?: boolean; profileName?: boolean }[];
   /** Where each Worker answers when the estate has NO zone of its own (the one-click estate, on workers.dev hosts):
    *  there is no `mcp.<zone>` or `edge.<zone>` to derive, so the builder records the four hosts it deployed to. */
   hosts?: { runtime: string; vault: string; edge: string; homeMcp: string };

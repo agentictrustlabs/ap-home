@@ -1349,7 +1349,7 @@ const steps: Record<string, Step> = {
         // runbook §5 ⚠ — every other default is the first estate's; this one strands a person on sign-out if left.
         NEXT_PUBLIC_LOGOUT_RP_APPS: 'none',
         // Studio workspaces registered with this Home (`ap-studio workspace launch --step register`): public data only.
-        ...(d.workspaces?.length ? { NEXT_PUBLIC_AP_WORKSPACES: JSON.stringify({ estate: request.id, chain: TOWN.chain.id, home, clients: d.workspaces.map((w) => ({ name: w.name, delegate: w.delegate, ...(w.site ? { site: w.site } : {}), ...(w.domain ? { domain: w.domain } : {}), ...(w.personRecords?.length ? { personRecords: w.personRecords } : {}) })) }) } : {}),
+        ...(d.workspaces?.length ? { NEXT_PUBLIC_AP_WORKSPACES: JSON.stringify({ estate: request.id, chain: TOWN.chain.id, home, clients: d.workspaces.map((w) => ({ name: w.name, delegate: w.delegate, ...(w.site ? { site: w.site } : {}), ...(w.domain ? { domain: w.domain } : {}), ...(w.personRecords?.length ? { personRecords: w.personRecords } : {}), ...(w.profileName === true ? { profileName: true } : {}) })) }) } : {}),
         // The one workspace whose people have a public page at `<label>.<homeHost>` (apps/home/server/person-page.ts). More than one: none.
         ...((pages) => (pages.length === 1 ? { NEXT_PUBLIC_PERSON_PAGES_CLIENT: `ws-${request.id}-${pages[0]!.name}` } : {}))((d.workspaces ?? []).filter((w) => w.personPages === true)),
         // Ring 0 spec 469 §4 — the runtime and the Home answer for people's own web addresses together, or neither does.

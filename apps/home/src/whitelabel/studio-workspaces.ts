@@ -16,9 +16,14 @@ export function studioWorkspaces(raw: string | undefined, home: string, runtime:
   const sites = new Set<string>();
   return registry.clients.map((entry: unknown): RelyingApp => {
     const fields = entry && typeof entry === 'object' ? Object.keys(entry).sort().join(',') : '';
-    if (!['delegate,name', 'delegate,name,site', 'delegate,domain,name', 'delegate,domain,name,site',
-      'delegate,domain,name,personRecords', 'delegate,domain,name,personRecords,site'].includes(fields)) return invalid();
-    const { name, delegate, site, domain, personRecords } = entry as Record<string, unknown>;
+    // The key sets an entry may have. `profileName` may join any of them; nothing else may.
+    const shapes = ['delegate,name', 'delegate,name,site', 'delegate,domain,name', 'delegate,domain,name,site',
+      'delegate,domain,name,personRecords', 'delegate,domain,name,personRecords,site'];
+    if (![...shapes, ...shapes.map(k => [...k.split(','), 'profileName'].sort().join(','))].includes(fields)) return invalid();
+    const { name, delegate, site, domain, personRecords, profileName } = entry as Record<string, unknown>;
+    // `profileName`: the workspace is told the name the person goes by (their profile name) at sign-in, and the sheet
+    // says so. Only `true` opts in; a workspace without it is told nothing but the account and its handle.
+    if (profileName !== undefined && profileName !== true) return invalid();
     // `domain`: the workspace keeps its records in the vault of each organization it serves. An organization created
     // from its page grants this workspace's own key that one record family, and nothing else in its vault.
     if (domain !== undefined && (typeof domain !== 'string' || !/^[a-z]{3,40}$/.test(domain))) return invalid();
@@ -43,7 +48,7 @@ export function studioWorkspaces(raw: string | undefined, home: string, runtime:
     return {
       client_id: id, name, delegate: delegate as `0x${string}`,
       redirect_uris: [...(typeof site === 'string' ? ['https://' + site + '/'] : []), worker('web') + '/', 'http://127.0.0.1:8794/'],
-      home_api_bearer: ['related-orgs'], allowed_scopes: ['openid', 'agent'],
+      home_api_bearer: ['related-orgs'], allowed_scopes: ['openid', 'agent', ...(profileName === true ? ['profile'] : [])],
       // org-create: a workspace that serves many organizations (one team site for many teams) asks the Home to
       // create each one for its founder, who becomes its steward. Over the new organization's records the workspace
       // gets only what `org_read_grant` below names, and only when the estate declared a `domain` for it.
