@@ -1,7 +1,7 @@
 // A person's public page at the front door of their own host: which requests reach it, and what it will and will not show.
 import { describe, expect, it } from 'vitest';
 import { agentWebRewrites, personPageRewrites, PERSON_PAGE_HOME_QUERIES } from '../src/lib/agent-web-rewrites.mjs';
-import { contrastRatio, hexColor, httpsUrl, onPersonPage, personPageCsp, personPageLabel, readableOn, renderPersonPage } from './person-page';
+import { contrastRatio, hexColor, httpsUrl, labelForDisplay, onPersonPage, personPageCsp, personPageLabel, readableOn, renderPersonPage } from './person-page';
 
 const DOMAIN = 'example.me', HOLDER = '0x' + 'a1'.repeat(20), OTHER = '0x' + 'b2'.repeat(20);
 const env = { DOMAIN, CLIENT: 'ws-estate-teams', A2A_BASE: 'https://teams-a2a-estate.operator.workers.dev' };
@@ -33,35 +33,75 @@ describe('the rewrite', () => {
 });
 
 describe('the page', () => {
-  it('shows what the holder of the name published', () => {
+  const theme = { color: '#1F5FA8', banner: 'https://images.example/team.jpg', team: { name: 'Hill Climbers', site: 'https://hill.example/' } };
+  it('shows what the holder of the name published, as a page of their team’s site', () => {
     const { status, html } = renderPersonPage(projection, HOLDER.toUpperCase().replace('0X', '0x'), 'sam-rider');
     expect(status).toBe(200);
     expect(html).toContain('<h1>Sam Rider</h1>');
-    expect(html).toContain('<h2>Why I ride</h2><p>For my friend.</p><p>And for yours.</p>');
-    expect(html).toContain('<img class="portrait" src="https://images.example/sam.jpg" alt="Photo of Sam Rider"');
-    expect(html.match(/<a class="btn" href="https:\/\/give\.example\/sam" rel="noopener noreferrer">Give to my ride<\/a>/g)?.length).toBe(2); // in the hero, and after the story
+    expect(html).toContain('<h2 class="eyebrow">Why I ride</h2><blockquote class="pull"><p>For my friend.</p><p>And for yours.</p></blockquote>');
+    expect(html).toContain('<h2 class="eyebrow">My goal</h2><p class="stat">$2,500</p>');
+    expect(html).toContain('<div class="pic"><img src="https://images.example/sam.jpg" alt="Photo of Sam Rider"');
+    expect(html).toContain('<a class="btn white" href="https://give.example/sam" rel="noopener noreferrer">Give to my ride</a><a class="btn ghost" href="https://spokes.example/#ride" rel="noopener noreferrer">Join our team</a>');
+    expect(html).toContain('<a class="btn" href="https://give.example/sam" rel="noopener noreferrer">Give to my ride</a>'); // again, after the story
+    // The team's bar, its panel and its footer: the team is the person's first when no theme names one.
+    expect(html).toContain('<a class="brand" href="https://spokes.example/" rel="noopener noreferrer"><span class="mark" aria-hidden="true">TS</span><b>The Spokes</b></a>');
+    for (const [to, words] of [['#ride', 'Ride with Us'], ['#donate', 'Donate'], ['#events', 'Events &#38; Rides']]) expect(html).toContain(`<a href="https://spokes.example/${to}" rel="noopener noreferrer">${words}</a>`);
+    expect(html).toContain('<a class="btn" href="https://spokes.example/" rel="noopener noreferrer">Visit the team</a>');
     expect(html).toContain('Riding with <a href="https://spokes.example/" rel="noopener noreferrer">The Spokes</a>');
-    expect(html).toContain('<ul class="chips"><li><a href="https://spokes.example/" rel="noopener noreferrer">The Spokes</a></li></ul>');
-    expect(html).toContain('Made on <a href="https://teams.example/" rel="noopener noreferrer">Teams</a>');
-    expect(html).toContain('Updated 2027-01-01');
+    expect(html).toContain('<h2>Ride with The Spokes</h2><p>Sam Rider rides with The Spokes.');
+    expect(html).toContain('<a class="btn white" href="https://spokes.example/#ride" rel="noopener noreferrer">Join our team</a><a class="btn ghost" href="https://spokes.example/#donate" rel="noopener noreferrer">Donate</a>');
+    expect(html).toContain('Made on <a href="https://teams.example/" rel="noopener noreferrer">Teams</a> · Updated 2027-01-01');
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toMatch(/ style=/); // the one style block is all the style there is
     expect(html.match(/<h1/g)?.length).toBe(1);
-    for (const part of ['<html lang="en">', '<header class="hero">', '<main>', '<footer>', '<meta name="description" content="Riding for a cure">',
+    for (const part of ['<html lang="en">', '<header class="bar">', '<main>', '<footer class="foot">', '<meta name="description" content="Riding for a cure">',
       '<meta property="og:title" content="Sam Rider — Riding for a cure">', '<meta property="og:image" content="https://images.example/sam.jpg">']) expect(html).toContain(part);
     expect(html).not.toContain('Photos'); // a projection from before photos and themes renders as it is
-    expect(html).not.toContain('class="banner"');
+    expect(html).not.toContain('My teams'); // one team: its panel says it
   });
-  it('wears the team’s colour and photo, and shows the person’s photos', () => {
+  it('wears the team’s colour, words and pictures, and shows the person’s photos', () => {
     const photos = Array.from({ length: 15 }, (_, i) => `https://images.example/ride-${i}.jpg`);
-    const { html, style } = renderPersonPage({ ...projection, photos, theme: { color: '#FFD200', banner: 'https://images.example/team.jpg', team: { name: 'Hill Climbers', site: 'https://hill.example/' } } }, HOLDER, 'sam-rider');
-    expect(style).toContain(':root{--c:#ffd200;--on:#111111}');
+    const { html, style } = renderPersonPage({ ...projection, photos, theme: { ...theme, blurb: 'We ride every Saturday.\n\nNobody is left behind.', cause: 'Riding for the children’s ward',
+      images: Array.from({ length: 6 }, (_, i) => `https://images.example/team-${i}.jpg`), join: 'https://join.example/hill', give: 'https://give.example/hill' } }, HOLDER, 'sam-rider');
+    expect(style).toContain(':root{--team:#1f5fa8;--on:#ffffff;--link:#1f5fa8;');
     expect(html).toContain(`<style>${style}</style>`);
-    expect(html).toContain('<header class="hero pic"><img class="banner" src="https://images.example/team.jpg" alt=""');
+    expect(html).toContain('<span class="mark" aria-hidden="true">HC</span><b>Hill Climbers</b>');
     expect(html).toContain('Riding with <a href="https://hill.example/" rel="noopener noreferrer">Hill Climbers</a>');
+    expect(html).toContain('<div class="pic"><img src="https://images.example/sam.jpg"'); // the person's photo leads; the team's pictures go below
+    expect(html).toContain('<h2>My story</h2><p>It began in spring.</p>');
+    expect(html).toContain('<div class="shot"><img src="https://images.example/team-0.jpg" alt="" loading="lazy"');
+    expect(html).toContain('<section class="panel"><div class="wrap two"><div><p class="eyebrow">Riding for the children’s ward</p><h2>Ride with Hill Climbers</h2><p>We ride every Saturday.</p><p>Nobody is left behind.</p>');
+    expect(html).toContain('<a class="btn white" href="https://join.example/hill" rel="noopener noreferrer">Join our team</a><a class="btn ghost" href="https://give.example/hill" rel="noopener noreferrer">Donate</a>');
+    expect(html).toContain('<div class="shot"><img src="https://images.example/team-1.jpg"');
+    expect(html).not.toMatch(/team-[45]\.jpg/); // four team pictures at most are read
     expect(html.match(/<li><a href="https:\/\/images\.example\/ride-\d+\.jpg" rel="noopener noreferrer" aria-label="Open photo"><img src="[^"]+" alt="" loading="lazy"/g)?.length).toBe(12);
     expect(html).not.toContain('ride-12.jpg');
     expect(html).toContain('<h2>Photos</h2>');
+  });
+  it('still looks finished with a name and one sentence: the team’s picture leads and its panel carries the page', () => {
+    const { html } = renderPersonPage({ person: HOLDER, why_i_ride: 'Happy place', theme }, HOLDER, 'sam-rider');
+    expect(html).toContain('<h1>Sam Rider</h1>'); // the label, made readable
+    expect(html).toContain('<div class="pic"><img src="https://images.example/team.jpg" alt=""');
+    expect(html).toContain('<a class="btn white" href="https://hill.example/#ride" rel="noopener noreferrer">Join our team</a></div>'); // no Give link: Join leads
+    expect(html).not.toContain('Give to my ride');
+    expect(html).toContain('<section class="white"><div class="wrap"><div><h2 class="eyebrow">Why I ride</h2>');
+    expect(html).toContain('<section class="panel"><div class="wrap"><div><h2>Ride with Hill Climbers</h2>'); // the banner is in the hero, so not again here
+    expect(html.match(/<section/g)?.length).toBe(2);
+    expect(labelForDisplay('sam-rider')).toBe('Sam Rider');
+    expect(labelForDisplay('sam')).toBe('Sam');
+    expect(labelForDisplay('a--b2-')).toBe('A B2');
+    const bare = renderPersonPage({ person: HOLDER }, HOLDER, 'sam-rider').html; // and with nothing at all: a plain page, no team
+    expect(bare).toContain('<div class="hero solo"><div class="say"><h1>Sam Rider</h1></div></div>');
+    expect(bare).not.toMatch(/class="bar"|class="panel"|<section|<a /);
+  });
+  it('is not found when the projection is another account’s, or names nobody', () => {
+    for (const p of [{ ...projection, person: OTHER }, { ...projection, person: undefined }, { ...projection, person: 7 }, null, [], 'text', { ...projection, person: HOLDER + '0' }]) {
+      const out = renderPersonPage(p, HOLDER, 'sam-rider');
+      expect(out.status).toBe(404);
+      expect(out.html).toContain('No page here yet');
+      expect(out.html).not.toContain('Sam Rider');
+    }
+    expect(renderPersonPage(projection, '', 'sam-rider').status).toBe(404);
   });
   it('keeps a malformed colour and any address that is not plain https out of the page and its style', () => {
     const neutral = renderPersonPage(projection, HOLDER, 'sam-rider').style;
@@ -70,15 +110,20 @@ describe('the page', () => {
       expect(renderPersonPage({ ...projection, theme: { color } }, HOLDER, 'sam-rider').style).toBe(neutral);
     }
     expect(hexColor('#AbCdEf')).toBe('#abcdef');
-    const { html, style } = renderPersonPage({ ...projection, photo: null, theme: { color: '#00aa55', banner: 'http://images.example/team.jpg', team: { name: '</style><script>alert(1)</script>', site: 'javascript:alert(1)' } },
-      photos: ['http://images.example/a.jpg', 'data:image/png;base64,AAAA', 'javascript:alert(1)', '//images.example/b.jpg', 'https://u:p@images.example/c.jpg', 7, null, { url: 'https://images.example/d.jpg' },
-        'https://images.example/ok.jpg', 'https://images.example/ok.jpg', 'https://images.example/x.jpg?a=1&b="><script>'] }, HOLDER, 'sam-rider');
-    expect(style).toContain('--c:#00aa55;');
+    const bad = ['http://images.example/a.jpg', 'data:image/png;base64,AAAA', 'javascript:alert(1)', '//images.example/b.jpg', 'https://u:p@images.example/c.jpg', 7, null, { url: 'https://images.example/d.jpg' }];
+    const { html, style } = renderPersonPage({ ...projection, photo: null, give_link: null, teams: [],
+      theme: { color: '#00aa55', banner: 'http://images.example/team.jpg', team: { name: '</style><script>alert(1)</script>', site: 'javascript:alert(1)' }, blurb: '<b>hi</b>', cause: '<i>x</i>',
+        images: bad, join: 'javascript:alert(1)', give: 'http://give.example/' },
+      photos: [...bad, 'https://images.example/ok.jpg', 'https://images.example/ok.jpg', 'https://images.example/x.jpg?a=1&b="><script>'] }, HOLDER, 'sam-rider');
+    expect(style).toContain('--team:#00aa55;--on:#111111;--link:#2b3d47;'); // a colour too light for white paper: links fall back to ink
     expect(style).not.toMatch(/example|script|url\(/); // nothing published reaches the style but the checked colour
-    expect(html).not.toMatch(/<script|javascript:|data:image|http:\/\/|class="banner"/);
+    expect(html).not.toMatch(/<script|javascript:|data:image|http:\/\/|<b>hi|<i>/);
+    expect(html).toContain('&#60;b&#62;hi&#60;/b&#62;');
     expect(html.match(/<img /g)?.length).toBe(2); // the one good photo once, and the one whose address is escaped
+    expect(html.match(/<a /g)?.length).toBe(3); // those two photos and the site; a team with no https site gets no links or buttons
     expect(html).toContain('href="https://images.example/x.jpg?a=1&#38;b=%22%3E%3Cscript%3E"');
     expect(html).toContain('Riding with &#60;/style&#62;&#60;script&#62;');
+    expect(html).toContain('<div class="hero solo">');
     expect(html.match(/<\/style>/g)?.length).toBe(1);
     expect(renderPersonPage({ ...projection, photos: 'https://images.example/a.jpg', theme: 'blue' }, HOLDER, 'sam-rider').status).toBe(200);
   });
@@ -93,27 +138,21 @@ describe('the page', () => {
       const c = '#' + n.toString(16).padStart(6, '0');
       expect(contrastRatio(c, readableOn(c))).toBeGreaterThanOrEqual(4.5);
     }
-  });
-  it('is not found when the projection is another account’s, or names nobody', () => {
-    for (const p of [{ ...projection, person: OTHER }, { ...projection, person: undefined }, { ...projection, person: 7 }, null, [], 'text', { ...projection, person: HOLDER + '0' }]) {
-      const out = renderPersonPage(p, HOLDER, 'sam-rider');
-      expect(out.status).toBe(404);
-      expect(out.html).toContain('No page here yet');
-      expect(out.html).not.toContain('Sam Rider');
-    }
-    expect(renderPersonPage(projection, '', 'sam-rider').status).toBe(404);
+    // and so does every link on white paper
+    for (const c of ['#ffd200', '#1f5fa8', '#a91d22', '#00aa55']) expect(contrastRatio(/--link:(#[0-9a-f]{6})/.exec(renderPersonPage({ person: HOLDER, theme: { color: c } }, HOLDER, 'sam-rider').style)![1]!, '#ffffff')).toBeGreaterThanOrEqual(4.5);
   });
   it('escapes every field, so nothing published can become markup', () => {
     const bad = '<script>alert(1)</script>"\'><img src=x onerror=alert(1)>';
-    const { status, html } = renderPersonPage({ person: HOLDER, shown_name: bad, headline: bad, why_i_ride: bad, story: bad, goal: bad, theme: { team: { name: bad } },
-      teams: [{ name: bad, site: 'https://spokes.example/"><script>alert(1)</script>' }], site: { name: bad, url: 'https://teams.example/' }, updated_at: bad }, HOLDER, 'sam-rider');
+    const { status, html } = renderPersonPage({ person: HOLDER, shown_name: bad, headline: bad, why_i_ride: bad, story: bad, goal: bad, theme: { team: { name: bad }, blurb: bad, cause: bad },
+      teams: [{ name: bad, site: 'https://spokes.example/"><script>alert(1)</script>' }, { name: bad }], site: { name: bad, url: 'https://teams.example/' }, updated_at: bad }, HOLDER, 'sam-rider');
     expect(status).toBe(200);
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toMatch(/<img src=x/i);
     expect(html).not.toMatch(/onerror=alert\(1\)>/);
     expect(html).toContain('&#60;script&#62;alert(1)&#60;/script&#62;');
-    expect(html.match(/<a /g)?.length).toBe(2); // the team and the site, each an escaped https address
-    expect(html.match(/</g)?.length).toBe(html.match(/>/g)?.length); // and no stray bracket anywhere, the head included
+    expect(html.match(/<a /g)?.length).toBe(2); // the team chip and the site, each an escaped https address
+    const markup = html.replace(/<style>[\s\S]*?<\/style>/, ''); // the style block has child selectors
+    expect(markup.match(/</g)?.length).toBe(markup.match(/>/g)?.length); // no stray bracket anywhere, the head included
   });
   it('links and shows only https addresses', () => {
     for (const u of ['javascript:alert(1)', 'JAVASCRIPT:alert(1)', ' javascript:alert(1)', 'data:text/html,<script>1</script>', 'http://give.example/', '//give.example/', 'https://user:pw@give.example/', 'vbscript:x', '', 7, null, 'https://' + 'a'.repeat(2100)]) expect(httpsUrl(u)).toBeNull();
@@ -122,18 +161,19 @@ describe('the page', () => {
     expect(html).not.toContain('javascript:');
     expect(html).not.toContain('data:text');
     expect(html).not.toContain('<img');
-    expect(html).not.toContain('class="btn"');
+    expect(html).not.toContain('class="btn');
     expect(html).not.toContain('<a ');
     expect(html).not.toContain('og:image');
-    expect(html).toContain('<li><span>The Spokes</span></li>');
-    expect(html).toContain('Riding with The Spokes</p>');
+    expect(html).toContain('<span class="brand"><span class="mark" aria-hidden="true">TS</span><b>The Spokes</b></span>');
+    expect(html).toContain('<p class="eyebrow">Riding with The Spokes</p>');
     expect(html).toContain('Made on Teams');
   });
   it('shows no Give link unless one was published, and cuts what is too long', () => {
-    const { html } = renderPersonPage({ person: HOLDER, story: 'x'.repeat(20000), teams: Array(40).fill({ name: 'T' }) }, HOLDER, 'sam-rider');
+    const { html } = renderPersonPage({ person: HOLDER, story: 'x'.repeat(20000), teams: Array(40).fill({ name: 'T' }), theme: { blurb: 'y'.repeat(2000) } }, HOLDER, 'sam-rider');
     expect(html).not.toContain('Give');
-    expect(html).toContain('<h1>sam-rider</h1>');
-    expect(html.length).toBeLessThan(16000);
+    expect(html).toContain('<h1>Sam Rider</h1>');
+    expect(html.length).toBeLessThan(20000);
+    expect(html.match(/y+/g)?.some((m) => m.length > 500)).toBe(false);
     expect(html.match(/<li>/g)?.length).toBe(12);
   });
 });
