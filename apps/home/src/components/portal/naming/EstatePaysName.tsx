@@ -35,7 +35,12 @@ interface NameProps {
   available: boolean;
   onDone: (name: string) => void;
   onPaid?: (name: string) => void;
+  /** ONE OK (/approve-name): the same checks, payment and claim, shown as a single button in plain words. The name
+   *  was chosen elsewhere, so there is nothing to type; `onState` tells the sheet whether the name can be had. */
+  plain?: { ok: string; busy: string; onState?: (state: PlainNameState) => void };
 }
+/** What the one-OK sheet needs to know about the name: still asking, free, not to be had, or could not be asked. */
+export type PlainNameState = 'checking' | 'free' | 'taken' | 'unknown' | 'working' | 'stopped';
 
 export function EstatePaysName(props: NameProps) {
   const [cfg, setCfg] = useState<EstateServicesPublic | null>(null);
@@ -44,12 +49,13 @@ export function EstatePaysName(props: NameProps) {
   if (!cfg || !cfg.coin.commonsSubregistries[tld]) return null;
   const scope = [cfg.coin.chainId, cfg.coin.commonsChainId, cfg.coin.commonsSubregistries[tld], owner, tld].join(':').toLowerCase();
   if (!isBridged(cfg.coin)) return <NameOffer key={scope} {...props} cfg={cfg} />;
-  return <CommonsClaim key={scope} scope={scope} owner={owner} tld={tld} token={token} onDone={onDone} {...(onPaid ? { onPaid } : {})}>
+  return <CommonsClaim key={scope} scope={scope} owner={owner} tld={tld} token={token} onDone={onDone} {...(onPaid ? { onPaid } : {})}
+    {...(props.plain ? { plain: true, onPlainState: props.plain.onState } : {})}>
     {submitted => <>{props.children}<NameOffer {...props} cfg={cfg} submitted={submitted} /></>}
   </CommonsClaim>;
 }
 
-function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDone, cfg, submitted }: NameProps & {
+function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDone, cfg, submitted, plain }: NameProps & {
   cfg: EstateServicesPublic; submitted?: (label: string, tx?: string) => void;
 }) {
   const [emails, setEmails] = useState<string[]>([]);
@@ -127,6 +133,12 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
   }, [cfg, token, label, tld, badgeEmail, asking]);
   const coverage: Coverage = free && price !== null && answer?.about === asking && cfg.credits && !cfg.protectedNaming && token
     ? coverageFrom(answer.said, price) : { state: 'none' };
+  // For the one-OK sheet: what Commons said about the name, in the four answers the sheet acts on.
+  const plainState: PlainNameState = !bridged ? (available ? 'free' : 'taken')
+    : commons === null || commons === 'checking' ? 'checking' : commons === 'available' ? 'free'
+    : commons === 'taken' || commons === 'unclaimable' || commons === 'target' ? 'taken' : commons === 'mine' ? 'free' : 'unknown';
+  const tellPlain = plain?.onState;
+  useEffect(() => { tellPlain?.(plainState); }, [tellPlain, plainState]);
 
   if (label.length < 3) return null;
 
@@ -166,6 +178,39 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
     : commons === 'unclaimable' ? `${name} cannot be claimed on AP Commons.`
     : 'AP Commons could not be asked just now; try again in a moment.';
   const protectedName = cfg.protectedNaming && tld === 'me' && free;
+  const emailPicker = (
+    <>
+      {askEmail && emails.length > 0 && (
+        <select value={picked} onChange={(e) => setPicked(e.target.value)} aria-label="Your verified email on this Home" disabled={busy !== null} style={{ ...inputSty, minWidth: 200 }}>
+          {emails.map((m) => <option key={m} value={m}>{m}</option>)}
+          <option value={OTHER}>another verified email…</option>
+        </select>
+      )}
+      {askEmail && (emails.length === 0 || picked === OTHER) && (
+        <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="your verified email on this Home" inputMode="email" aria-label="Your verified email on this Home" style={{ ...inputSty, flex: 1, minWidth: 200 }} disabled={busy !== null} />
+      )}
+    </>
+  );
+  if (plain) {
+    // The same decisions as the card below, as one button. Who pays is said only when somebody does.
+    if (plainState !== 'free') return plainState === 'checking' ? <p role="status" style={mutedText}>Checking…</p> : null;
+    const deciding = price === null || held === null || (!!cfg.credits && !cfg.protectedNaming && !!token && answer?.about !== asking);
+    const byEstate = showEstate && coverage.state === 'covers';
+    const payer = byEstate ? 'estate' : canSelf ? 'self' : null;
+    const costs = price !== null && price > 0n;
+    return (
+      <div>
+        {costs && showEstate && <p style={{ margin: '0 0 .6rem' }}>{coverageLine(estate, coverage, price)}</p>}
+        {costs && !byEstate && canSelf && <p style={{ margin: '0 0 .6rem' }}>This costs {aprim(price!)} {APRIM_SYMBOL}, paid from the {aprim(held!)} you hold.</p>}
+        {!deciding && !payer && !protectedName && <p role="alert" style={{ margin: '0 0 .6rem' }}>{costs ? `This name costs ${aprim(price!)} ${APRIM_SYMBOL}, and nothing here is set to pay for it.` : 'This name cannot be set from here just now.'}</p>}
+        {protectedName && <p style={{ margin: '0 0 .6rem' }}><a href="/credentials">Review estate sponsorship under Credentials</a></p>}
+        {showEstate && askEmail && <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap', margin: '0 0 .6rem' }}>{emailPicker}</div>}
+        {deciding && <p role="status" style={mutedText}>Checking…</p>}
+        <BusyButton className="btn-primary" busy={busy !== null} busyLabel={plain.busy} onClick={() => { if (payer) void pay(payer); }} disabled={deciding || !payer || busy !== null}>{plain.ok}</BusyButton>
+        {err && <p role="alert" style={{ ...errorText, fontSize: '.9rem', margin: '.6rem 0 0' }}>{err} You can try again.</p>}
+      </div>
+    );
+  }
   if (!protectedName && !showEstate && !canSelf && !commonsLine) return null;
   return (
     <div style={{ ...box, fontSize: '.84rem' }}>
@@ -175,15 +220,7 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
         <>
           <p style={{ margin: '0 0 .4rem' }}>{coverage.state === 'covers' ? <strong>{coverageLine(estate, coverage, price)}</strong> : coverageLine(estate, coverage, price)}</p>
           <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            {askEmail && emails.length > 0 && (
-              <select value={picked} onChange={(e) => setPicked(e.target.value)} aria-label="Your verified email on this Home" disabled={busy !== null} style={{ ...inputSty, minWidth: 200 }}>
-                {emails.map((m) => <option key={m} value={m}>{m}</option>)}
-                <option value={OTHER}>another verified email…</option>
-              </select>
-            )}
-            {askEmail && (emails.length === 0 || picked === OTHER) && (
-              <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="your verified email on this Home" inputMode="email" aria-label="Your verified email on this Home" style={{ ...inputSty, flex: 1, minWidth: 200 }} disabled={busy !== null} />
-            )}
+            {emailPicker}
             <BusyButton busy={busy === 'estate'} busyLabel={step || 'Claiming…'} style={btnPrimarySty} onClick={() => void pay('estate')} disabled={coverage.state !== 'covers' || busy !== null}>
               {accredited ? 'Present badge and claim' : `Claim — ${estate} pays`}
             </BusyButton>

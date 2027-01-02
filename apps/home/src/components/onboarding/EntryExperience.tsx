@@ -17,6 +17,7 @@ import { whitelabel } from '../../whitelabel/config';
 import { knownRelyingClient } from '../../lib/relying-clients';
 import { hasSessionHandoff, useSession } from '../../context/session';
 import { appRequestOf } from '../../lib/app-request';
+import { appDisplayName } from '../../lib/naming-return';
 import { EmailAuthCard } from '../portal/EmailAuthCard';
 import { PhoneAuthCard } from '../portal/PhoneAuthCard';
 import { readSsoCookie } from '../../lib/sso-cookie';
@@ -924,7 +925,7 @@ function CredentialFirstStart({ onUseName, onSession, enrollApi, appName, review
             : appRequest.act === 'steward'
             ? 'Sign in the way you usually do to review the household steward invitation. Nothing changes until you approve.'
             : appRequest.act === 'naming'
-            ? `Sign in the way you usually do to choose your public name. Then you can go back to ${whitelabel.relyingApps.find((a) => a.client_id === appRequest.from)?.name ?? 'the app'}.`
+            ? `Sign in the way you usually do to set your public name. Then you go back to ${((a) => (a ? appDisplayName(a, whitelabel.brand.name) : 'the app'))(whitelabel.relyingApps.find((a) => a.client_id === appRequest.from))}.`
             : appRequest.act === 'household'
             ? 'Sign in the way you usually do to approve your new household. You will see what it does before anything is created.'
             : `Sign in the way you usually do to ${appRequest.act} ${appRequest.name ?? 'your friend'}${appRequest.act === 'add' ? ' as a friend' : ''}. Then this window closes by itself.`

@@ -45,11 +45,14 @@ function claimFrom(claim: { state?: unknown; name?: unknown } | undefined, tld: 
   return { state: 'claimed' };
 }
 
-export function CommonsClaim({ owner, tld, scope, token, onDone, onPaid, children }: {
+export function CommonsClaim({ owner, tld, scope, token, onDone, onPaid, children, plain, onPlainState }: {
   owner: Address; tld: string; scope: string; token: string | null; onDone: (name: string) => void;
   /** The payment for this name has just been sent from this page. It says nothing about who owns the name. */
   onPaid?: (name: string) => void;
   children: (submitted: Submitted) => ReactNode;
+  /** The one-OK sheet (/approve-name): the same states in plain words, and told to the sheet, which owns the buttons. */
+  plain?: boolean;
+  onPlainState?: ((state: 'working' | 'stopped') => void) | undefined;
 }) {
   const key = 'ap:commons-name:v1:' + keccak256(toBytes(scope));
   const [attempt, setAttempt] = useState<Attempt | null>(() => recover(key));
@@ -121,6 +124,11 @@ export function CommonsClaim({ owner, tld, scope, token, onDone, onPaid, childre
     }
   }, [current]);
 
+  // The one-OK sheet hides its own buttons while a claim is being settled, and offers its way out when one stopped.
+  const settling = !!attempt && !current && (payment === 'checking' || payment === 'pending');
+  const stopped = (!!attempt && !current && !settling) || (!attempt && claim.state === 'unavailable');
+  useEffect(() => { if (plain && (settling || stopped)) onPlainState?.(settling ? 'working' : 'stopped'); }, [plain, settling, stopped, onPlainState]);
+
   const recheck = <button type="button" style={btnSty} onClick={() => {
     setClaim({ state: 'checking' }); setPayment('checking'); setCheck(n => n + 1);
   }}>Check again</button>;
@@ -130,6 +138,24 @@ export function CommonsClaim({ owner, tld, scope, token, onDone, onPaid, childre
     {claim.name && <>{' '}<button type="button" style={btnSty} onClick={() => onDone(claim.name!)}>Continue with {claim.name}</button></>}
   </p>;
 
+  if (plain) {
+    const again = <button type="button" className="btn-ghost" onClick={() => { setClaim({ state: 'checking' }); setPayment('checking'); setCheck(n => n + 1); }}>Check again</button>;
+    if (attempt) {
+      return <div role="status">
+        {current ? <p>Your name is set.</p>
+          : settling ? <p>Setting your name…</p>
+          : payment === 'refunding' || payment === 'refunded' ? <p>That name could not be set. Whoever paid for it gets the payment back.</p>
+          : <><p>We could not confirm your name yet. Please do not try again; check again in a moment.</p>{again}</>}
+      </div>;
+    }
+    if (claim.state === 'checking') return <p role="status">Checking…</p>;
+    if (claim.state === 'claimed') return <div role="status">
+      <p>{claim.name ? <>You already have a public name: <strong>{claim.name}</strong>.</> : <>You have already chosen your one public name.</>} It cannot be changed.</p>
+      {claim.name && <button type="button" className="btn-primary" onClick={() => onDone(claim.name!)}>Continue</button>}
+    </div>;
+    if (claim.state !== 'unused') return <div role="status"><p>We could not check your name just now.</p>{again}</div>;
+    return <>{children(submitted)}</>;
+  }
   if (attempt) {
     const name = attempt.label + '.' + tld;
     return <div role="status">

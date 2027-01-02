@@ -34,7 +34,8 @@ export function NameRouteNotice({ route }: { route: 'checking' | 'unavailable' }
 export function CommonsNameCard({ owner, via, token, tld, initialLabel, onDone, onPaid }: {
   owner: Address; via: Via; token: string | null; tld: string; initialLabel?: string | undefined; onDone: (name: string) => void; onPaid?: ((name: string) => void) | undefined;
 }) {
-  return <ClaimForm key={owner.toLowerCase() + '.' + tld} {...{ owner, via, token, tld, initialLabel, onDone, onPaid }} />;
+  // The label an app or the town sent along is part of the key: one that arrives after the first render still fills the box.
+  return <ClaimForm key={owner.toLowerCase() + '.' + tld + ':' + (initialLabel ?? '')} {...{ owner, via, token, tld, initialLabel, onDone, onPaid }} />;
 }
 
 function ClaimForm({ owner, via, token, tld, initialLabel, onDone, onPaid }: Parameters<typeof CommonsNameCard>[0]) {

@@ -978,6 +978,7 @@
       "routes": [
         "(portal)/names",
         "(portal)/naming",
+        "(portal)/approve-name",
         "(portal)/naming/register",
         "(portal)/registry",
         "(portal)/trust-graph",
