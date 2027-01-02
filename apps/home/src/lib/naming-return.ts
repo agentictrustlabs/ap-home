@@ -43,10 +43,12 @@ export function approveNameRequest(search: string, apps: readonly Client[], bran
   return asked && label.length >= 3 ? { clientId: asked.clientId, appName: asked.appName, returnTo: asked.returnTo, label } : null;
 }
 
-/** Back to the app to choose again: `name_taken=<label>`. */
-export function nameTakenReturnUrl(returnTo: string, label: string): string {
+/** Back to the app to choose again: `name_taken=<label>&why=<reason>`. */
+export function nameTakenReturnUrl(returnTo: string, label: string, why?: string | null): string {
   const url = new URL(returnTo);
   url.searchParams.set('name_taken', label);
+  // Why, in the naming service's own word for it (`/connect/name-check` `reason`), so the app can say it again.
+  if (why && /^[a-z_]{1,40}$/.test(why)) url.searchParams.set('why', why);
   return url.href;
 }
 

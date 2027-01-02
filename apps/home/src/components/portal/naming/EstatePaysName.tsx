@@ -21,6 +21,8 @@ import { askEstateGate, buyNameEstatePays, buyNameWithAprim, commonsNameStateOf,
 import { APRIM_SYMBOL, aprim, coverageFrom, coverageLine, estateDisplayName, isBridged, type CommonsNameState, type Coverage, type EstateServicesPublic } from '../../../lib/estate-services';
 import { whitelabel } from '../../../whitelabel/config';
 import { chainReady } from '../../../lib/chain-ready';
+import { fetchNameCheck, nameCheckOf, type NameCheck } from '../../../lib/name-check';
+import { NEW_PERSON_TLD } from '../../../lib/domain';
 
 const OTHER = '__other__';
 /** How long the typing must rest before a name is asked about. */
@@ -37,7 +39,7 @@ interface NameProps {
   onPaid?: (name: string) => void;
   /** ONE OK (/approve-name): the same checks, payment and claim, shown as a single button in plain words. The name
    *  was chosen elsewhere, so there is nothing to type; `onState` tells the sheet whether the name can be had. */
-  plain?: { ok: string; busy: string; onState?: (state: PlainNameState) => void };
+  plain?: { ok: string; busy: string; onState?: (state: PlainNameState, check?: NameCheck) => void };
 }
 /** What the one-OK sheet needs to know about the name: still asking, free, not to be had, or could not be asked. */
 export type PlainNameState = 'checking' | 'free' | 'taken' | 'unknown' | 'working' | 'stopped';
@@ -90,7 +92,20 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
   const askEmail = !cfg?.protectedNaming && rule?.badge === 'email-verified';
   const accredited = rule?.badge === 'accredited';
   const badgeEmail = askEmail ? (picked && picked !== OTHER ? picked : typed).trim() : '';
-  const free = bridged ? commons === 'available' : available;
+  // THE NAMING SERVICE'S WHOLE ANSWER (`/connect/name-check`): every rule the claim is held to, asked as this owner so
+  // a domain holder's proof counts. A name is offered only when it says yes; its sentence is shown when it says no.
+  const [check, setCheck] = useState<NameCheck | null>(null);
+  const [recheck, setRecheck] = useState(0);
+  useEffect(() => {
+    setCheck(null);
+    if (label.length < 3) return;
+    // The check answers for a person's name. Another ending's rules are its own ticket's, as before.
+    if (tld !== NEW_PERSON_TLD) { setCheck(nameCheckOf(label, `${label}.${tld}`, null)); return; }
+    let live = true;
+    const t = setTimeout(async () => { const c = await fetchNameCheck(label, owner); if (live) setCheck(c); }, TYPING_RESTS_MS);
+    return () => { live = false; clearTimeout(t); };
+  }, [label, tld, owner, recheck]);
+  const free = (bridged ? commons === 'available' : available) && check?.claimable === true;
 
   useEffect(() => {
     void readAprimBalance(cfg, owner).then(setHeld).catch(() => setHeld(null));
@@ -134,11 +149,12 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
   const coverage: Coverage = free && price !== null && answer?.about === asking && cfg.credits && !cfg.protectedNaming && token
     ? coverageFrom(answer.said, price) : { state: 'none' };
   // For the one-OK sheet: what Commons said about the name, in the four answers the sheet acts on.
-  const plainState: PlainNameState = !bridged ? (available ? 'free' : 'taken')
+  const plainState: PlainNameState = !check ? 'checking' : check.reason === 'unavailable' ? 'unknown' : !check.claimable ? 'taken'
+    : !bridged ? (available ? 'free' : 'taken')
     : commons === null || commons === 'checking' ? 'checking' : commons === 'available' ? 'free'
-    : commons === 'taken' || commons === 'unclaimable' || commons === 'target' ? 'taken' : commons === 'mine' ? 'free' : 'unknown';
+    : commons === 'taken' || commons === 'unclaimable' || commons === 'target' ? 'taken' : 'unknown';
   const tellPlain = plain?.onState;
-  useEffect(() => { tellPlain?.(plainState); }, [tellPlain, plainState]);
+  useEffect(() => { tellPlain?.(plainState, check ?? undefined); }, [tellPlain, plainState, check]);
 
   if (label.length < 3) return null;
 
@@ -151,7 +167,12 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
       const r = by === 'estate' ? await buyNameEstatePays({ ...common, ...(badgeEmail ? { email: badgeEmail } : {}) }) : await buyNameWithAprim(common);
       if (!r.ok) {
         if (submitted && r.uncertain) submitted(label, r.txHash);
-        else setErr(r.error);
+        else if (plain) {
+          // Refused after a yes (something changed in between): ask the naming service again and say ITS sentence.
+          const again = tld === NEW_PERSON_TLD ? await fetchNameCheck(label, owner) : nameCheckOf(label, `${label}.${tld}`, null);
+          setCheck(again);
+          setErr(again.claimable ? 'That did not work, and nothing was changed.' : '');
+        } else { setErr(r.error); setRecheck((n) => n + 1); }
         return;
       }
       if (submitted) { submitted(label, r.txHash); return; }
@@ -198,11 +219,14 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
     const byEstate = showEstate && coverage.state === 'covers';
     const payer = byEstate ? 'estate' : canSelf ? 'self' : null;
     const costs = price !== null && price > 0n;
+    // Who pays is said only when the person pays or must do something. A name the estate covers costs them nothing
+    // and asks nothing of them, so nothing is said.
+    const needsEmail = showEstate && coverage.state === 'badge' && askEmail;
     return (
       <div>
-        {costs && showEstate && <p style={{ margin: '0 0 .6rem' }}>{coverageLine(estate, coverage, price)}</p>}
-        {costs && !byEstate && canSelf && <p style={{ margin: '0 0 .6rem' }}>This costs {aprim(price!)} {APRIM_SYMBOL}, paid from the {aprim(held!)} you hold.</p>}
-        {!deciding && !payer && !protectedName && <p role="alert" style={{ margin: '0 0 .6rem' }}>{costs ? `This name costs ${aprim(price!)} ${APRIM_SYMBOL}, and nothing here is set to pay for it.` : 'This name cannot be set from here just now.'}</p>}
+        {needsEmail && <p style={{ margin: '0 0 .6rem' }}>Choose one of your verified email addresses to continue.</p>}
+        {costs && !byEstate && canSelf && <p style={{ margin: '0 0 .6rem' }}>This name has a cost of {aprim(price!)}, taken from your balance here.</p>}
+        {!deciding && !payer && !protectedName && !needsEmail && <p role="alert" style={{ margin: '0 0 .6rem' }}>This name cannot be set from here just now.</p>}
         {protectedName && <p style={{ margin: '0 0 .6rem' }}><a href="/credentials">Review estate sponsorship under Credentials</a></p>}
         {showEstate && askEmail && <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap', margin: '0 0 .6rem' }}>{emailPicker}</div>}
         {deciding && <p role="status" style={mutedText}>Checking…</p>}
@@ -211,10 +235,13 @@ function NameOffer({ owner, via, token, tld, label, domainEmail, available, onDo
       </div>
     );
   }
-  if (!protectedName && !showEstate && !canSelf && !commonsLine) return null;
+  // The naming service's no, in its own words (its technical detail on this page, when it has one).
+  const refused = check && !check.claimable && (!bridged || commons === 'available' || check.reason !== 'taken') ? (check.detail ?? check.message) : null;
+  if (!protectedName && !showEstate && !canSelf && !commonsLine && !refused) return null;
   return (
     <div style={{ ...box, fontSize: '.84rem' }}>
-      {commonsLine && <p style={{ margin: '0 0 .4rem', ...mutedText }}>{commonsLine}</p>}
+      {commonsLine && !refused && <p style={{ margin: '0 0 .4rem', ...mutedText }}>{commonsLine}</p>}
+      {refused && <p role="status" style={{ margin: '0 0 .4rem', ...errorText }}>{refused}</p>}
       {protectedName && <p><a href="/credentials">Review estate sponsorship under Credentials</a></p>}
       {showEstate && (
         <>

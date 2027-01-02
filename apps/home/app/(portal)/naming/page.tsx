@@ -25,6 +25,7 @@ import { signHashFor, resolveVia, type Via } from '../../../src/home/onboarding'
 import { nameLabel, CONNECT_DOMAIN, NEW_PERSON_TLD } from '../../../src/lib/domain';
 import { namingAppRequest, namingReturnUrl } from '../../../src/lib/naming-return';
 import { claimPersonName } from '../../../src/home/claim-person-name';
+import { fetchNameCheck, type NameCheck } from '../../../src/lib/name-check';
 import { whitelabel } from '../../../src/whitelabel/config';
 import type { Address } from '@agenticprimitives/types';
 import type { ConnectionKind } from '@agenticprimitives/agent-naming';
@@ -313,6 +314,15 @@ function ClaimNameCard({ agent, via, token, onNamed, initialLabel }: { agent: Ad
   const [err, setErr] = useState<string | null>(null);
   const [claimed, setClaimed] = useState<string | null>(null);
   const label = nameLabel(value);
+  // The naming service's whole answer for what is typed (`/connect/name-check`), asked as this account.
+  const [check, setCheck] = useState<NameCheck | null>(null);
+  useEffect(() => {
+    setCheck(null);
+    if (label.length < 3) return;
+    let live = true;
+    const t = setTimeout(() => { void fetchNameCheck(label, agent).then((c) => { if (live) setCheck(c); }); }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [label, agent]);
 
   const claim = async () => {
     if (!label) return;
@@ -360,7 +370,7 @@ function ClaimNameCard({ agent, via, token, onNamed, initialLabel }: { agent: Ad
               placeholder="e.g. rich-pedersen" autoCapitalize="none" spellCheck={false} aria-label="Your public name"
               style={{ ...inputSty, flex: 1, minWidth: 180 }}
             />
-            <button style={btnPrimarySty} onClick={claim} disabled={!label}>Claim name</button>
+            <button style={btnPrimarySty} onClick={claim} disabled={!label || check?.claimable !== true}>Claim name</button>
           </div>
           {/* Both facts, labelled. This showed only `<label>.<connect domain>` — the URL your home lives
               at — beside a button that claims a NAME. The two differ (`phone-6112.me` vs
@@ -373,6 +383,7 @@ function ClaimNameCard({ agent, via, token, onNamed, initialLabel }: { agent: Ad
               <span>Home: <b style={mono as React.CSSProperties}>{label}.{CONNECT_DOMAIN}</b></span>
             </p>
           )}
+          {label.length >= 3 && <p role="status" style={{ fontSize: '.82rem', ...(check && !check.claimable ? errorText : mutedText), marginTop: '.4rem' }}>{!check ? 'Checking…' : check.claimable ? check.message : (check.detail ?? check.message)}</p>}
           {err && <p style={{ fontSize: '.82rem', ...errorText, marginTop: '.4rem' }}>{err}</p>}
           <p style={{ fontSize: '.78rem', color: 'var(--color-text-faint)', marginTop: '.5rem' }}>After naming, you can publish an opt-in connection record so you can sign back in by name.</p>
         </>
