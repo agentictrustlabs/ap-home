@@ -830,7 +830,8 @@
         "(portal)/profile",
         "(portal)/org/[org]/profile",
         "(portal)/service/[agent]/profile",
-        "(portal)/profile-update"
+        "(portal)/profile-update",
+        "(portal)/approve-profile"
       ],
       "capabilities": [
         "profile.contact.update"

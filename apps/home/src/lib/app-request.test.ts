@@ -134,3 +134,20 @@ describe('one OK for a name chosen in an app', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 });
+
+describe('one OK for a profile change typed in an app', () => {
+  const app = whitelabelApp();
+  const search = '?' + new URLSearchParams({ app: app.client_id, return: app.redirect_uris[0]!, name: 'Sam Rider' });
+  it('is a profile act, and comes back to the same sheet after a sign-in', () => {
+    expect(appRequestOf({ pathname: '/approve-profile', search })).toEqual({ act: 'profile', name: null, from: app.client_id });
+    expect(appRequestOf({ pathname: '/approve-profile', search: '?' + new URLSearchParams({ app: app.client_id, return: 'https://elsewhere.example/', name: 'Sam Rider' }) })).toBeNull();
+    expect(appRequestOf({ pathname: '/approve-profile', search: '?' + new URLSearchParams({ app: app.client_id, return: app.redirect_uris[0]! }) })).toBeNull();
+    const data = new Map<string, string>();
+    vi.stubGlobal('window', { location: { pathname: '/approve-profile', search, hash: '' } });
+    vi.stubGlobal('sessionStorage', { setItem: (k: string, v: string) => data.set(k, v), getItem: (k: string) => data.get(k), removeItem: (k: string) => data.delete(k) });
+    try {
+      rememberAppRequest();
+      expect(takeAppRequestReturn()).toBe('/approve-profile' + search);
+    } finally { vi.unstubAllGlobals(); }
+  });
+});

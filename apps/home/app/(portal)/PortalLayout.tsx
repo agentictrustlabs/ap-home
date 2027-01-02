@@ -55,7 +55,7 @@ function Gate({ children, initialOptions }: EntryProps) {
   const [mounted, setMounted] = useState(false);
   const pathname = usePathname();
   const walletApproval = mounted && pathname === '/wallet-record' && appRequestOf()?.act === 'wallet-record';
-  const focusedApproval = walletApproval || pathname === '/credential-review' || pathname === '/approve-networking' || pathname === '/approve-name';
+  const focusedApproval = walletApproval || pathname === '/credential-review' || pathname === '/approve-networking' || pathname === '/approve-name' || pathname === '/approve-profile';
   const [enroll, setEnroll] = useState(false);
   const [pendingEnroll, setPendingEnroll] = useState(false);
   // spec 257 W3 — a one-shot "Welcome back" beat shown the first time a fresh Google sign-in
