@@ -13,7 +13,7 @@ export const REMEMBERED_TEMPLATES = ['site-login', 'ask-as-me'] as const;
 export type RememberedTemplate = (typeof REMEMBERED_TEMPLATES)[number];
 export const isRememberedTemplate = (t: string | undefined): t is RememberedTemplate => t === 'site-login' || t === 'ask-as-me';
 
-export interface SelfVaultTerms { server: string; resources: string[]; ops: string[]; /** The app key that holds the grant; absent when the person does. */ delegate?: string }
+export interface SelfVaultTerms { server: string; resources: string[]; ops: string[]; /** The app key that holds the grant; absent when the person does. */ delegate?: string; /** What the records are, for the sheet's line. Wording only: never compared. */ about?: string }
 
 export interface ConsentTermsV1 {
   v: 1;
@@ -30,6 +30,8 @@ export interface ConsentTermsV1 {
 }
 
 const sorted = (xs: readonly string[] | undefined): string[] => [...(xs ?? [])].sort();
+/** A registered description, as the sheet may print it: plain lower-case words, or nothing. */
+const aboutOf = (about: string | undefined): string => (typeof about === 'string' && /^[a-z][a-z ,-]{0,59}$/.test(about.trim()) ? about.trim() : '');
 const low = (s: string): string => s.toLowerCase();
 
 export function termsFor(client: RelyingApp, template: string): ConsentTermsV1 {
@@ -46,7 +48,7 @@ export function termsFor(client: RelyingApp, template: string): ConsentTermsV1 {
     readGrant: sorted(client.read_grant?.resources),
     libraryFolders: sorted(client.libraryFolders),
     selfVault: plain && client.self_vault_grant
-      ? { server: client.self_vault_grant.server, resources: sorted(client.self_vault_grant.resources), ops: sorted(client.self_vault_grant.ops), ...(client.self_vault_grant.delegate ? { delegate: low(client.self_vault_grant.delegate) } : {}) }
+      ? { server: client.self_vault_grant.server, resources: sorted(client.self_vault_grant.resources), ops: sorted(client.self_vault_grant.ops), ...(client.self_vault_grant.delegate ? { delegate: low(client.self_vault_grant.delegate) } : {}), ...(aboutOf(client.self_vault_grant.about) ? { about: aboutOf(client.self_vault_grant.about) } : {}) }
       : null,
   };
 }
@@ -101,8 +103,34 @@ export function consentLinesFor<T extends ConsentLines>(base: T, terms: ConsentT
   const add = (line: string) => { if (!t.canDo.includes(line)) t = { ...t, canDo: [...t.canDo, line] }; };
   if (terms.ask && terms.template !== 'ask-as-me') add(ASK_LINE);
   if (terms.readGrant.length) add(readLine(terms.readGrant));
-  if (terms.selfVault?.delegate) add(terms.selfVault.ops.includes('write') ? terms.selfVault.ops.includes('delete') ? 'Read, save and remove the records this app keeps in your own vault, and nothing else there' : 'Read and save the records this app keeps in your own vault, and nothing else there' : 'Read the records this app keeps in your own vault, and nothing else there');
+  const own = selfVaultLine(terms.selfVault);
+  if (own) add(own);
   return t;
+}
+
+/**
+ * THE OWN-VAULT LINE, and the one place its words are. A grant the app's own key holds lets the app read (and, by its
+ * ops, save and remove) records in the person's vault, so the sheet says so; a grant the person holds themselves
+ * hands nothing to anyone and has no line. Every sheet draws it from here, and `selfVaultScopeFor` below is what every
+ * ceremony mints from — the same terms — so a grant is never given on a sheet that did not say it.
+ */
+export function selfVaultLine(selfVault: SelfVaultTerms | null | undefined): string | null {
+  if (!selfVault?.delegate) return null;
+  const verbs = selfVault.ops.includes('write') ? (selfVault.ops.includes('delete') ? 'Read, save and remove' : 'Read and save') : 'Read';
+  const about = aboutOf(selfVault.about);
+  return `${verbs} the ${about ? about + ' ' : ''}records this app keeps in your own vault, and nothing else there`;
+}
+
+/** The own-vault grant THIS ceremony mints for the client, or none: the plain sign-in only (`termsFor`), which is the
+ *  sheet that shows its line. Any other template mints none, whatever the client registered. */
+export function selfVaultScopeFor(client: RelyingApp | null | undefined, template: string | null | undefined): RelyingApp['self_vault_grant'] | undefined {
+  return client && template && termsFor(client, template).selfVault ? client.self_vault_grant : undefined;
+}
+
+/** A sheet that does not draw its lines from stored terms adds the line with this: same gate, same words. */
+export function withSelfVaultConsent<T extends ConsentLines>(base: T, client: RelyingApp | null | undefined, template: string | null | undefined): T {
+  const line = client && template ? selfVaultLine(termsFor(client, template).selfVault) : null;
+  return line && !base.canDo.includes(line) ? { ...base, canDo: [...base.canDo, line] } : base;
 }
 
 /** The lines `now` shows that `stored` did not: what "<App> is asking for more" marks as new. */

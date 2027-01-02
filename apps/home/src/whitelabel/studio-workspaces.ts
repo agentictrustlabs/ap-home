@@ -52,7 +52,7 @@ export function studioWorkspaces(raw: string | undefined, home: string, runtime:
       // The delegate is this workspace's own key (no two workspaces share one, checked above), so it may hold the grant.
       // The same key holds each person's grant over their own records of the listed types. `with-self-vault`: both
       // digests of the sign-in are fixed for this client, so a repeat sign-in reuses them and approves nothing again.
-      ...(Array.isArray(personRecords) ? { self_vault_grant: { server, resources: personRecords.map(r => 'vault:' + domain + '.' + r), ops: ['read', 'write', 'delete'], delegate: delegate as `0x${string}` }, standingGrant: 'with-self-vault' as const } : {}),
+      ...(Array.isArray(personRecords) ? { self_vault_grant: { server, resources: personRecords.map(r => 'vault:' + domain + '.' + r), ops: ['read', 'write', 'delete'], delegate: delegate as `0x${string}`, about: personRecords.join(', ') }, standingGrant: 'with-self-vault' as const } : {}),
       ...(typeof domain === 'string' ? { org_read_grant: { delegate: delegate as `0x${string}`, server, resources: ['vault:' + domain + '.*'], ops: ['read', 'write', 'delete'] as const } } : {}),
     };
   });

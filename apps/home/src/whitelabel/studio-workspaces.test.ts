@@ -39,7 +39,7 @@ it.each(['ride-team', 'Ride', 'ab', 'vault:*', '*'])('refuses the domain %s', do
 });
 it('a workspace that lists person records is granted exactly those types in each person’s own vault, under its own key', () => {
   const [app] = read({ ...profile, clients:[{ ...client, domain:'rideteam', personRecords:['rider', 'story'] }] });
-  expect(app.self_vault_grant).toEqual({ server:'demo-mcp', resources:['vault:rideteam.rider', 'vault:rideteam.story'], ops:['read','write','delete'], delegate: client.delegate });
+  expect(app.self_vault_grant).toEqual({ server:'demo-mcp', resources:['vault:rideteam.rider', 'vault:rideteam.story'], ops:['read','write','delete'], delegate: client.delegate, about:'rider, story' });
   expect(app.standingGrant).toBe('with-self-vault');
   expect(app).not.toHaveProperty('personRecords');
 });

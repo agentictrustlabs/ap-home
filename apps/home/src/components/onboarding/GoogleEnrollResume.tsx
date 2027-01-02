@@ -28,7 +28,8 @@ import { LinkedInConnectOption } from './LinkedInConnectOption';
 import { ConsentSheet } from '../shared/ConsentSheet';
 import { RequiredNameGate } from './RequiredNameGate';
 import { askRemembered } from './remembered';
-import { isRememberedTemplate } from '../../lib/consent-terms';
+import { isRememberedTemplate, selfVaultScopeFor, withSelfVaultConsent } from '../../lib/consent-terms';
+import { reusesStandingGrantWithSelfVault } from '../../whitelabel/provisioning';
 import { ensurePlaybook } from '../../home/ensure-playbook';
 import { NewMemberSetup } from './NewMemberSetup';
 import { coinMandateLeg, grantsCoinAtConnect, newMemberPlan, planIsEmpty, withCurrencyConsent, withEmailClaimConsent, withProfileNameConsent } from '../../lib/new-member';
@@ -223,9 +224,11 @@ export function GoogleEnrollResume() {
         }
       }
       // spec 345 — a self-vault grant rides this SAME plain sign-in when the client declares one.
-      const selfVaultScope = whitelabel.relyingApps.find((a) => a.client_id === enroll.aud)?.self_vault_grant;
+      // Only the ceremony whose sheet said so (consent-terms.ts `selfVaultScopeFor`), and reused on a repeat sign-in as elsewhere.
+      const selfVaultScope = selfVaultScopeFor(whitelabel.relyingApps.find((a) => a.client_id === enroll.aud), enroll.template);
+      const reuse = { reuseWithSelfVault: reusesStandingGrantWithSelfVault(enroll.aud) };
       // spec 270 v4 W2 — sign + carry the DEL-001 leaf for the relying app's session key.
-      let granted = await givePermission(home, delegate, 'google', { token }, enroll.sessionKey, payment, selfVaultScope);
+      let granted = await givePermission(home, delegate, 'google', { token }, enroll.sessionKey, payment, selfVaultScope, reuse);
       if (!granted.ok) return fail(granted.error);
       // spec 278 — turn on the member's encrypted vault during enroll (Google signs via KMS, no
       // gesture; skipped if already bound). Best-effort — must not block the connect.
@@ -259,7 +262,7 @@ export function GoogleEnrollResume() {
         if (!granted.reused) throw e;
         console.warn('[google-resume] standing grant refused — clearing cache and minting fresh:', e);
         clearStandingGrant(home.address, delegate);
-        granted = await givePermission(home, delegate, 'google', { token }, enroll.sessionKey, payment, selfVaultScope);
+        granted = await givePermission(home, delegate, 'google', { token }, enroll.sessionKey, payment, selfVaultScope, reuse);
         if (!granted.ok) return fail(granted.error);
         code = await submitEnrollGrant(grant_id, granted.grant, undefined, granted.sessionDelegation, granted.paymentDelegation, granted.settlementHash, treasuryAddr, granted.pullDelegation, granted.selfVaultGrant, undefined, askWire);
       }
@@ -402,7 +405,8 @@ export function GoogleEnrollResume() {
   // the same list as everything else it can do. The setup screen discloses it to a member who is
   // typing the name now; this is what a RETURNING member (whose name is already on file, and who
   // never sees that screen) gets to read before authorizing. No-op for every unscoped app.
-  const tpl = withCurrencyConsent(
+  // The own-vault line last: what `onAuthorize` mints (`selfVaultScopeFor`) is what this sheet says, from the same terms.
+  const tpl = withSelfVaultConsent(withCurrencyConsent(
     withEmailClaimConsent(
       withProfileNameConsent(
         whitelabel.delegationTemplates[enroll.template] ?? {
@@ -415,7 +419,7 @@ export function GoogleEnrollResume() {
     ),
     relyingApp,
     appName,
-  );
+  ), relyingApp, enroll.template);
   return (
     <div className="onboarding-screen">
       <div className="onboarding-card wide">

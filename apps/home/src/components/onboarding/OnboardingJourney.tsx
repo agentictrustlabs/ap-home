@@ -18,6 +18,8 @@ import { WorkingBar } from './WorkingBar';
 import { useEffect, useRef, useState } from 'react';
 import type { Address } from '@agenticprimitives/types';
 import { createHomeKey, secureHome, openHome, givePermission, createOrganization, createGovernedWorkspace, personGrantForOrgCreate, continueWithGoogle, continueWithYouVersion, activateVaultIfNeeded, isKmsVia, signHashFor, type Via } from '../../home/onboarding';
+import { selfVaultScopeFor, withSelfVaultConsent } from '../../lib/consent-terms';
+import { reusesStandingGrantWithSelfVault } from '../../whitelabel/provisioning';
 import { clearStandingGrant } from '../../lib/grant-cache';
 import { submitOrganizationGrant } from '../../home/studio-business';
 import { readSsoCookie } from '../../lib/sso-cookie';
@@ -434,8 +436,10 @@ export function OnboardingJourney({
         return;
       }
       // spec 345 — a self-vault grant rides this SAME plain sign-in when the client declares one.
-      const selfVaultScope = relyingApp?.self_vault_grant;
-      let granted = await givePermission(home, delegate, via, kmsAuth, api.enroll?.sessionKey, payment, selfVaultScope);
+      // Only the ceremony whose sheet said so (consent-terms.ts `selfVaultScopeFor`), kept for the next sign-in as elsewhere.
+      const selfVaultScope = selfVaultScopeFor(relyingApp, api.enroll?.template);
+      const reuse = { reuseWithSelfVault: reusesStandingGrantWithSelfVault(relyingApp?.client_id) };
+      let granted = await givePermission(home, delegate, via, kmsAuth, api.enroll?.sessionKey, payment, selfVaultScope, reuse);
       if (!granted.ok) return fail(granted.error, 'grant');
       // spec 278 — also turn on the member's encrypted vault while enrolling (skipped if already
       // bound, so returning members aren't re-prompted). Best-effort: a vault hiccup must NOT block
@@ -452,7 +456,7 @@ export function OnboardingJourney({
         if (!granted.reused) throw e;
         console.warn('[journey] standing grant refused — clearing cache and minting fresh:', e);
         clearStandingGrant(home.address, delegate);
-        granted = await givePermission(home, delegate, via, kmsAuth, api.enroll?.sessionKey, payment, selfVaultScope);
+        granted = await givePermission(home, delegate, via, kmsAuth, api.enroll?.sessionKey, payment, selfVaultScope, reuse);
         if (!granted.ok) return fail(granted.error, 'grant');
         code = await api.submitGrant(grant_id, granted.grant, undefined, granted.sessionDelegation, granted.paymentDelegation, granted.settlementHash, treasuryAddr, granted.pullDelegation, granted.selfVaultGrant);
       }
@@ -734,7 +738,8 @@ export function OnboardingJourney({
   // to lose `setupToken` mid-flow). Losing a setup screen must never mean losing the consent — the
   // member connects, and the next connect asks again.
   if ((screen === 'grant' || screen === 'new-member') && api?.enroll) {
-    const tpl = withCurrencyConsent(
+    // The own-vault line last: what the grant step mints (`selfVaultScopeFor`) is what this sheet says, from the same terms.
+    const tpl = withSelfVaultConsent(withCurrencyConsent(
       withEmailClaimConsent(
         withProfileNameConsent(
           whitelabel.delegationTemplates[api.enroll.template] ?? { canDo: [], cannotDo: ['Move your funds', 'Add sign-in methods', 'Change your recovery'] },
@@ -744,7 +749,7 @@ export function OnboardingJourney({
       ),
       relyingApp,
       appName,
-    );
+    ), relyingApp, api.enroll.template);
     return (
       <Frame wide>
         <OnboardingProgress total={3} current={3} label="Give permission" />

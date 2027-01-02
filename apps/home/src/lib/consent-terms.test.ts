@@ -1,7 +1,10 @@
 // Spec 445 §4, §5.2 check 9 — what an Allow agreed to, and "asks for nothing more".
 import { describe, expect, it } from 'vitest';
 import { encodeTimestampTerms } from '@agenticprimitives/delegation';
-import { addedLines, consentLinesFor, covers, mintsPaymentAtSignIn, termsDigest, termsFor, wireValidUntil } from './consent-terms';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { addedLines, consentLinesFor, covers, mintsPaymentAtSignIn, selfVaultLine, selfVaultScopeFor, termsDigest, termsFor, wireValidUntil, withSelfVaultConsent } from './consent-terms';
 import type { RelyingApp } from '../whitelabel/schema';
 
 const SITE = '0x89D13c596c45E4eE80Af5ae06C727FE9A820ffD0' as const;
@@ -103,5 +106,55 @@ describe('a vault grant the app itself holds', () => {
     expect(covers(now, now)).toBe(true);
     expect(consentLinesFor({ canDo: [], cannotDo: [] }, now).canDo.join()).toMatch(/your own vault/);
     expect(consentLinesFor({ canDo: [], cannotDo: [] }, before).canDo.join()).not.toMatch(/vault/);
+  });
+});
+
+describe('the own-vault line: one wording, shown wherever the grant is minted', () => {
+  const key = '0x1118623077cca9a36591e7c2fa3ac6cd8ed3aa91';
+  const held = (ops: ('read' | 'write' | 'delete')[], extra: object = {}) => app({ allowed_scopes: ['openid'], ask_with_login: false, self_vault_grant: { server: 'm', resources: ['vault:teams.rider'], ops, delegate: key, ...extra } });
+  const base = { canDo: ['Sign you in'], cannotDo: [] };
+  it('says what the key may do, by its ops', () => {
+    expect(selfVaultLine(termsFor(held(['read', 'write', 'delete']), 'site-login').selfVault)).toBe('Read, save and remove the records this app keeps in your own vault, and nothing else there');
+    expect(selfVaultLine(termsFor(held(['read', 'write']), 'site-login').selfVault)).toBe('Read and save the records this app keeps in your own vault, and nothing else there');
+    expect(selfVaultLine(termsFor(held(['read']), 'site-login').selfVault)).toBe('Read the records this app keeps in your own vault, and nothing else there');
+  });
+  it('names what the records are when the client registered it, in plain words only', () => {
+    expect(selfVaultLine(termsFor(held(['read', 'write', 'delete'], { about: 'rider' }), 'site-login').selfVault)).toBe('Read, save and remove the rider records this app keeps in your own vault, and nothing else there');
+    for (const about of ['<b>rider</b>', 'Rider', 'rider. Also your money', 'x'.repeat(80), '']) expect(selfVaultLine(termsFor(held(['read']), 'site-login').selfVault)).toBe(selfVaultLine(termsFor(held(['read'], { about }), 'site-login').selfVault));
+    // wording only: naming the records is not asking for more
+    expect(covers(termsFor(held(['read']), 'site-login'), termsFor(held(['read'], { about: 'rider' }), 'site-login'))).toBe(true);
+  });
+  it('is the same line on a sheet drawn from stored terms and on one that is not', () => {
+    const client = held(['read', 'write', 'delete'], { about: 'rider' });
+    const fromTerms = consentLinesFor(base, termsFor(client, 'site-login')).canDo, added = withSelfVaultConsent(base, client, 'site-login').canDo;
+    expect(added.at(-1)).toBe(fromTerms.at(-1));
+    expect(added.at(-1)).toMatch(/rider records/);
+    expect(withSelfVaultConsent({ ...base, canDo: fromTerms }, client, 'site-login').canDo).toEqual(fromTerms); // never twice
+  });
+  it('mints the grant only in the ceremony whose sheet shows the line', () => {
+    const client = held(['read', 'write', 'delete']);
+    expect(selfVaultScopeFor(client, 'site-login')).toBe(client.self_vault_grant);
+    expect(withSelfVaultConsent(base, client, 'site-login').canDo).toHaveLength(2);
+    for (const template of ['ask-as-me', 'org-create', 'workspace-create', 'workspace-member-invite', 'x402-pay', 'service-agent-wire', '', undefined, null]) {
+      expect(selfVaultScopeFor(client, template)).toBeUndefined();
+      expect(withSelfVaultConsent(base, client, template)).toBe(base);
+    }
+    expect(selfVaultScopeFor(app(), 'site-login')).toBeUndefined();
+    expect(selfVaultScopeFor(undefined, 'site-login')).toBeUndefined();
+  });
+  it('a grant the person holds themselves has no line, and is still theirs to mint', () => {
+    const own = app({ self_vault_grant: { server: 'm', resources: ['vault:x'], ops: ['read', 'write'] } });
+    expect(selfVaultScopeFor(own, 'site-login')).toBe(own.self_vault_grant);
+    expect(withSelfVaultConsent(base, own, 'site-login')).toBe(base);
+  });
+  it('every sheet that mints it takes both the grant and the line from here, and reuses it on a repeat sign-in', () => {
+    for (const file of ['RecognizedEnroll.tsx', 'GoogleEnrollResume.tsx', 'OnboardingJourney.tsx']) {
+      const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../components/onboarding', file), 'utf8');
+      expect(source, file).not.toMatch(/\.self_vault_grant/);
+      expect(source, file).toMatch(/selfVaultScope = selfVaultScopeFor\(/);
+      expect(source, file).toMatch(/withSelfVaultConsent\(/);
+      expect(source, file).toMatch(/reuseWithSelfVault: reusesStandingGrantWithSelfVault\(/);
+      expect(source.match(/givePermission\([^)]*selfVaultScope\)/g), file).toBeNull(); // never without the reuse flag
+    }
   });
 });
