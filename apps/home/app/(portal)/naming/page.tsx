@@ -19,11 +19,12 @@ import { PurchaseNameCard } from '../../../src/components/portal/naming/Purchase
 import { SubnamesCard } from '../../../src/components/portal/naming/SubnamesCard';
 import { isPricedTld } from '../../../src/lib/naming-price';
 import { loadRegistry, markCustody, type AgentRegistryRow } from '../../../src/lib/registry';
-import { setConnectionInfo, resolveCredential, claimName, fetchProfile } from '../../../src/connect-client';
+import { setConnectionInfo, resolveCredential, fetchProfile } from '../../../src/connect-client';
 import { notifyAgentsChanged } from '../../../src/components/portal/ManagedAgents';
 import { signHashFor, resolveVia, type Via } from '../../../src/home/onboarding';
 import { nameLabel, CONNECT_DOMAIN, NEW_PERSON_TLD } from '../../../src/lib/domain';
 import { namingAppRequest, namingReturnUrl } from '../../../src/lib/naming-return';
+import { claimPersonName } from '../../../src/home/claim-person-name';
 import { whitelabel } from '../../../src/whitelabel/config';
 import type { Address } from '@agenticprimitives/types';
 import type { ConnectionKind } from '@agenticprimitives/agent-naming';
@@ -64,7 +65,7 @@ function NamingPageInner() {
   // A registered app sent the person here to be named (`?app=&return=&suggest=`, src/lib/naming-return.ts). Anything
   // that does not check out is no request, and the page is what it always was.
   const search = params?.toString() ?? '';
-  const appRequest = useMemo(() => namingAppRequest(search, whitelabel.relyingApps), [search]);
+  const appRequest = useMemo(() => namingAppRequest(search, whitelabel.relyingApps, whitelabel.brand.name), [search]);
   const suggested = handoff?.label ?? (appRequest?.suggest || undefined);
   const [handoffClaimed, setHandoffClaimed] = useState<string | null>(null);
   // Resolve the SIGNING credential from the profile's credential kind (not the cookie's defaulted via):
@@ -195,7 +196,7 @@ function NamingPageInner() {
           kind="person"
           via={memberVia}
           token={session?.token ?? null}
-          initialLabel={handoff?.label}
+          initialLabel={suggested}
           onChanged={(n) => { if (n) { setHandoffClaimed(n); if (handoff) finishTownHandoff(handoff, { name: n, agent: agentAddress }); else if (ret.popup) finishTownHandoff(ret, { name: n, agent: agentAddress, changed: true }); } void (async () => { await refreshProfile(); await load(); notifyAgentsChanged(); })(); }}
         />
       )}
@@ -317,8 +318,7 @@ function ClaimNameCard({ agent, via, token, onNamed, initialLabel }: { agent: Ad
     if (!label) return;
     setBusy(true); setErr(null);
     try {
-      const signHash = await signHashFor(via, agent, token ? { token } : undefined);
-      const res = await claimName(agent, signHash, label, (s) => setStep(s));
+      const res = await claimPersonName(agent, via, token, label, setStep);
       if (res.ok) { setClaimed(res.name); onNamed(res.name); }
       else setErr(res.error);
     } catch (e) { setErr(String((e as Error)?.message ?? e)); }

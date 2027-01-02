@@ -117,3 +117,20 @@ describe('an app asking a person to choose a public name', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 });
+
+describe('one OK for a name chosen in an app', () => {
+  const app = whitelabelApp();
+  const search = '?' + new URLSearchParams({ app: app.client_id, return: app.redirect_uris[0]!, name: 'sam-rider' });
+  it('is the same act, and comes back to the same sheet after a sign-in', () => {
+    expect(appRequestOf({ pathname: '/approve-name', search })).toEqual({ act: 'naming', name: 'sam-rider', from: app.client_id });
+    expect(appRequestOf({ pathname: '/approve-name', search: '?' + new URLSearchParams({ app: app.client_id, return: 'https://elsewhere.example/', name: 'sam-rider' }) })).toBeNull();
+    expect(appRequestOf({ pathname: '/approve-name', search: '?' + new URLSearchParams({ app: app.client_id, return: app.redirect_uris[0]! }) })).toBeNull();
+    const data = new Map<string, string>();
+    vi.stubGlobal('window', { location: { pathname: '/approve-name', search, hash: '' } });
+    vi.stubGlobal('sessionStorage', { setItem: (k: string, v: string) => data.set(k, v), getItem: (k: string) => data.get(k), removeItem: (k: string) => data.delete(k) });
+    try {
+      rememberAppRequest();
+      expect(takeAppRequestReturn()).toBe('/approve-name' + search);
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
