@@ -59,6 +59,8 @@ export function personPageLabel(request: Request, domain: string | undefined): s
 }
 
 const MAX_PHOTOS = 12, MAX_TEAM_IMAGES = 4;
+/** Fewer photos of the person's own than this, and the team's pictures fill the photo band. */
+const FEW_PHOTOS = 4;
 const NEUTRAL = '#1f3a5f';
 
 /** A colour as `#rrggbb`, lower case, or null. The only form that may reach the style block. */
@@ -88,7 +90,7 @@ const INK = '#2b3d47';
 const HEAD = '"Barlow Condensed","Roboto Condensed","Arial Narrow","Helvetica Neue Condensed",system-ui,sans-serif';
 
 /**
- * The page's one style block, in the design language of a team's own site: the bar, the two-column hero on the team's
+ * The page's one style block, in the look of the person's team (its colour, its condensed headings): the bar, the two-column hero on the team's
  * colour, full-width bands, the team panel and the footer. `color` is the checked team colour, `on` the text that reads
  * on it and `link` the colour for links on white (the team's when it reads there, ink when not). Nothing else in it
  * comes from the projection.
@@ -101,22 +103,22 @@ const styleFor = (color: string, on: string, link: string) =>
   'h1,h2,.brand b,.footname,.stat{font-family:var(--head);font-stretch:condensed;color:var(--ink);letter-spacing:-.01em;line-height:1.08;margin:0;overflow-wrap:anywhere}' +
   'h1{font-size:clamp(2.3rem,6vw,3.6rem)}h2{font-size:clamp(1.7rem,4vw,2.3rem)}p{margin:.7em 0;overflow-wrap:anywhere}a{color:var(--link)}' +
   'img{max-width:100%;display:block}' +
-  'a:focus-visible{outline:3px solid var(--ink);outline-offset:3px;border-radius:4px}.hero a:focus-visible,.panel a:focus-visible,.foot a:focus-visible{outline-color:var(--on)}' +
+  'a:focus-visible{outline:3px solid var(--ink);outline-offset:3px;border-radius:4px}.hero a:focus-visible,.foot a:focus-visible{outline-color:var(--on)}' +
   '.bar{background:var(--paper);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10}' +
   '.bar .wrap{display:flex;align-items:center;gap:18px;min-height:58px}' +
   '.brand{display:flex;align-items:center;gap:10px;text-decoration:none;min-width:0}.brand b{color:var(--link);font-size:1.35rem}' +
   '.mark{flex:none;width:34px;height:34px;border-radius:50%;border:2px solid var(--link);color:var(--link);display:grid;place-items:center;font:800 .72rem/1 system-ui}' +
-  '.nav{margin-left:auto;display:flex;gap:26px;align-items:center}.nav a{color:var(--ink);text-decoration:none;font-weight:600;font-size:.95rem;padding:6px 0;white-space:nowrap}' +
+  '.nav{margin-left:auto;display:flex;align-items:center}.nav a{white-space:nowrap}' +
   '.btn,.nav a.btn{display:inline-block;font-weight:700;font-size:.95rem;text-decoration:none;padding:.7rem 1.35rem;border-radius:7px;background:var(--team);color:var(--on);border:2px solid var(--team)}' +
   '.nav a.btn{padding:.5rem 1.1rem}' +
   '.btn.white{background:var(--on);color:var(--team);border-color:var(--on)}.btn.ghost{background:transparent;color:var(--on);border-color:var(--on)}' +
   '.acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}' +
   '.hero{display:grid;grid-template-columns:1fr 1fr;background:var(--team);color:var(--on);min-height:26rem}' +
   '.hero .say{padding:clamp(32px,7vw,90px) 22px clamp(32px,7vw,90px) max(22px,calc((100vw - 66rem)/2 + 22px));align-self:center;min-width:0}' +
-  '.hero h1{color:var(--on)}.hero p{max-width:27rem;font-size:1.05rem}.hero .eyebrow,.panel .eyebrow{color:var(--on);font-size:.78rem;margin-bottom:10px}.hero .eyebrow a{color:inherit}' +
+  '.hero h1{color:var(--on)}.hero p{max-width:27rem;font-size:1.05rem}.hero .eyebrow{color:var(--on);font-size:.78rem;margin-bottom:10px}.hero .quiet{color:var(--on);font-size:.95rem;opacity:.92}.hero .eyebrow a{color:inherit}' +
   '.hero .pic{position:relative;min-height:16rem;background:var(--mist);overflow:hidden}.hero .pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}' +
   '.hero.solo{grid-template-columns:1fr;min-height:0}.hero.solo .say{padding-right:max(22px,calc((100vw - 66rem)/2 + 22px))}.hero.solo p{max-width:38rem}' +
-  'section{padding:clamp(36px,6vw,72px) 0}section.white{background:#fff}' +
+  'section{padding:clamp(36px,6vw,72px) 0}section.white{background:#fff}section.slim{padding:28px 0}' +
   '.two{display:grid;grid-template-columns:1fr 1fr;gap:clamp(24px,5vw,60px);align-items:center}.two>*{min-width:0}.two.flip>:first-child{order:2}.two.top{align-items:start}' +
   '.one{max-width:42rem}' +
   '.eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--muted);margin:0 0 6px;font-family:inherit;line-height:1.5}' +
@@ -124,17 +126,17 @@ const styleFor = (color: string, on: string, link: string) =>
   '.pull p{margin:0 0 .5em}.pull p:last-child{margin:0}.pull.long{font-size:1.25rem;line-height:1.5}' +
   '.stat{font-size:clamp(2.2rem,6vw,3.4rem);font-weight:700;color:var(--link)}' +
   '.shot{aspect-ratio:3/2;background:var(--mist);border-radius:10px;overflow:hidden}.shot img{width:100%;height:100%;object-fit:cover}' +
-  '.gallery{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:10px;margin:22px 0 0}' +
-  '.gallery a{display:block;aspect-ratio:1;background:var(--mist);border-radius:10px;overflow:hidden}.gallery img{width:100%;height:100%;object-fit:cover}' +
+  '.gallery li{min-width:0}.gallery{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:10px;margin:22px 0 0}' +
+  '.gallery a,.gallery span{display:block;aspect-ratio:1;background:var(--mist);border-radius:10px;overflow:hidden}.gallery img{width:100%;height:100%;object-fit:cover}' +
+  '.gallery.few{grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}.gallery.few a,.gallery.few span{aspect-ratio:4/3}' +
+  '.cap,.quiet{font-size:.9rem;color:var(--muted);margin:12px 0 0}.quiet{max-width:38rem}' +
   '.chips{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}' +
   '.chips a,.chips span{display:inline-block;font-size:.9rem;font-weight:600;background:var(--mist);color:var(--ink);border-radius:6px;padding:4px 12px;text-decoration:none}' +
-  '.panel{background:var(--team);color:var(--on)}.panel h2{color:var(--on)}.panel p{max-width:30rem;font-size:1.05rem}' +
-  '.foot{background:var(--team);color:var(--on);padding:44px 0 26px;border-top:1px solid rgb(127 127 127/.55)}.foot a{color:var(--on)}.footname{color:var(--on);font-size:1.6rem;font-weight:700}' +
-  '.footgrid{display:flex;justify-content:space-between;gap:30px;flex-wrap:wrap}.footnav{display:grid;grid-template-columns:1fr 1fr;gap:10px 60px}.footnav a{font-weight:700;text-decoration:none;font-size:.92rem}' +
-  '.fine{border-top:1px solid rgb(127 127 127/.55);margin-top:30px;padding-top:16px;font-size:.78rem;line-height:1.5}.fine p{margin:0}' +
+    '.foot{background:var(--team);color:var(--on);padding:32px 0 22px}.foot a{color:var(--on)}.footname{color:var(--on);font-size:1.6rem;font-weight:700}' +
+    '.fine{border-top:1px solid rgb(127 127 127/.55);margin-top:18px;padding-top:16px;font-size:.78rem;line-height:1.5}.fine p{margin:0}' +
   '.none{max-width:34rem;margin:12vh auto;padding:0 22px;text-align:center}.none h1{font-size:2.2rem;margin-bottom:.6rem}' +
-  '@media(max-width:760px){.nav a:not(.btn){display:none}.hero,.two{grid-template-columns:1fr}.two.flip>:first-child{order:0}.hero .say{padding:40px 22px}.hero .pic{aspect-ratio:4/3;min-height:0}.hero{min-height:0}}' +
-  '@media(max-width:520px){.gallery{grid-template-columns:1fr 1fr}.brand b{font-size:1.15rem}}' +
+  '@media(max-width:760px){.hero,.two{grid-template-columns:1fr}.two.flip>:first-child{order:0}.hero .say{padding:40px 22px}.hero .pic{aspect-ratio:4/3;min-height:0}.hero{min-height:0}}' +
+  '@media(max-width:520px){.nav{display:none}.gallery,.gallery.few{grid-template-columns:1fr 1fr}.gallery.few li:first-child:nth-last-child(odd){grid-column:span 2}.brand b{font-size:1.15rem}}' +
   '@media(prefers-reduced-motion:no-preference){.btn,.gallery img{transition:transform .15s ease,opacity .15s ease}.btn:hover{opacity:.9}.gallery a:hover img{transform:scale(1.04)}}';
 
 export interface PersonPageOut { status: 200 | 404; html: string; style: string }
@@ -161,9 +163,7 @@ export function noPersonPage(): PersonPageOut & { status: 404 } {
 
 /** A naming-service label as a name to read: `sam-rider` → `Sam Rider`. Only used when the person published no name. */
 export const labelForDisplay = (label: string) => label.split('-').filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(' ') || label;
-/** A page of the team's site, by its `#part`: the https address, or null when the team has no site. */
-const teamPage = (site: string | null, part: string) => { if (!site) return null; const u = new URL(site); u.hash = part; return u.toString(); };
-/** The letters in a team's round mark: the first of its first two words. */
+/** The letters in the round mark: the first of the name's first two words. */
 const initials = (name: string) => name.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, '')).filter(Boolean).slice(0, 2).map((w) => [...w][0]!.toUpperCase()).join('');
 
 /**
@@ -187,38 +187,36 @@ export function renderPersonPage(projection: unknown, holder: string, label: str
   });
   const siteName = text(obj(p.site).name, 80), siteUrl = httpsUrl(obj(p.site).url);
   const updated = typeof p.updated_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(p.updated_at) ? p.updated_at.slice(0, 10) : '';
-  // The look and the words of the team the person rides with. Every part is optional.
+  // The team the person rides with lends the page its look and its pictures. The page stays the person's own: the team
+  // is named where the person refers to it, and nothing here sends the reader to the team's pages to join or to give.
   const theme = obj(p.theme);
   const style = styleFor(...looks(hexColor(theme.color) ?? NEUTRAL));
   const banner = httpsUrl(theme.banner);
   const themeTeam = text(obj(theme.team).name, 80);
   const team = themeTeam ? { name: themeTeam, site: httpsUrl(obj(theme.team).site) } : teams[0] ?? null;
-  const blurb = text(theme.blurb, 500, true), cause = text(theme.cause, 120);
-  const join = httpsUrl(theme.join) ?? teamPage(team?.site ?? null, 'ride'), donate = httpsUrl(theme.give) ?? teamPage(team?.site ?? null, 'donate');
+  const blurb = text(theme.blurb, 500), cause = text(theme.cause, 120);
   const photos = urls(p.photos, MAX_PHOTOS);
-  // The hero shows the person, or the team's main picture when they have none; the team's other pictures go beside the story and in its panel.
+  // The hero shows the person, or the team's main picture when they have none. The team's other pictures go beside the
+  // story, and fill the photo band when the person has few photos of their own.
   const heroPic = photo ?? banner;
   const teamPics = [...new Set([...urls(theme.images, MAX_TEAM_IMAGES), ...(banner ? [banner] : [])])].filter((u) => u !== heroPic);
-  const storyPic = story ? teamPics[0] ?? null : null;
-  const panelPic = teamPics.find((u) => u !== storyPic) ?? null;
+  const fill = photos.length < FEW_PHOTOS;
+  const storyPic = story && teamPics.length && (!fill || teamPics.length >= 3) ? teamPics[0]! : null;
+  const lent = fill ? teamPics.filter((u) => u !== storyPic && !photos.includes(u)).slice(0, MAX_TEAM_IMAGES) : [];
 
   const link = (href: string, label_: string, cls = '') => `<a${cls ? ` class="${cls}"` : ''} href="${escapeHtml(href)}" rel="noopener noreferrer">${escapeHtml(label_)}</a>`;
   const img = (src: string, alt: string, lazy = true) => `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${lazy ? ' loading="lazy"' : ''} decoding="async" referrerpolicy="no-referrer">`;
-  const teamLinks = team?.site ? [link(teamPage(team.site, 'ride')!, 'Ride with Us'), link(teamPage(team.site, 'donate')!, 'Donate'), link(teamPage(team.site, 'events')!, 'Events & Rides')] : [];
-  const brandName = team?.name ?? siteName;
-  const brandIn = (team ? `<span class="mark" aria-hidden="true">${escapeHtml(initials(team.name))}</span>` : '') + `<b>${escapeHtml(brandName)}</b>`;
-  const brandTo = team ? team.site : siteUrl;
-  const bar = brandName
-    ? `<header class="bar"><div class="wrap">${brandTo ? `<a class="brand" href="${escapeHtml(brandTo)}" rel="noopener noreferrer">${brandIn}</a>` : `<span class="brand">${brandIn}</span>`}` +
-      (team?.site ? `<nav class="nav" aria-label="${escapeHtml(team.name)}">${teamLinks.join('')}${link(team.site, 'Visit the team', 'btn')}</nav>` : '') + `</div></header>`
-    : '';
-  const heroActs = (give ? link(give, 'Give to my ride', 'btn white') : '') + (team && join ? link(join, 'Join our team', give ? 'btn ghost' : 'btn white') : '');
+  const teamName = (t: { name: string; site: string | null }) => (t.site ? link(t.site, t.name) : escapeHtml(t.name));
+  const bar =
+    `<header class="bar"><div class="wrap"><span class="brand"><span class="mark" aria-hidden="true">${escapeHtml(initials(name))}</span><b>${escapeHtml(name)}</b></span>` +
+    (give ? `<div class="nav">${link(give, 'Give to my ride', 'btn')}</div>` : '') + `</div></header>`;
   const hero =
     `<div class="hero${heroPic ? '' : ' solo'}"><div class="say">` +
-      (team ? `<p class="eyebrow">Riding with ${team.site ? link(team.site, team.name) : escapeHtml(team.name)}</p>` : '') +
+      (team ? `<p class="eyebrow">Riding with ${teamName(team)}</p>` : '') +
       `<h1>${escapeHtml(name)}</h1>` +
       (headline ? `<p>${escapeHtml(headline)}</p>` : '') +
-      (heroActs ? `<div class="acts">${heroActs}</div>` : '') +
+      (team && cause ? `<p class="quiet">${escapeHtml(cause)}</p>` : '') +
+      (give ? `<div class="acts">${link(give, 'Give to my ride', 'btn white')}</div>` : '') +
     `</div>${heroPic ? `<div class="pic">${img(heroPic, photo ? `Photo of ${name}` : '', false)}</div>` : ''}</div>`;
 
   const whyBlock = why ? `<div><h2 class="eyebrow">Why I ride</h2><blockquote class="pull${why.length > 240 ? ' long' : ''}">${paragraphs(why)}</blockquote></div>` : '';
@@ -226,25 +224,23 @@ export function renderPersonPage(projection: unknown, holder: string, label: str
   const bands: string[] = [];
   if (whyBlock || goalBlock) bands.push(`<div class="wrap${whyBlock && goalBlock ? ' two top' : ''}">${whyBlock}${goalBlock}</div>`);
   if (story) {
-    const words = `<div><h2>My story</h2>${paragraphs(story)}${give ? `<div class="acts">${link(give, 'Give to my ride', 'btn')}</div>` : ''}</div>`;
-    bands.push(storyPic ? `<div class="wrap two flip">${words}<div class="shot">${img(storyPic, '')}</div></div>` : `<div class="wrap"><div class="one">${words.slice(5, -6)}</div></div>`);
+    const words = `<h2>My story</h2>${paragraphs(story)}${give ? `<div class="acts">${link(give, 'Give to my ride', 'btn')}</div>` : ''}`;
+    bands.push(storyPic ? `<div class="wrap two flip"><div>${words}</div><div class="shot">${img(storyPic, '')}</div></div>` : `<div class="wrap"><div class="one">${words}</div></div>`);
   }
-  if (photos.length) bands.push(`<div class="wrap"><h2>Photos</h2><ul class="gallery">${photos.map((u) => `<li><a href="${escapeHtml(u)}" rel="noopener noreferrer" aria-label="Open photo">${img(u, '')}</a></li>`).join('')}</ul></div>`);
-  if (teams.length > 1) bands.push(`<div class="wrap"><h2>My teams</h2><ul class="chips">${teams.map((t) => `<li>${t.site ? link(t.site, t.name) : `<span>${escapeHtml(t.name)}</span>`}</li>`).join('')}</ul></div>`);
-  const panelActs = team ? (join ? link(join, 'Join our team', 'btn white') : '') + (donate ? link(donate, 'Donate', 'btn ghost') : '') : '';
-  const panelWords = team
-    ? `<div>${cause ? `<p class="eyebrow">${escapeHtml(cause)}</p>` : ''}<h2>Ride with ${escapeHtml(team.name)}</h2>` +
-      (blurb ? paragraphs(blurb) : `<p>${escapeHtml(name)} rides with ${escapeHtml(team.name)}. Come and ride with us, or cheer the team on.</p>`) +
-      (panelActs ? `<div class="acts">${panelActs}</div>` : '') + `</div>`
-    : '';
-  const panel = team ? `<section class="panel"><div class="wrap${panelPic ? ' two' : ''}">${panelWords}${panelPic ? `<div class="shot">${img(panelPic, '')}</div>` : ''}</div></section>` : '';
+  if (photos.length || lent.length) {
+    // The person's own photos open at full size; a picture lent by the team is only shown.
+    const tiles = [...photos.map((u) => `<li><a href="${escapeHtml(u)}" rel="noopener noreferrer" aria-label="Open photo">${img(u, '')}</a></li>`), ...lent.map((u) => `<li><span>${img(u, '')}</span></li>`)];
+    bands.push(`<div class="wrap"><h2>${photos.length ? 'Photos' : 'From our rides'}</h2><ul class="gallery${tiles.length <= 4 ? ' few' : ''}">${tiles.join('')}</ul>` +
+      (lent.length && team ? `<p class="cap">${photos.length ? 'Some photos' : 'Photos'} from ${teamName(team)}</p>` : '') + `</div>`);
+  }
+  const myTeams = teams.length ? teams : team ? [team] : [];
+  const slim = myTeams.length ? bands.length : -1;
+  if (myTeams.length) bands.push(`<div class="wrap"><h2 class="eyebrow">${myTeams.length === 1 ? 'My team' : 'My teams'}</h2><ul class="chips">${myTeams.map((t) => `<li>${t.site ? link(t.site, t.name) : `<span>${escapeHtml(t.name)}</span>`}</li>`).join('')}</ul>` +
+    (blurb && team ? `<p class="quiet">${escapeHtml(blurb)}</p>` : '') + `</div>`);
   const made = siteName ? `Made on ${siteUrl ? link(siteUrl, siteName) : escapeHtml(siteName)}` : '';
   const fine = [made, updated ? `Updated ${escapeHtml(updated)}` : ''].filter(Boolean).join(' · ');
-  const foot =
-    `<footer class="foot"><div class="wrap"><div class="footgrid">${brandName ? `<div class="footname">${escapeHtml(brandName)}</div>` : ''}` +
-    (teamLinks.length ? `<nav class="footnav" aria-label="Team pages">${teamLinks.join('')}${link(team!.site!, 'Visit the team')}</nav>` : '') +
-    `</div>${fine ? `<div class="fine"><p>${fine}</p></div>` : ''}</div></footer>`;
-  const body = bar + `<main>${hero}${bands.map((b, i) => `<section${i % 2 ? '' : ' class="white"'}>${b}</section>`).join('')}${panel}</main>` + foot;
+  const foot = `<footer class="foot"><div class="wrap"><div class="footname">${escapeHtml(name)}</div>${fine ? `<div class="fine"><p>${fine}</p></div>` : ''}</div></footer>`;
+  const body = bar + `<main>${hero}${bands.map((b, i) => `<section${((c) => (c ? ` class="${c}"` : ''))([i % 2 ? '' : 'white', i === slim ? 'slim' : ''].filter(Boolean).join(' '))}>${b}</section>`).join('')}</main>` + foot;
   const description = (headline || why.replace(/\s+/g, ' ') || (team ? `${name} rides with ${team.name}` : `${name}'s page`)).slice(0, 200);
   return { status: 200, style, html: page({ title: headline ? `${name} — ${headline}` : name, style, body, index: true, description, image: heroPic }) };
 }
